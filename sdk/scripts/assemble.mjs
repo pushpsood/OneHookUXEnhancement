@@ -21,6 +21,7 @@ import { execSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import config from '../sdk.config.mjs';
 import { generateManifest, loadModel, NATIVE_FILES } from './manifest.mjs';
+import { verifyReadme } from './verify-readme.mjs';
 
 const sdkDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const source = join(sdkDir, 'build/smithy/source');
@@ -134,7 +135,7 @@ const pkg = {
   exports: exportsMap,
   browser,
   'react-native': reactNative,
-  files: ['dist-*/**', 'manifest/**', 'openapi/**', ...new Set((config.assets ?? []).map(({ to }) => `${to.split('/')[0]}/**`))],
+  files: ['README.md', 'dist-*/**', 'manifest/**', 'openapi/**', ...new Set((config.assets ?? []).map(({ to }) => `${to.split('/')[0]}/**`))],
   scripts: {
     build: base.scripts.build,
     'build:cjs': base.scripts['build:cjs'],
@@ -147,6 +148,9 @@ const pkg = {
 };
 writeFileSync(join(out, 'package.json'), JSON.stringify(pkg, null, 2) + '\n');
 cpSync(join(sdkDir, 'LICENSE'), join(out, 'LICENSE'));
+const readmeSrc = join(sdkDir, 'README.md');
+if (!existsSync(readmeSrc)) fail(`missing package README at ${readmeSrc}`);
+cpSync(readmeSrc, join(out, 'README.md'));
 
 // 4. Compile (the generated build script uses concurrently's `yarn:` prefixes).
 try {
@@ -156,9 +160,13 @@ try {
   fail('compile failed (see output above)');
 }
 
-const required = ['dist-cjs/index.js', 'dist-es/index.js', 'dist-types/index.d.ts', 'dist-es/manifest/index.js'];
+const required = ['README.md', 'dist-cjs/index.js', 'dist-es/index.js', 'dist-types/index.d.ts', 'dist-es/manifest/index.js'];
 for (const { subpath } of config.clients) {
   if (subpath) required.push(`dist-es/${subpath}/index.js`, `dist-cjs/${subpath}/index.js`, `dist-types/${subpath}/index.d.ts`);
 }
 for (const f of required) if (!existsSync(join(out, f))) fail(`missing build artifact ${f}`);
+
+const readmeIssues = verifyReadme(out, { sourceReadmePath: readmeSrc });
+if (readmeIssues.length) fail(`README documentation check failed:\n  - ${readmeIssues.join('\n  - ')}`);
+
 console.log(`[assemble] ${config.packageName}@${version} ready in build/package (${Object.keys(exportsMap).length} exports)`);

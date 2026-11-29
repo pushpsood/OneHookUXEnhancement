@@ -550,9 +550,12 @@ place the API is defined:
 |---|---|
 | `sdk/model/mr-onehook.smithy` | The `MrOneHookService` model (routes, bodies, errors; `@auth([])` on the public routes) |
 | `sdk/smithy-build.json`, `sdk/pom.xml` | `smithy build` through Maven (Java 21): the OpenAPI and the TypeScript client |
-| `sdk/scripts/assemble.mjs` | Assembles `sdk/build/package`: the client at the root, `./manifest` (route manifest), `./manifest/Manifest.swift` / `.kt`, `./openapi/*` |
+| `sdk/README.md` | Package README for npm (`onehook-mr-onehook-client`), copied into `sdk/build/package/README.md` |
+| `sdk/scripts/assemble.mjs` | Assembles `sdk/build/package`: the client at the root, `./manifest` (route manifest), `./manifest/Manifest.swift` / `.kt`, `./openapi/*`, and `README.md` |
+| `sdk/scripts/verify-readme.mjs` | Build-time check verifying `README.md` covers all operations, exports, models, enums, errors, and compiles all TypeScript examples |
 | `sdk/scripts/manifest.mjs` | `npm run manifest:sync` / `manifest:check-sync`: this repo's committed copies (the backend's OpenAPI copy, `mrOneHookApiManifest.ts` and `mrOneHookModels.ts`) |
-| `sdk/test/package.test.mjs` | Paths, Bearer token on member routes, none on public routes, the manifest |
+| `sdk/test/package.test.mjs` | Paths, Bearer token on member routes, none on public routes, the manifest, tarball contents |
+| `sdk/test/readme.test.mjs` | Build-time documentation completeness tests and negative drift checks |
 
 ```bash
 cd sdk
@@ -1117,8 +1120,9 @@ OneHookUXEnhancement/
 │   ├── package.json
 │   └── tsconfig.json
 ├── sdk/                               # MrOneHookService model + the onehook-mr-onehook-client npm package
+│   ├── README.md                      # Package README published to npm
 │   ├── model/mr-onehook.smithy
-│   ├── scripts/                       # assemble.mjs (package), manifest.mjs (route manifest + copies)
+│   ├── scripts/                       # assemble.mjs (package), manifest.mjs (route manifest + copies), verify-readme.mjs
 │   └── test/
 ├── infra/
 │   ├── main.tf                        # Azure resources, RBAC, Entra audience registration, custom domain

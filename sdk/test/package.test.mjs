@@ -6,6 +6,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
@@ -37,6 +38,30 @@ test('exports the client, its commands and the manifest', () => {
   assert.ok(MrOneHookService && ProductConnectionChatCommand);
   for (const sub of ['.', './manifest', './manifest/Manifest.swift', './manifest/Manifest.kt', './openapi/*']) {
     assert.ok(pkg.exports[sub], sub);
+  }
+});
+
+test('the publishable tarball includes README.md, LICENSE, dist outputs, manifest, and OpenAPI spec', () => {
+  const out = execFileSync('npm', ['pack', pkgDir, '--dry-run', '--json'], { encoding: 'utf8' });
+  const parsed = JSON.parse(out);
+  const info = Array.isArray(parsed) ? parsed[0] : Object.values(parsed)[0];
+  const paths = new Set(info.files.map((f) => f.path));
+  for (const expected of [
+    'README.md',
+    'LICENSE',
+    'package.json',
+    'dist-cjs/index.js',
+    'dist-es/index.js',
+    'dist-types/index.d.ts',
+    'dist-cjs/manifest/index.js',
+    'dist-es/manifest/index.js',
+    'dist-types/manifest/index.d.ts',
+    'manifest/api-manifest.json',
+    'manifest/Manifest.swift',
+    'manifest/Manifest.kt',
+    'openapi/MrOneHookService.openapi.json',
+  ]) {
+    assert.ok(paths.has(expected), `tarball missing ${expected}`);
   }
 });
 
