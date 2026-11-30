@@ -137,13 +137,13 @@ test('an attachment upload sends the raw bytes with its headers; a Pro purchase 
   assert.equal(captured[1].headers['idempotency-key'], '11111111-1111-4111-8111-111111111111');
   assert.deepEqual(JSON.parse(captured[1].body), { billingPeriod: 'MONTHLY', paymentToken: 'fake-ok' });
 
-  // A match-chat file carries its match, its message and that message's Chat certificate; no sender header.
+  // A match-chat file carries only its match and its message: no certificate and no sender header.
   await client.uploadChatAttachment({
     contentType: 'image/heic', fileName: encodeURIComponent('IMG_0001.HEIC'), body: new Uint8Array([1, 2, 3]),
     matchId: 'm-1', messageId: 'msg-1', certificate: 'aGVhZGVy.cGF5bG9hZA.c2ln',
   });
   assert.equal(captured[2].headers['x-attachment-match-id'], 'm-1');
   assert.equal(captured[2].headers['x-attachment-message-id'], 'msg-1');
-  assert.equal(captured[2].headers['x-attachment-certificate'], 'aGVhZGVy.cGF5bG9hZA.c2ln');
+  assert.equal('x-attachment-certificate' in captured[2].headers, false, 'certificates never travel in headers');
   assert.equal('x-attachment-sender' in captured[2].headers, false);
 });

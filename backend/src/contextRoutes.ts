@@ -17,12 +17,16 @@ import {
 } from './contextPrompt';
 import { buildMessageExcerpts, parseContextualChatInput, type MessageExcerpt } from './contextTypes';
 import {
+  ATTACHMENT_KINDS,
+  mergeCertifiedItems,
   MessageCertificateError,
   MessageCertificateKeysUnavailableError,
+  sameDigest,
   unavailableCertificateVerifier,
+  type CertifiedItem,
   type MessageCertificateVerifier,
 } from './messageCertificates';
-import type { ChatSessionDetail, MrOneHookPlan } from './generated/mrOneHookModels';
+import type { ChatSessionDetail, ExcerptSpeaker, MrOneHookPlan } from './generated/mrOneHookModels';
 import { disabledSuggestionRecorder, type SuggestionRecorder, type SuggestionStatus } from './matchingSuggestionClient';
 import {
   MatchContextAccessError,
@@ -194,11 +198,10 @@ export function createContextualRouter(
             throw new Refusal(409, 'ATTACHMENT_NOT_READY');
           }
           if (record.status === 'FAILED' || record.place === 'saved') throw new Refusal(400, 'ATTACHMENT_NOT_USABLE');
-          if (record.source === 'match_chat') {
-            if (record.matchId !== input.matchId || !match) throw new Refusal(400, 'ATTACHMENT_NOT_USABLE');
-            if (record.sender === 'match' && (!match.messageHistoryAllowed || !input.includeMessageHistory)) {
-              throw new Refusal(403, 'MESSAGE_CONTEXT_NOT_ALLOWED');
-            }
+          // A match-chat file is bound below; one recorded without its message or hash is never usable.
+          if (record.source === 'match_chat'
+            && (record.matchId !== input.matchId || !match || !record.messageId || !record.sha256)) {
+            throw new Refusal(400, 'ATTACHMENT_NOT_USABLE');
           }
           attachments.push(found);
         }
@@ -207,16 +210,40 @@ export function createContextualRouter(
           res.status(403).json({ error: 'MESSAGE_CONTEXT_NOT_ALLOWED', requestId });
           return;
         }
-        // Match messages only as Chat certificates: verified (signature, audience, purpose, this member, this
-        // match, not expired, limits), then turned into excerpts here from the certified sender, time and text.
-        let excerpts: MessageExcerpt[] = [];
+        // Match messages and match-chat files only as Chat certificates, each verified (signature, audience,
+        // purpose, this member, this match, not expired, limits). `ephemeralMessageContext` items become the
+        // excerpts (certified sender, time and text) and may also bind files; `attachmentCertificates` items
+        // only bind files. Together at most 30 unique messages; a message in both lists must be identical.
+        const verifier = services.messageCertificates ?? unavailableCertificateVerifier;
+        let contextItems: CertifiedItem[] = [];
         if (input.ephemeralMessageContext && match && input.matchId) {
-          const items = await (services.messageCertificates ?? unavailableCertificateVerifier).verify(
+          contextItems = await verifier.verify(
             input.ephemeralMessageContext.certificates,
             { subject, matchId: input.matchId, maxItems: config.maxEphemeralMessages },
           );
-          excerpts = buildMessageExcerpts(items, config.maxInputCharacters, config.maxEphemeralCharacters);
         }
+        let fileItems: CertifiedItem[] = [];
+        if (input.attachmentCertificates && input.matchId) {
+          fileItems = await verifier.verify(input.attachmentCertificates, { subject, matchId: input.matchId });
+        }
+        const certified = mergeCertifiedItems([contextItems, fileItems]);
+        // Binding: every match-chat file needs a certified item for its message, a file whose certified hash is
+        // the uploaded bytes' hash. The sender comes from that item; a partner's file needs message history.
+        const senders = new Map<string, ExcerptSpeaker>();
+        for (const { record } of attachments) {
+          if (record.source !== 'match_chat') continue;
+          const certifiedItem = certified.get(record.messageId!);
+          if (!certifiedItem) throw new MessageCertificateError('ATTACHMENT_NOT_CERTIFIED');
+          const certifiedHash = ATTACHMENT_KINDS.has(certifiedItem.kind) ? certifiedItem.attachment?.sha256 : undefined;
+          if (!certifiedHash || !sameDigest(certifiedHash, record.sha256!)) throw new Refusal(400, 'ATTACHMENT_HASH_MISMATCH');
+          if (certifiedItem.sender === 'match' && (!match!.messageHistoryAllowed || !input.includeMessageHistory)) {
+            throw new Refusal(403, 'MESSAGE_CONTEXT_NOT_ALLOWED');
+          }
+          senders.set(record.attachmentId, certifiedItem.sender);
+        }
+        const excerpts: MessageExcerpt[] = contextItems.length > 0
+          ? buildMessageExcerpts(contextItems, config.maxInputCharacters, config.maxEphemeralCharacters)
+          : [];
         // Free plan: 10 messages per UTC day; Pro unlimited. The plan comes from the verified token and the
         // Pro table, never the client. The slot is taken before the model call and given back if it fails.
         let remainingMessages: number | undefined;
@@ -238,7 +265,7 @@ export function createContextualRouter(
           return {
             name: record.name,
             kind: record.kind,
-            sharedBy: record.source === 'match_chat' && record.sender === 'match' ? 'your match' : 'you',
+            sharedBy: senders.get(record.attachmentId) === 'match' ? 'your match' : 'you',
             content: full.slice(0, allowed),
             truncated: Boolean(record.extracted?.truncated) || full.length > allowed,
           };

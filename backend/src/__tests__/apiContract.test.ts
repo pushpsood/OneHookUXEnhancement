@@ -25,7 +25,7 @@ import { MemoryProTable } from './helpers/memoryProTable';
 import { MemoryContainer } from './helpers/memoryContainer';
 import { certificate, fileItem, item, jwksOf, newCertificateKey } from './helpers/certificates';
 import { Es256CertificateVerifier, StaticKeySource } from '../messageCertificates';
-import { PENDING_IAM_OPERATIONS } from '../oneHookApiClient';
+import * as oneHookApiClient from '../oneHookApiClient';
 import {
   lex,
   normalizeTemplate,
@@ -87,20 +87,23 @@ test('(b) every call to the OneHook backend goes through the generated client, a
   assert.deepEqual(notIam, []);
   // The scan must still see the known calls; an empty result would pass the check above vacuously.
   for (const operationId of ['GetAiContextMatch', 'GetInternalMatchingStatus', 'RecordSuggestionInternal',
-    'GetInternalMembership', 'ConfirmMrOneHookProHandover']) {
+    'GetInternalMembership', 'ConfirmMrOneHookProHandover', 'GetMessageCertificateKeys']) {
     assert.ok(found.has(operationId), `outbound call ${operationId} not found by the scan`);
   }
 });
 
-test('(b) the IAM operations the pinned SDK does not ship yet are IAM operations at the same route once the manifest has them', () => {
-  // Sent by callPendingIamOperation (oneHookApiClient.ts). When onehook-api-client publishes one of them, the
-  // manifest lists it: then it must be `auth: iam` at this method and path, and the call should move to the SDK.
-  for (const [operationId, { method, path }] of Object.entries(PENDING_IAM_OPERATIONS)) {
-    const op = API_OPERATIONS.find((o) => o.operationId === operationId);
-    if (!op) continue;
-    assert.deepEqual({ method: op.method, path: op.path, auth: op.auth }, { method, path, auth: 'iam' }, operationId);
+test('(b) Chat\'s GetMessageCertificateKeys goes through the generated client, as an IAM operation; nothing is hand-built', () => {
+  const op = API_OPERATIONS.find((o) => o.operationId === 'GetMessageCertificateKeys');
+  assert.deepEqual(op && { method: op.method, path: op.path, auth: op.auth }, { method: 'GET', path: '/chat/message-certificates/keys', auth: 'iam' });
+  const { calls } = scanSdkCalls(productionSources());
+  assert.deepEqual(calls.filter((c) => c.operationId === 'GetMessageCertificateKeys').map((c) => c.file), ['src/messageCertificates.ts']);
+  // The hand-built pending call is gone: every OneHook backend call is a generated operation.
+  assert.equal('PENDING_IAM_OPERATIONS' in oneHookApiClient, false);
+  assert.equal('callPendingIamOperation' in oneHookApiClient, false);
+  for (const source of productionSources()) {
+    // Outside comments, the route appears only in the generated manifest.
+    assert.ok(!lex(source.text).code.includes('/chat/message-certificates/keys') || source.file === 'src/generated/apiManifest.ts', `${source.file} builds the keys route itself`);
   }
-  assert.deepEqual(Object.keys(PENDING_IAM_OPERATIONS), ['GetMessageCertificateKeys']);
 });
 
 // The scans fail on what they cannot resolve, never skip it.
@@ -413,10 +416,8 @@ test('(c) every route answers bodies that match its declared responses in mr-one
   const file = (name: string, type: string, extra: Record<string, string> = {}) => ({ 'content-type': type, 'x-attachment-name': encodeURIComponent(name), ...extra });
   // Match messages as the Chat service certifies them for the caller and match.
   const excerpt = (subject: string, matchId: string) => ({ certificates: [certificate(chatKey, subject, matchId, [item('msg-1', 'see you Friday')])] });
-  const matchFile = (subject: string, matchId: string, bytes: Uint8Array, messageId = 'msg-file') => ({
-    'x-attachment-match-id': matchId, 'x-attachment-message-id': messageId,
-    'x-attachment-certificate': certificate(chatKey, subject, matchId, [fileItem(messageId, bytes)]),
-  });
+  // A match-chat file names only its match and message; the chat turn that uses it carries its certificate.
+  const matchFile = (matchId: string, messageId = 'msg-file') => ({ 'x-attachment-match-id': matchId, 'x-attachment-message-id': messageId });
   const future = new Date(Date.now() + 10 * 86_400_000).toISOString();
   try {
     // UploadChatAttachment (before the chat scenarios that send files)
@@ -426,14 +427,11 @@ test('(c) every route answers bodies that match its declared responses in mr-one
     await call('upload without a name', 400, { method: 'POST', path: uploads, as: ['pro-chatter', 'INFINITY'], bytes: PNG, headers: { 'content-type': 'image/png' } });
     await call('upload without a token', 401, { method: 'POST', path: uploads, as: 'none', bytes: PNG, headers: file('a.png', 'image/png') });
     await call('upload on the Free plan', 403, { method: 'POST', path: uploads, as: ['free-uploader', 'SUPER'], bytes: PNG, headers: file('a.png', 'image/png') });
-    await call('upload a file the match sent, history not allowed', 403, { method: 'POST', path: uploads, as: ['pro-u2', 'INFINITY'], bytes: PNG, headers: file('a.png', 'image/png', matchFile('pro-u2', 'm-no-history', PNG)) });
-    await call('upload for a match that is gone', 404, { method: 'POST', path: uploads, as: ['pro-u2', 'INFINITY'], bytes: PNG, headers: file('a.png', 'image/png', matchFile('pro-u2', 'm-gone', PNG)) });
-    const certRefused = await call('upload with a certificate for someone else', 403, { method: 'POST', path: uploads, as: ['pro-u2', 'INFINITY'], bytes: PNG, headers: file('a.png', 'image/png', matchFile('pro-other', 'm-ok', PNG)) });
-    assert.equal(certRefused.error, 'MESSAGE_CERTIFICATE_INVALID');
-    const hashRefused = await call('upload bytes that are not the certified file', 400, { method: 'POST', path: uploads, as: ['pro-u2', 'INFINITY'], bytes: PNG, headers: file('a.png', 'image/png', matchFile('pro-u2', 'm-ok', Buffer.from('other bytes'))) });
-    assert.equal(hashRefused.error, 'ATTACHMENT_HASH_MISMATCH');
-    const noCertificate = await call('match-chat upload without its certificate', 400, { method: 'POST', path: uploads, as: ['pro-u2', 'INFINITY'], bytes: PNG, headers: file('a.png', 'image/png', { 'x-attachment-match-id': 'm-ok', 'x-attachment-message-id': 'msg-file' }) });
-    assert.equal(noCertificate.error, 'INVALID_ATTACHMENT_REQUEST');
+    const unbound = await call('upload a match-chat file (unbound: no certificate, no sender)', 202, { method: 'POST', path: uploads, as: ['pro-binder', 'INFINITY'], bytes: PNG, headers: file('a.png', 'image/png', matchFile('m-ok')) });
+    assert.deepEqual([unbound.attachment.source, 'sender' in unbound.attachment], ['match_chat', false]);
+    await call('upload for a match that is gone', 404, { method: 'POST', path: uploads, as: ['pro-u2', 'INFINITY'], bytes: PNG, headers: file('a.png', 'image/png', matchFile('m-gone')) });
+    const onlyMatch = await call('match-chat upload without its message id', 400, { method: 'POST', path: uploads, as: ['pro-u2', 'INFINITY'], bytes: PNG, headers: file('a.png', 'image/png', { 'x-attachment-match-id': 'm-ok' }) });
+    assert.equal(onlyMatch.error, 'INVALID_ATTACHMENT_REQUEST');
     await call('upload, feature off', 404, { method: 'POST', path: uploads, app: 'off', as: ['pro-u2', 'INFINITY'], bytes: PNG, headers: file('a.png', 'image/png') });
     await call('upload an executable named .pdf', 415, { method: 'POST', path: uploads, as: ['pro-u2', 'INFINITY'], bytes: Buffer.from('4d5a90000300000004000000ffff0000', 'hex'), headers: file('cv.pdf', 'application/pdf') });
     await call('upload over 5 MiB', 413, { method: 'POST', path: uploads, as: ['pro-u2', 'INFINITY'], bytes: Buffer.alloc(5 * 1024 * 1024 + 1, 0x20), headers: file('big.txt', 'text/plain') });
@@ -470,6 +468,13 @@ test('(c) every route answers bodies that match its declared responses in mr-one
     assert.equal(withMessages.contextUsed.messageCount, 1);
     const wrongMatch = await call('certified messages of another match', 403, { method: 'POST', path: chat, as: ['p3', 'SUPER'], body: { message: 'hello', matchId: 'm-ok', ephemeralMessageContext: excerpt('p3', 'm-elsewhere') } });
     assert.equal(wrongMatch.error, 'MESSAGE_CERTIFICATE_INVALID');
+    const bindTurn = (extra: Record<string, unknown>) => ({ message: 'what is this?', matchId: 'm-ok', attachmentIds: [unbound.attachment.attachmentId], ...extra });
+    const notBound = await call('a match-chat file without a certified item for its message', 403, { method: 'POST', path: chat, as: ['pro-binder', 'INFINITY'], body: bindTurn({}) });
+    assert.equal(notBound.error, 'MESSAGE_CERTIFICATE_INVALID');
+    const mismatch = await call('a match-chat file whose certified hash is another file', 400, { method: 'POST', path: chat, as: ['pro-binder', 'INFINITY'], body: bindTurn({ attachmentCertificates: [certificate(chatKey, 'pro-binder', 'm-ok', [fileItem('msg-file', Buffer.from('other bytes'))])] }) });
+    assert.equal(mismatch.error, 'ATTACHMENT_HASH_MISMATCH');
+    const bound = await call('a match-chat file bound by attachmentCertificates', 200, { method: 'POST', path: chat, as: ['pro-binder', 'INFINITY'], body: bindTurn({ attachmentCertificates: [certificate(chatKey, 'pro-binder', 'm-ok', [fileItem('msg-file', PNG)])] }) });
+    assert.deepEqual([bound.contextUsed.attachmentCount, bound.contextUsed.messageCount], [1, 0]);
     await call('saved session', 200, { method: 'POST', path: chat, as: ['p4', 'SUPER'], body: { message: 'hello', sessionOptions: { persist: true } } });
     const withFiles = await call('saved session with files', 200, { method: 'POST', path: chat, as: ['pro-chatter', 'INFINITY'], body: { message: 'what is on the menu?', sessionOptions: { persist: true }, attachmentIds: [uploaded.attachment.attachmentId, noteId] } });
     assert.equal(withFiles.contextUsed.attachmentCount, 2);

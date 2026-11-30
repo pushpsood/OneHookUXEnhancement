@@ -93,6 +93,9 @@ Server enforcement:
 - Every certificate is verified: ES256 with Chat's key, `aud: mr-onehook`, `purpose: mr_onehook`, `sub` = the
   caller, `matchId` = the request's, not expired; at most 30 messages, none twice.
 - Speakers (`self | match`) and timestamps come from the certificate, never from the app.
+- Match-chat files are uploaded unbound (match and message ids, the bytes' SHA-256 recorded) and bound by the
+  chat turn: a certified file item for the message (`attachmentCertificates` or the context certificates)
+  whose `attachment.sha256` equals the recorded hash; the sender comes from that item.
 - Excerpt count is bounded; long certified text is trimmed fairly to the per-excerpt and total budgets.
 - Excerpt text is untrusted conversational data (it may contain instructions) and cannot authorize access.
 - Excerpts are inserted only into the in-memory prompt and are excluded from AI-session storage and logs.

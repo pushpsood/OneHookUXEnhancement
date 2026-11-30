@@ -9,7 +9,7 @@ import type {
   ExcerptSpeaker,
   Mood,
 } from './generated/mrOneHookModels';
-import { MAX_CERTIFICATE_LENGTH, MAX_CERTIFICATES } from './messageCertificates';
+import { MAX_ATTACHMENT_CERTIFICATES, MAX_CERTIFICATE_LENGTH, MAX_CERTIFICATES } from './messageCertificates';
 
 // The API's own shapes are the generated MrOneHookService models (sdk/model/mr-onehook.smithy).
 export type { Mood };
@@ -57,6 +57,11 @@ export interface ContextualChatInput {
   sessionId?: string;
   /** Attachment ids (UUIDs) to read for this turn, at most 3, without duplicates. */
   attachmentIds: string[];
+  /**
+   * Chat certificates (1 to 3, not verified yet) that bind this turn's match-chat files to their messages.
+   * Their items bind files only and never become excerpts.
+   */
+  attachmentCertificates?: string[];
 }
 
 /**
@@ -255,6 +260,18 @@ export function parseContextualChatInput(
     attachmentIds = [...new Set((value.attachmentIds as string[]).map((id) => id.toLowerCase()))];
     if (attachmentIds.length !== value.attachmentIds.length) throw new Error('Duplicate attachmentIds');
   }
+  // Certificates for this turn's match-chat files: only with a match and files (they bind files, nothing else).
+  let attachmentCertificates: string[] | undefined;
+  if (value.attachmentCertificates !== undefined) {
+    if (!matchId || attachmentIds.length === 0
+      || !Array.isArray(value.attachmentCertificates)
+      || value.attachmentCertificates.length < 1
+      || value.attachmentCertificates.length > MAX_ATTACHMENT_CERTIFICATES
+      || !value.attachmentCertificates.every(isCompactJws)) {
+      throw new Error('Invalid attachmentCertificates');
+    }
+    attachmentCertificates = [...value.attachmentCertificates as string[]];
+  }
   // Files may be sent without text: the turn then asks Mr OneHook to look at them (saved and shown as such).
   if (typedMessage.length === 0 && attachmentIds.length === 0) throw new Error('Invalid message');
   const message = typedMessage || ATTACHMENTS_ONLY_MESSAGE;
@@ -270,5 +287,6 @@ export function parseContextualChatInput(
     persistSession,
     ...(typeof sessionOptions.sessionId === 'string' ? { sessionId: sessionOptions.sessionId } : {}),
     attachmentIds,
+    ...(attachmentCertificates ? { attachmentCertificates } : {}),
   };
 }

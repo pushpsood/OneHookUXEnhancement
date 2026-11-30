@@ -603,7 +603,7 @@
         },
         "/api/member/product-connection-chat": {
             "post": {
-                "description": "One chat turn with Mr OneHook: a product question, or (with `matchId`) help with one connection.\n\nMessages from the match chat come only as message certificates (`ephemeralMessageContext`): see\n`EphemeralMessageContext` for the trust model.\n\nCodes: 400 `INVALID_CONTEXTUAL_CHAT_REQUEST`, `ATTACHMENT_NOT_USABLE` (an attachment failed processing\nor belongs to another chat); 401 `AUTH_REQUIRED`, `INVALID_ACCESS_TOKEN`; 402 `MESSAGE_LIMIT_REACHED`\n(Free plan: 10 messages per UTC day); 403 `CHAT_SESSION_NOT_INCLUDED_IN_TIER`,\n`MESSAGE_CONTEXT_NOT_ALLOWED`, `PRO_REQUIRED` (attachments need Mr OneHook Pro),\n`MESSAGE_CERTIFICATE_INVALID` (a certificate is expired, for another member, match or audience, badly\nsigned, or over the limits: certify the messages again once, then show an error); 404\n`MATCH_NOT_AVAILABLE`, `CHAT_SESSION_NOT_FOUND`, `ATTACHMENT_NOT_FOUND`, `ENDPOINT_NOT_FOUND`; 409\n`ATTACHMENT_NOT_READY` (still processing: poll `GetChatAttachment`), `CHAT_SESSION_LIMIT_REACHED` (a\nconcurrent request filled the plan's sessions; retry); 429 `RATE_LIMITED`, `AI_RATE_LIMITED`; 503\n`CONTEXT_NOT_CONFIGURED`, `CHAT_SESSION_STORAGE_NOT_CONFIGURED`, `CHAT_TEMPORARILY_UNAVAILABLE`,\n`CONTEXT_TEMPORARILY_UNAVAILABLE`.\n\nSaved sessions: at the plan's cap (Free 1, Pro 3) a new session deletes the least recently active\none(s) first and lists them in `evictedSessionIds`.",
+                "description": "One chat turn with Mr OneHook: a product question, or (with `matchId`) help with one connection.\n\nMessages from the match chat come only as message certificates (`ephemeralMessageContext`): see\n`EphemeralMessageContext` for the trust model.\n\nFiles from the match chat are bound here. Every match-chat id in `attachmentIds` needs a verified item for\nthe message it was uploaded with (`X-Attachment-Message-Id`), from `attachmentCertificates` or from\n`ephemeralMessageContext.certificates` (verified the same way). The item must be an attachment kind whose\n`attachment.sha256` equals the SHA-256 Mr OneHook recorded for the upload; who sent the file comes from the\nitem, and a file the other person sent needs the match's `messageHistoryAllowed` and\n`includeMessageHistory`. Items in `attachmentCertificates` bind files only and never become excerpts, so\nthe member's own file works even where message history is not allowed. The two lists together hold at\nmost 30 unique messages; a message in both must be certified identically.\n\nCodes: 400 `INVALID_CONTEXTUAL_CHAT_REQUEST`, `ATTACHMENT_NOT_USABLE` (an attachment failed processing\nor belongs to another chat), `ATTACHMENT_HASH_MISMATCH` (the certified message's file is not the\nuploaded file, or the message holds no file); 401 `AUTH_REQUIRED`, `INVALID_ACCESS_TOKEN`; 402 `MESSAGE_LIMIT_REACHED`\n(Free plan: 10 messages per UTC day); 403 `CHAT_SESSION_NOT_INCLUDED_IN_TIER`,\n`MESSAGE_CONTEXT_NOT_ALLOWED`, `PRO_REQUIRED` (attachments need Mr OneHook Pro),\n`MESSAGE_CERTIFICATE_INVALID` (a certificate is expired, for another member, match or audience, badly\nsigned, or over the limits, or a match-chat file has no certified item for its message: certify the\nmessages again once, then show an error); 404\n`MATCH_NOT_AVAILABLE`, `CHAT_SESSION_NOT_FOUND`, `ATTACHMENT_NOT_FOUND`, `ENDPOINT_NOT_FOUND`; 409\n`ATTACHMENT_NOT_READY` (still processing: poll `GetChatAttachment`), `CHAT_SESSION_LIMIT_REACHED` (a\nconcurrent request filled the plan's sessions; retry); 429 `RATE_LIMITED`, `AI_RATE_LIMITED`; 503\n`CONTEXT_NOT_CONFIGURED`, `CHAT_SESSION_STORAGE_NOT_CONFIGURED`, `CHAT_TEMPORARILY_UNAVAILABLE`,\n`CONTEXT_TEMPORARILY_UNAVAILABLE`.\n\nSaved sessions: at the plan's cap (Free 1, Pro 3) a new session deletes the least recently active\none(s) first and lists them in `evictedSessionIds`.",
                 "operationId": "ProductConnectionChat",
                 "requestBody": {
                     "content": {
@@ -742,7 +742,7 @@
         },
         "/api/member/product-connection-chat/attachments": {
             "post": {
-                "description": "Uploads one file for a later chat turn (Mr OneHook Pro only; never on the public chat). The body is the\nraw file, at most 5 MiB (`413 ATTACHMENT_TOO_LARGE`). The type is read from the bytes, not the name or\n`Content-Type`. Mr OneHook extracts everything from it in the background (images are described and their\ntext read, documents are read, audio and video are transcribed): poll `GetChatAttachment` until `READY`,\nthen send its id in `attachmentIds`.\n\nA file from a match chat (decrypted on the device) sets `X-Attachment-Match-Id`, `X-Attachment-Message-Id`\nand `X-Attachment-Certificate`: a Chat message certificate (`CertifyMessages`, `purpose: mr_onehook`) for\nthat one message, whose item carries the file's `attachment.sha256`. Mr OneHook verifies the certificate\n(as for `ephemeralMessageContext`), that it certifies exactly that message with a file, and that the\nSHA-256 of the uploaded bytes equals the certified one; who sent the file comes from the certificate. So\nthe app uploads the original file bytes, unconverted. The file is used for one turn of that connection\nchat, then deleted, and its contents are never saved. A file the other person sent needs the match's\n`messageHistoryAllowed`.\n\nCodes: 400 `INVALID_ATTACHMENT_REQUEST` (a header missing or malformed), `ATTACHMENT_HASH_MISMATCH` (the\nbytes are not the certified file); 403 `PRO_REQUIRED`, `MESSAGE_CONTEXT_NOT_ALLOWED`,\n`MESSAGE_CERTIFICATE_INVALID` (expired, for another member, match or message, badly signed, or the message\nhas no file: certify it again once, then show an error); 404\n`MATCH_NOT_AVAILABLE`, `ENDPOINT_NOT_FOUND`; 413 `ATTACHMENT_TOO_LARGE`; 415\n`UNSUPPORTED_ATTACHMENT_TYPE`; 429 `RATE_LIMITED`, `ATTACHMENT_PROCESSING_UNAVAILABLE` (too many files\nrecently or this month; chat still works; `retryAt` says when files work again); 503\n`ATTACHMENTS_NOT_CONFIGURED`, `ATTACHMENTS_TEMPORARILY_UNAVAILABLE`, `CONTEXT_TEMPORARILY_UNAVAILABLE`.",
+                "description": "Uploads one file for a later chat turn (Mr OneHook Pro only; never on the public chat). The body is the\nraw file, at most 5 MiB (`413 ATTACHMENT_TOO_LARGE`). The type is read from the bytes, not the name or\n`Content-Type`. Mr OneHook extracts everything from it in the background (images are described and their\ntext read, documents are read, audio and video are transcribed): poll `GetChatAttachment` until `READY`,\nthen send its id in `attachmentIds`.\n\nA file from a match chat (decrypted on the device) sets `X-Attachment-Match-Id` and\n`X-Attachment-Message-Id` (the chat message that holds it), both or neither. No certificate travels in a\nheader (a long caption would exceed the 16 KiB header limit). Mr OneHook records the SHA-256 of the\nuploaded bytes and the message id; the file is UNBOUND (no sender yet) and only a `ProductConnectionChat`\nturn of that match that binds it with a certified item for that message (`attachmentCertificates` or\n`ephemeralMessageContext`) can use it. The certified `attachment.sha256` must equal the recorded hash, so\nthe app uploads the original file bytes, unconverted. The file is used for one turn of that connection\nchat, then deleted, and its contents are never saved.\n\nCodes: 400 `INVALID_ATTACHMENT_REQUEST` (a header missing or malformed, or only one of the two match-chat\nheaders); 403 `PRO_REQUIRED`; 404 `MATCH_NOT_AVAILABLE`, `ENDPOINT_NOT_FOUND`; 413 `ATTACHMENT_TOO_LARGE`; 415\n`UNSUPPORTED_ATTACHMENT_TYPE`; 429 `RATE_LIMITED`, `ATTACHMENT_PROCESSING_UNAVAILABLE` (too many files\nrecently or this month; chat still works; `retryAt` says when files work again); 503\n`ATTACHMENTS_NOT_CONFIGURED`, `ATTACHMENTS_TEMPORARILY_UNAVAILABLE`, `CONTEXT_TEMPORARILY_UNAVAILABLE`.",
                 "operationId": "UploadChatAttachment",
                 "requestBody": {
                     "content": {
@@ -766,33 +766,21 @@
                         "required": true
                     },
                     {
-                        "name": "X-Attachment-Certificate",
-                        "in": "header",
-                        "description": "A Chat message certificate for exactly that message (`CertifyMessages`, `purpose: mr_onehook`, one\nproof). Its item's `attachment.sha256` must equal the SHA-256 of `body`. Only with `matchId`.",
-                        "schema": {
-                            "type": "string",
-                            "maxLength": 262144,
-                            "minLength": 1,
-                            "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$",
-                            "description": "A Chat message certificate for exactly that message (`CertifyMessages`, `purpose: mr_onehook`, one\nproof). Its item's `attachment.sha256` must equal the SHA-256 of `body`. Only with `matchId`."
-                        }
-                    },
-                    {
                         "name": "X-Attachment-Match-Id",
                         "in": "header",
-                        "description": "The match whose chat the file came from (a file decrypted from a match chat; 1 to 256 characters).\nRequires `messageId` and `certificate`.",
+                        "description": "The match whose chat the file came from (a file decrypted from a match chat; 1 to 256 characters).\nRequires `messageId`.",
                         "schema": {
                             "type": "string",
-                            "description": "The match whose chat the file came from (a file decrypted from a match chat; 1 to 256 characters).\nRequires `messageId` and `certificate`."
+                            "description": "The match whose chat the file came from (a file decrypted from a match chat; 1 to 256 characters).\nRequires `messageId`."
                         }
                     },
                     {
                         "name": "X-Attachment-Message-Id",
                         "in": "header",
-                        "description": "The id of the chat message that holds the file (1 to 256 characters). Only with `matchId`.",
+                        "description": "The id of the chat message that holds the file (1 to 256 characters). Requires `matchId`. The chat\nturn that uses the file sends a certificate for this message.",
                         "schema": {
                             "type": "string",
-                            "description": "The id of the chat message that holds the file (1 to 256 characters). Only with `matchId`."
+                            "description": "The id of the chat message that holds the file (1 to 256 characters). Requires `matchId`. The chat\nturn that uses the file sends a certificate for this message."
                         }
                     },
                     {
@@ -1980,7 +1968,7 @@
             },
             "EphemeralMessageContext": {
                 "type": "object",
-                "description": "Match-chat messages for one turn, as Chat service message certificates.\n\nTrust model. Chat is end-to-end encrypted: Mr OneHook cannot read a message, and text an app writes\nproves nothing about who sent it or what it said. So Mr OneHook accepts match messages only as\ncertificates from the Chat service (`POST /chat/messages/certify`, `CertifyMessages`, `purpose:\nmr_onehook`). The app reveals each selected message to Chat, which checks it against the commitment the\nsender's app stored when sending it (message franking), refuses the partner's messages while the partner\ndoes not allow sharing them with Mr OneHook (`restrictMrOneHook`), renders the message text and signs. A\ncertificate is a compact JWS (ES256, Chat's per-stage key) whose payload names the caller (`sub`), the\nmatch, and per message its id, time, sender (`self` / `match`, relative to the caller), kind and text.\n\nMr OneHook verifies every certificate against Chat's published keys (`GetMessageCertificateKeys`):\n`alg: ES256`, a known `kid`, a valid signature, `aud: mr-onehook`, `purpose: mr_onehook`, `sub` = the\nsigned-in member, `matchId` = this request's `matchId`, not expired; at most\n`EPHEMERAL_CONTEXT_MAX_MESSAGES` (default and maximum 30) messages across the certificates, none twice.\nAny failure is 403 `MESSAGE_CERTIFICATE_INVALID`. It then builds the excerpts itself (speaker = the\ncertified sender, time, text) and trims them to `CONTEXT_MAX_INPUT_CHARACTERS` (default 4000) each and\n`EPHEMERAL_CONTEXT_MAX_CHARACTERS` (default 12000) in total, fairly; certified text is never refused\nfor its length. Nothing of it is stored or logged.",
+                "description": "Match-chat messages for one turn, as Chat service message certificates.\n\nTrust model. Chat is end-to-end encrypted: Mr OneHook cannot read a message, and text an app writes\nproves nothing about who sent it or what it said. So Mr OneHook accepts match messages only as\ncertificates from the Chat service (`POST /chat/messages/certify`, `CertifyMessages`, `purpose:\nmr_onehook`). The app reveals each selected message to Chat, which checks it against the commitment the\nsender's app stored when sending it (message franking), refuses the partner's messages while the partner\ndoes not allow sharing them with Mr OneHook (`restrictMrOneHook`), renders the message text and signs. A\ncertificate is a compact JWS (ES256, Chat's per-stage key) whose payload names the caller (`sub`), the\nmatch, and per message its id, time, sender (`self` / `match`, relative to the caller), kind and text.\n\nMr OneHook verifies every certificate against Chat's published keys (`GetMessageCertificateKeys`):\n`alg: ES256`, a known `kid`, a valid signature, `aud: mr-onehook`, `purpose: mr_onehook`, `sub` = the\nsigned-in member, `matchId` = this request's `matchId`, not expired; at most\n`EPHEMERAL_CONTEXT_MAX_MESSAGES` (default and maximum 30) messages across the certificates, none twice\n(and at most 30 unique messages together with `attachmentCertificates`).\nAny failure is 403 `MESSAGE_CERTIFICATE_INVALID`. It then builds the excerpts itself (speaker = the\ncertified sender, time, text) and trims them to `CONTEXT_MAX_INPUT_CHARACTERS` (default 4000) each and\n`EPHEMERAL_CONTEXT_MAX_CHARACTERS` (default 12000) in total, fairly; certified text is never refused\nfor its length. Nothing of it is stored or logged.",
                 "properties": {
                     "certificates": {
                         "type": "array",
@@ -2514,6 +2502,19 @@
                     "ephemeralMessageContext": {
                         "$ref": "#/components/schemas/EphemeralMessageContext"
                     },
+                    "attachmentCertificates": {
+                        "type": "array",
+                        "items": {
+                            "type": "string",
+                            "maxLength": 262144,
+                            "minLength": 1,
+                            "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$",
+                            "description": "A Chat message certificate: a compact JWS (`header.payload.signature`, base64url)."
+                        },
+                        "maxItems": 3,
+                        "minItems": 1,
+                        "description": "Chat message certificates (1 to 3, `CertifyMessages`, `purpose: mr_onehook`) that bind this turn's\nmatch-chat files to their messages. Needs `matchId` and `attachmentIds`. Verified like\n`ephemeralMessageContext.certificates`, but their items only bind files: they never become excerpts\nand need no message-history permission (a file the other person sent still does)."
+                    },
                     "contextRequestId": {
                         "type": "string",
                         "maxLength": 64,
@@ -2529,7 +2530,7 @@
                         },
                         "maxItems": 3,
                         "minItems": 1,
-                        "description": "Up to 3 `READY` attachments (Mr OneHook Pro). Files from a match chat need the same `matchId`."
+                        "description": "Up to 3 `READY` attachments (Mr OneHook Pro). Files from a match chat need the same `matchId` and a\ncertified item for their message (`attachmentCertificates` or `ephemeralMessageContext`)."
                     }
                 },
                 "required": [

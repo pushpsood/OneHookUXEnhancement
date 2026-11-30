@@ -429,10 +429,27 @@ which rewrites `Host` and would break the signature:
 | `POST /state/internal/users/{userId}/mr-onehook-pro-handovers/{activationId}/confirmation` (State, `ConfirmMrOneHookProHandover`) | `ONEHOOK_DATA_API_URL` | none | Confirming the membership's Pro handover |
 | `GET /chat/message-certificates/keys` (Chat, `GetMessageCertificateKeys`) | `ONEHOOK_CHAT_API_URL` | none | The JWKS that verifies message certificates; not called when `MESSAGE_CERTIFICATE_JWKS` is set |
 
-`GetMessageCertificateKeys` is not in the pinned `onehook-api-client` yet, so it is the one call sent by
-`callPendingIamOperation` in `backend/src/oneHookApiClient.ts` (same signer and transport, listed in
-`PENDING_IAM_OPERATIONS`). The contract test requires it to be `auth: iam` at that route once the manifest
-lists it; then move the call to the generated operation.
+`GetMessageCertificateKeys` is called like the others, through the generated operation
+(`api.getMessageCertificateKeys({})` in `backend/src/messageCertificates.ts`); the contract test checks that
+the scan finds it there and that it is `auth: iam` at `GET /chat/message-certificates/keys`.
+
+**Pending publish (handoff).** That operation ships in `onehook-api-client` **2.10.0** (the version the
+backend's `api-compat` computes for it), which is not published yet; `package.json` still pins `2.4.0`. Until
+it is, build and test with the local backend SDK build, installed without touching `package.json` or
+`package-lock.json`:
+
+```bash
+cd backend && npm install --no-save /tmp/franking-sdks/onehook-api-client-certkeys-snapshot.tgz
+```
+
+Once 2.10.0 is published, the one change is:
+
+```bash
+cd backend && npm install onehook-api-client@2.10.0 --save-exact
+```
+
+(then commit `package.json` and `package-lock.json`). Without it, `npm ci` installs 2.4.0, which has no
+`getMessageCertificateKeys`, and the backend does not compile.
 
 Calls time out after `ONEHOOK_DATA_API_TIMEOUT_MS` (3000 ms). The contract test
 `backend/src/__tests__/apiContract.test.ts` checks that every outbound call is an `auth: iam` operation in
@@ -739,18 +756,30 @@ The authoritative service must return an active match, bind `requestingUser.id` 
 | Signature | ECDSA P-256 / SHA-256 over `header.payload`, 64-byte JOSE `r || s`, verified with `node:crypto` |
 | Claims | `iss` starts with `onehook-chat-`, `aud` is `mr-onehook`, `purpose` is `mr_onehook`, `sub` is the signed-in member, `matchId` is the request's `matchId` |
 | Time | `exp` in the future and `iat` not, with 60 s of clock skew; `exp - iat` at most 15 minutes |
-| Items | 1 or more per certificate; at most `EPHEMERAL_CONTEXT_MAX_MESSAGES` (30) across all certificates of the request; no `messageId` twice; each has `messageId`, `sentAt` (epoch ms, not after `iat`), `sender` (`self` / `match`), `kind` (`text`, `photo`, `video`, `voice_note`, `file`, `attachment`, `location`, `live_location`, `contact`, `unsupported`) and `text`; `attachment` only on a file kind, with a 43-character base64url `sha256` |
+| Items | 1 or more per certificate; at most `EPHEMERAL_CONTEXT_MAX_MESSAGES` (30) across the `ephemeralMessageContext` certificates and at most 30 unique messages together with `attachmentCertificates`; no `messageId` twice within a list, and a message in both lists certified identically; each has `messageId`, `sentAt` (epoch ms, not after `iat`), `sender` (`self` / `match`), `kind` (`text`, `photo`, `video`, `voice_note`, `file`, `attachment`, `location`, `live_location`, `contact`, `unsupported`) and `text`; `attachment` only on a file kind, with a 43-character base64url `sha256` |
 
 The verifying keys come from `MESSAGE_CERTIFICATE_JWKS` when set, else from Chat's IAM-only
 `GET {ONEHOOK_CHAT_API_URL}/chat/message-certificates/keys` (SigV4, cached for 10 minutes, fetched again once
 for an unknown `kid`, at most every 30 s; a failed refresh keeps the cached keys). When no keys can be loaded
-the chat route answers `503 CONTEXT_TEMPORARILY_UNAVAILABLE` and the upload route
-`503 ATTACHMENTS_TEMPORARILY_UNAVAILABLE`. The excerpts are built from the items: `speaker` = `sender`,
+the chat route answers `503 CONTEXT_TEMPORARILY_UNAVAILABLE` (the upload route never verifies certificates).
+The excerpts are built from the items: `speaker` = `sender`,
 `sentAt` as ISO-8601, `text` trimmed. Each is cut to `CONTEXT_MAX_INPUT_CHARACTERS` (4,000) and all of them to
 `EPHEMERAL_CONTEXT_MAX_CHARACTERS` (12,000), shared fairly: short messages keep all of their text and the long
 ones share the rest equally; a cut one is marked `truncated` in the prompt. Certified text is never refused
 for its length. Certificates and message texts are never logged; a refusal logs only its reason (for example
 `EXPIRED` or `SUBJECT`).
+
+**Match-chat files are bound at the chat turn.** The upload (`X-Attachment-Match-Id` and
+`X-Attachment-Message-Id`, both or neither; no certificate header, since a long caption pushed it past Node's
+16 KiB header limit) stores the bytes' SHA-256 and the message id on the attachment record, with no sender.
+The chat turn binds every match-chat id in `attachmentIds` (`contextRoutes.ts`): it needs a verified item for
+the recorded message from `attachmentCertificates` (1 to 3 certificates; needs `matchId` and `attachmentIds`)
+or `ephemeralMessageContext.certificates`, else `403 MESSAGE_CERTIFICATE_INVALID`; the item must be a file
+kind whose `attachment.sha256` equals the recorded hash, else `400 ATTACHMENT_HASH_MISMATCH`. The sender comes
+from the item, and a partner's file needs `messageHistoryAllowed` and `includeMessageHistory`
+(`403 MESSAGE_CONTEXT_NOT_ALLOWED`). Items from `attachmentCertificates` bind files only and never become
+excerpts, so a member's own file works where message history is not allowed. Each turn binds again (a
+`needsMoreContext` retry included); nothing about the sender is stored.
 
 State sends `displayName` from the member's chat profile. The matching-profile fields (`pronouns`, `bio`, `interests`, `communicationPreferences`, `relationshipGoals`) are optional: State includes them only when both members' matching profiles are ACTIVE (chat-only profiles). The backend applies the same rule again on receipt and when assembling the prompt: matching fields are used only when both participants carry some, otherwise both are reduced to their display names. Absent fields are never filled in, and the prompt tells the model not to guess them.
 
@@ -812,7 +841,7 @@ A successful member response discloses categories/counts rather than private con
 }
 ```
 
-Chat error codes (with `requestId` once the request has passed authentication and the rate limit): `400 INVALID_CONTEXTUAL_CHAT_REQUEST`; `401 AUTH_REQUIRED`,
+Chat error codes (with `requestId` once the request has passed authentication and the rate limit): `400 INVALID_CONTEXTUAL_CHAT_REQUEST`, `ATTACHMENT_NOT_USABLE`, `ATTACHMENT_HASH_MISMATCH` (a match-chat file's certified hash is not the uploaded file's); `401 AUTH_REQUIRED`,
 `INVALID_ACCESS_TOKEN`; `402 MESSAGE_LIMIT_REACHED`; `403 PRO_REQUIRED` (attachments), `CHAT_SESSION_NOT_INCLUDED_IN_TIER`,
 `MESSAGE_CONTEXT_NOT_ALLOWED`, `MESSAGE_CERTIFICATE_INVALID`; `404 MATCH_NOT_AVAILABLE`, `CHAT_SESSION_NOT_FOUND`, `ENDPOINT_NOT_FOUND`;
 `409 CHAT_SESSION_LIMIT_REACHED`; `429 RATE_LIMITED`, `AI_RATE_LIMITED`; `503 CONTEXT_NOT_CONFIGURED`,
@@ -1123,6 +1152,19 @@ Terraform uses the AzureRM backend in `infra/main.tf`: resource group `onehook-t
   GPL-3.0-or-later (see `node_modules/ffmpeg-static/ffmpeg.LICENSE` and `ffmpeg.README`, which link the source).
   The backend only runs it as a separate program on the server; it is not linked into our code and not
   shipped to members' devices. Changing or redistributing the binary would bring the GPL's source-code duties.
+- **libheif** (HEIC photos converted to JPEG for the vision model, `backend/src/heicImage.ts`) comes from the
+  `libheif-js` 1.23.5 package: an unmodified Emscripten (WebAssembly) build of libheif under **LGPL-3.0**
+  (`package.json` `"license": "LGPL-3.0"`; see `node_modules/libheif-js/LICENSE` and
+  `node_modules/libheif-js/libheif-wasm/LICENSE`; source at https://github.com/catdad-experiments/libheif-js,
+  built from https://github.com/strukturag/libheif). It is loaded through `heic-decode` 2.1.0 (ISC, per its
+  `package.json`), runs only on the server in a worker thread (`backend/src/heicWorker.ts`) and is never shipped
+  to members' devices. This follows the same policy as ffmpeg above: used unmodified, on the server. The
+  LGPL's duties (letting recipients relink or replace the library, and providing its source or a written offer)
+  apply only if this service is redistributed (for example, handing someone the built package or a container
+  image); then ship `node_modules/libheif-js` as its own replaceable package with its licence and point at its
+  source. Changing libheif itself would also bring the duty to publish those changes.
+- **jpeg-js** 0.4.4 (encodes the converted JPEG) is under **BSD-3-Clause** (`package.json`; copyright and terms
+  in `node_modules/jpeg-js/LICENSE`, Copyright (c) 2014 Eugene Ware). A redistribution must keep that notice.
 
 ## Project Structure
 

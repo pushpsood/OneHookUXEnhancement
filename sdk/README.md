@@ -337,7 +337,35 @@ async function chatWithFile(
 }
 ```
 
-> **Match-chat files:** When uploading a file decrypted from a match chat, set `matchId` (`X-Attachment-Match-Id`), `messageId` (`X-Attachment-Message-Id`, the chat message holding the file) and `certificate` (`X-Attachment-Certificate`, a Chat `CertifyMessages` certificate with `purpose: "mr_onehook"` for that one message). Upload the **original file bytes** (no HEIC to JPEG conversion): their SHA-256 must equal the certified `attachment.sha256` (`400 ATTACHMENT_HASH_MISMATCH` otherwise). A certificate that is refused or does not hold that message with a file is `403 MESSAGE_CERTIFICATE_INVALID`. Who sent the file comes from the certificate. Match-chat files can be used for one turn of that specific `matchId`, are never stored permanently (`ChatAttachmentRef.attachmentId` is omitted in saved sessions), and `GetChatAttachmentContent` returns `404` for them.
+> **Match-chat files:** When uploading a file decrypted from a match chat, set `matchId` (`X-Attachment-Match-Id`) and `messageId` (`X-Attachment-Message-Id`, the chat message holding the file), both or neither. No certificate is sent with the upload (a long caption would exceed the 16 KiB header limit). Upload the **original file bytes** (no HEIC to JPEG conversion): Mr OneHook records their SHA-256, and the file stays **unbound** (no `sender`) until a chat turn binds it. The `ProductConnectionChat` turn that sends its id in `attachmentIds` must carry a Chat certificate (`CertifyMessages`, `purpose: "mr_onehook"`) holding that message, either in `attachmentCertificates` (1 to 3; these items only bind files and never become excerpts, so the member's own file works even when message history is not allowed) or in `ephemeralMessageContext.certificates`. The certified item must be a file whose `attachment.sha256` equals the uploaded bytes' SHA-256 (`400 ATTACHMENT_HASH_MISMATCH` otherwise); no certified item for the message is `403 MESSAGE_CERTIFICATE_INVALID`. Who sent the file comes from the item; a file the other person sent needs the match's `messageHistoryAllowed` and `includeMessageHistory` (`403 MESSAGE_CONTEXT_NOT_ALLOWED`). The two certificate lists hold at most 30 unique messages together; a message in both must be certified identically. Match-chat files can be used for one turn of that specific `matchId`, are never stored permanently (`ChatAttachmentRef.attachmentId` is omitted in saved sessions), and `GetChatAttachmentContent` returns `404` for them.
+
+```ts
+import { MrOneHookService } from "onehook-mr-onehook-client";
+
+// A file from the match chat: upload it, then bind it in the turn with a certificate for its message.
+async function askAboutMatchFile(
+  client: MrOneHookService,
+  matchId: string,
+  file: { messageId: string; name: string; mimeType: string; originalBytes: Uint8Array },
+  // Reveals the messages to the Chat service (CertifyMessages, purpose "mr_onehook"); returns its certificates.
+  certify: (matchId: string, messageIds: string[]) => Promise<string[]>,
+) {
+  const { attachment } = await client.uploadChatAttachment({
+    contentType: file.mimeType,
+    fileName: encodeURIComponent(file.name),
+    body: file.originalBytes,
+    matchId,
+    messageId: file.messageId,
+  });
+  // ... poll getChatAttachment until READY ...
+  return client.productConnectionChat({
+    message: "What is in this photo?",
+    matchId,
+    attachmentIds: [attachment.attachmentId],
+    attachmentCertificates: await certify(matchId, [file.messageId]),
+  });
+}
+```
 
 ### Mr OneHook Pro Subscriptions & Membership Continuation
 
@@ -427,10 +455,10 @@ When an HTTP proxy or test harness includes `x-amzn-errortype`, Smithy instantia
 
 | HTTP Status | `error` Code | Routes / Meaning |
 |---|---|---|
-| `400` | `INVALID_CONTEXTUAL_CHAT_REQUEST` | `ProductConnectionChat` body failed validation (missing/oversized `message`, invalid `ephemeralMessageContext` such as no certificates, more than 8 or one that is not a compact JWS, invalid UUIDs). |
+| `400` | `INVALID_CONTEXTUAL_CHAT_REQUEST` | `ProductConnectionChat` body failed validation (missing/oversized `message`, invalid `ephemeralMessageContext` such as no certificates, more than 8 or one that is not a compact JWS, `attachmentCertificates` without `matchId` and `attachmentIds`, more than 3 or not compact JWS, invalid UUIDs). |
 | `400` | `ATTACHMENT_NOT_USABLE` | Attachment `FAILED`, already consumed in a saved session, or belongs to a different `matchId`. |
-| `400` | `INVALID_ATTACHMENT_REQUEST` | Missing `Content-Type` / `X-Attachment-Name`, empty body, or a match-chat upload without all of `X-Attachment-Match-Id`, `X-Attachment-Message-Id` and `X-Attachment-Certificate` (or with a malformed one). |
-| `400` | `ATTACHMENT_HASH_MISMATCH` | The SHA-256 of the uploaded match-chat file is not the `attachment.sha256` in its message certificate (upload the original bytes). |
+| `400` | `INVALID_ATTACHMENT_REQUEST` | Missing `Content-Type` / `X-Attachment-Name`, empty body, or a match-chat upload with only one of `X-Attachment-Match-Id` and `X-Attachment-Message-Id` (or a malformed one). |
+| `400` | `ATTACHMENT_HASH_MISMATCH` | `ProductConnectionChat`: the certified item for a match-chat file's message holds no file, or its `attachment.sha256` is not the SHA-256 of the uploaded bytes (upload the original bytes). |
 | `400` | `INVALID_PRO_REQUEST` | Missing UUID `Idempotency-Key`, invalid `billingPeriod`, invalid `paymentToken`, or non-boolean `autoRenew`. |
 | `401` | `AUTH_REQUIRED` | Missing `Authorization: Bearer <token>` header. |
 | `401` | `INVALID_ACCESS_TOKEN` | Token failed signature, issuer, audience, expiry, or `sub` validation. |
@@ -438,7 +466,7 @@ When an HTTP proxy or test harness includes `x-amzn-errortype`, Smithy instantia
 | `402` | `PAYMENT_DECLINED` | Payment provider declined the Pro purchase charge. |
 | `403` | `CHAT_SESSION_NOT_INCLUDED_IN_TIER` | Member's plan has no enabled session policy for creating/continuing/reading sessions. |
 | `403` | `MESSAGE_CONTEXT_NOT_ALLOWED` | Match policy has `messageHistoryAllowed: false`, or trying to send match-sent file when history is disabled. |
-| `403` | `MESSAGE_CERTIFICATE_INVALID` | A message certificate was refused: bad signature, unknown key, not `ES256`, wrong audience or purpose, issued for another member or match, expired, more than 30 messages or one twice, a malformed item, or (uploads) not exactly the `X-Attachment-Message-Id` message with a file. Certify again once, then show an error. |
+| `403` | `MESSAGE_CERTIFICATE_INVALID` | A message certificate was refused: bad signature, unknown key, not `ES256`, wrong audience or purpose, issued for another member or match, expired, more than 30 unique messages, one twice in a list or differently in both lists, a malformed item, or a match-chat file in `attachmentIds` without a certified item for its message. Certify again once, then show an error. |
 | `403` | `PRO_REQUIRED` | Uploading attachments or sending `attachmentIds` requires Mr OneHook Pro. |
 | `404` | `ENDPOINT_NOT_FOUND` | Feature flag (`CONTEXTUAL_AI_ENABLED` or `MR_ONEHOOK_PRO_ENABLED`) is off, or unknown path. |
 | `404` | `MATCH_NOT_AVAILABLE` | Match does not exist, is no longer active, or caller is not a participant. |
@@ -562,9 +590,9 @@ One chat turn with Mr OneHook for a signed-in member: either a product question 
 - **HTTP:** `POST /api/member/product-connection-chat` · **Auth:** `cognito` · **Success:** `200`
 - **Command:** `ProductConnectionChatCommand`
 - **Aggregated method:** `client.productConnectionChat(args, options?)`
-- **Input:** `ProductConnectionChatCommandInput` (`ProductConnectionChatRequest`) — `message` (required; may be `""` when `attachmentIds` is non-empty), optional `idempotencyKey` (`Idempotency-Key` header), `matchId`, `contextOptions`, `ephemeralMessageContext`, `contextRequestId`, `sessionOptions`, `attachmentIds` (up to 3).
+- **Input:** `ProductConnectionChatCommandInput` (`ProductConnectionChatRequest`) — `message` (required; may be `""` when `attachmentIds` is non-empty), optional `idempotencyKey` (`Idempotency-Key` header), `matchId`, `contextOptions`, `ephemeralMessageContext`, `contextRequestId`, `sessionOptions`, `attachmentIds` (up to 3), `attachmentCertificates` (up to 3, binding match-chat files).
 - **Output:** `ProductConnectionChatCommandOutput` (`ProductConnectionChatResponse` & `__MetadataBearer`) — `reply`, `mood`, `contextUsed`, `requestId`, optional `needsMoreContext`, `contextRequest`, `remainingMessages`, `matchSuggestion`, `session`, `evictedSessionIds`, `plan`.
-- **Errors:** `BadRequestError` (`400`: `INVALID_CONTEXTUAL_CHAT_REQUEST`, `ATTACHMENT_NOT_USABLE`), `UnauthorizedError` (`401`: `AUTH_REQUIRED`, `INVALID_ACCESS_TOKEN`), `MessageLimitReachedError` (`402`: `MESSAGE_LIMIT_REACHED`), `ForbiddenError` (`403`: `CHAT_SESSION_NOT_INCLUDED_IN_TIER`, `MESSAGE_CONTEXT_NOT_ALLOWED`, `PRO_REQUIRED`, `MESSAGE_CERTIFICATE_INVALID`), `NotFoundError` (`404`: `MATCH_NOT_AVAILABLE`, `CHAT_SESSION_NOT_FOUND`, `ATTACHMENT_NOT_FOUND`, `ENDPOINT_NOT_FOUND`), `ChatSessionLimitReachedError` (`409`: `CHAT_SESSION_LIMIT_REACHED`), `ConflictError` (`409`: `ATTACHMENT_NOT_READY`), `PayloadTooLargeError` (`413`), `TooManyRequestsError` (`429`: `RATE_LIMITED`, `AI_RATE_LIMITED`), `InternalServerError` (`500`), `ServiceUnavailableError` (`503`: `CONTEXT_NOT_CONFIGURED`, `CHAT_SESSION_STORAGE_NOT_CONFIGURED`, `CHAT_TEMPORARILY_UNAVAILABLE`, `CONTEXT_TEMPORARILY_UNAVAILABLE`, `ATTACHMENTS_NOT_CONFIGURED`)
+- **Errors:** `BadRequestError` (`400`: `INVALID_CONTEXTUAL_CHAT_REQUEST`, `ATTACHMENT_NOT_USABLE`, `ATTACHMENT_HASH_MISMATCH`), `UnauthorizedError` (`401`: `AUTH_REQUIRED`, `INVALID_ACCESS_TOKEN`), `MessageLimitReachedError` (`402`: `MESSAGE_LIMIT_REACHED`), `ForbiddenError` (`403`: `CHAT_SESSION_NOT_INCLUDED_IN_TIER`, `MESSAGE_CONTEXT_NOT_ALLOWED`, `PRO_REQUIRED`, `MESSAGE_CERTIFICATE_INVALID`), `NotFoundError` (`404`: `MATCH_NOT_AVAILABLE`, `CHAT_SESSION_NOT_FOUND`, `ATTACHMENT_NOT_FOUND`, `ENDPOINT_NOT_FOUND`), `ChatSessionLimitReachedError` (`409`: `CHAT_SESSION_LIMIT_REACHED`), `ConflictError` (`409`: `ATTACHMENT_NOT_READY`), `PayloadTooLargeError` (`413`), `TooManyRequestsError` (`429`: `RATE_LIMITED`, `AI_RATE_LIMITED`), `InternalServerError` (`500`), `ServiceUnavailableError` (`503`: `CONTEXT_NOT_CONFIGURED`, `CHAT_SESSION_STORAGE_NOT_CONFIGURED`, `CHAT_TEMPORARILY_UNAVAILABLE`, `CONTEXT_TEMPORARILY_UNAVAILABLE`, `ATTACHMENTS_NOT_CONFIGURED`)
 
 ---
 
@@ -614,9 +642,9 @@ Uploads one raw file (1 byte to 5 MiB) for background extraction (Mr OneHook Pro
 - **HTTP:** `POST /api/member/product-connection-chat/attachments` · **Auth:** `cognito` · **Success:** `202`
 - **Command:** `UploadChatAttachmentCommand`
 - **Aggregated method:** `client.uploadChatAttachment(args, options?)`
-- **Input:** `UploadChatAttachmentCommandInput` (`UploadChatAttachmentCommandInputType` / `UploadChatAttachmentRequest`) — `contentType` (`Content-Type` header), `fileName` (`X-Attachment-Name` header, **must be percent-encoded UTF-8**, e.g. `encodeURIComponent(name)`), optional `matchId` (`X-Attachment-Match-Id`), `messageId` (`X-Attachment-Message-Id`) and `certificate` (`X-Attachment-Certificate`; all three together, for a match-chat file), and `body` (`BlobPayloadInputTypes` such as `Uint8Array`, `Buffer`, `Blob`, `ArrayBuffer`, or `string`).
+- **Input:** `UploadChatAttachmentCommandInput` (`UploadChatAttachmentCommandInputType` / `UploadChatAttachmentRequest`) — `contentType` (`Content-Type` header), `fileName` (`X-Attachment-Name` header, **must be percent-encoded UTF-8**, e.g. `encodeURIComponent(name)`), optional `matchId` (`X-Attachment-Match-Id`) and `messageId` (`X-Attachment-Message-Id`; both together, for a match-chat file), and `body` (`BlobPayloadInputTypes` such as `Uint8Array`, `Buffer`, `Blob`, `ArrayBuffer`, or `string`).
 - **Output:** `UploadChatAttachmentCommandOutput` (`ChatAttachmentResponse` & `__MetadataBearer`) — `attachment` (`ChatAttachment`)
-- **Errors:** `BadRequestError` (`400`: `INVALID_ATTACHMENT_REQUEST`, `ATTACHMENT_HASH_MISMATCH`), `UnauthorizedError` (`401`), `ForbiddenError` (`403`: `PRO_REQUIRED`, `MESSAGE_CONTEXT_NOT_ALLOWED`, `MESSAGE_CERTIFICATE_INVALID`), `NotFoundError` (`404`: `MATCH_NOT_AVAILABLE`, `ENDPOINT_NOT_FOUND`), `PayloadTooLargeError` (`413`: `ATTACHMENT_TOO_LARGE`), `UnsupportedMediaTypeError` (`415`: `UNSUPPORTED_ATTACHMENT_TYPE`), `TooManyRequestsError` (`429`: `RATE_LIMITED`, `ATTACHMENT_PROCESSING_UNAVAILABLE` with `retryAt`), `InternalServerError` (`500`), `ServiceUnavailableError` (`503`: `ATTACHMENTS_NOT_CONFIGURED`, `ATTACHMENTS_TEMPORARILY_UNAVAILABLE`, `CONTEXT_TEMPORARILY_UNAVAILABLE`)
+- **Errors:** `BadRequestError` (`400`: `INVALID_ATTACHMENT_REQUEST`), `UnauthorizedError` (`401`), `ForbiddenError` (`403`: `PRO_REQUIRED`), `NotFoundError` (`404`: `MATCH_NOT_AVAILABLE`, `ENDPOINT_NOT_FOUND`), `PayloadTooLargeError` (`413`: `ATTACHMENT_TOO_LARGE`), `UnsupportedMediaTypeError` (`415`: `UNSUPPORTED_ATTACHMENT_TYPE`), `TooManyRequestsError` (`429`: `RATE_LIMITED`, `ATTACHMENT_PROCESSING_UNAVAILABLE` with `retryAt`), `InternalServerError` (`500`), `ServiceUnavailableError` (`503`: `ATTACHMENTS_NOT_CONFIGURED`, `ATTACHMENTS_TEMPORARILY_UNAVAILABLE`, `CONTEXT_TEMPORARILY_UNAVAILABLE`)
 
 ---
 
@@ -783,7 +811,7 @@ Empty response object `{}` returned on `204 No Content`.
 | `sizeBytes` | `number` | Yes | Byte size of the upload. |
 | `status` | `AttachmentStatus` | Yes | `PROCESSING`, `READY`, or `FAILED`. |
 | `source` | `AttachmentSource` | Yes | `upload` or `match_chat`. |
-| `sender` | `ExcerptSpeaker` | No | `self` or `match` (only for `match_chat` files), from the message certificate. |
+| `sender` | `ExcerptSpeaker` | No | Not set by the upload: a match-chat file is unbound until a chat turn binds it with a certificate, and the certified sender is used for that turn only. |
 | `createdAt` | `string` | Yes | ISO-8601 creation timestamp. |
 | `expiresAt` | `string` | Yes | ISO-8601 expiry timestamp (unsent uploads and match-chat files expire after 24 hours). |
 | `failureReason` | `AttachmentFailureReason` | No | Present when `status === "FAILED"`. |
@@ -980,10 +1008,11 @@ Empty response object `{}` returned on `204 No Content`.
 | `message` | `string` | Yes | Up to `CONTEXT_MAX_INPUT_CHARACTERS` (default 4000) characters; may be `""` only when `attachmentIds` is non-empty. |
 | `matchId` | `string` | No | Match ID (1 to 256 chars) for connection chat; omit for product chat. |
 | `contextOptions` | `ContextOptions` | No | Controls `includeProfile` and `includeMessageHistory` (both default `true`). |
-| `ephemeralMessageContext` | `EphemeralMessageContext` | No | Match messages as Chat message certificates (requires `matchId` and `includeMessageHistory`). |
+| `ephemeralMessageContext` | `EphemeralMessageContext` | No | Match messages as Chat message certificates (requires `matchId` and `includeMessageHistory`); its items also bind match-chat files. |
+| `attachmentCertificates` | `string[]` | No | 1 to 3 Chat message certificates that bind this turn's match-chat files to their messages (requires `matchId` and `attachmentIds`). Their items only bind files: never excerpts, no message-history permission needed (a file the other person sent still needs it). |
 | `contextRequestId` | `string` | No | UUID of a prior `ContextRequest` being answered (max 64 chars). |
 | `sessionOptions` | `SessionOptions` | No | Persistence and session continuation options. |
-| `attachmentIds` | `string[]` | No | 1 to 3 `READY` attachment UUIDs (Pro only; match-chat files must match `matchId`). |
+| `attachmentIds` | `string[]` | No | 1 to 3 `READY` attachment UUIDs (Pro only; match-chat files must match `matchId` and need a certified item for their message). |
 
 #### `ProductConnectionChatResponse`
 
@@ -1110,8 +1139,7 @@ Empty response object `{}` returned on `204 No Content`.
 | `contentType` | `string` | Yes | Declared MIME type sent in `Content-Type` header (bytes are verified server-side). |
 | `fileName` | `string` | Yes | Percent-encoded UTF-8 filename sent in `X-Attachment-Name` header (1–255 decoded chars). |
 | `matchId` | `string` | No | Sent in `X-Attachment-Match-Id` when uploading a decrypted match-chat file (1 to 256 chars). |
-| `messageId` | `string` | No | Sent in `X-Attachment-Message-Id`: the chat message holding the file. Required with `matchId`. |
-| `certificate` | `string` | No | Sent in `X-Attachment-Certificate`: a Chat message certificate for exactly that message; its `attachment.sha256` must equal the SHA-256 of `body`. Required with `matchId`. |
+| `messageId` | `string` | No | Sent in `X-Attachment-Message-Id`: the chat message holding the file. Required with `matchId`; the chat turn that uses the file sends a certificate for this message. |
 | `body` | `Uint8Array` (`BlobPayloadInputTypes` in SDK input) | Yes | Raw file payload (1 byte to 5 MiB). |
 
 #### `UserDemographics`

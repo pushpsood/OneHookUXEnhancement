@@ -16,9 +16,6 @@ import type { RequestSigner } from './oneHookDataClient';
  *
  * The contract test (`__tests__/apiContract.test.ts`) fails on any other outbound HTTP call, and on an SDK
  * operation this service calls that is not an `auth: iam` operation of the backend manifest.
- *
- * One exception, kept here so the transport stays in one file: {@link PENDING_IAM_OPERATIONS}, IAM
- * operations the backend has specified but the pinned SDK does not ship yet (see there).
  */
 export interface OneHookApiOptions {
   /** The backend base URL (custom domain or execute-api URL including the stage). */
@@ -52,54 +49,6 @@ function urlOf(request: HttpRequest): URL {
     for (const v of Array.isArray(value) ? value : [value]) if (v !== null && v !== undefined) url.searchParams.append(key, v);
   }
   return url;
-}
-
-/**
- * OneHook backend IAM operations this service calls that the pinned `onehook-api-client` does not have yet.
- * Each is sent by {@link callPendingIamOperation} below: built from this entry, SigV4-signed with the same
- * {@link RequestSigner} and sent with the same transport as the generated client's requests. The contract
- * test requires every entry to be `auth: iam` at this method and path once the backend manifest lists it;
- * then replace the call with the generated operation method and remove the entry.
- */
-export const PENDING_IAM_OPERATIONS = {
-  /** Chat `GetMessageCertificateKeys`: the JWKS that verifies the Chat service's message certificates. */
-  GetMessageCertificateKeys: { method: 'GET', path: '/chat/message-certificates/keys' },
-} as const;
-
-export type PendingIamOperation = keyof typeof PENDING_IAM_OPERATIONS;
-
-/** A failed {@link callPendingIamOperation}: `$metadata.httpStatusCode` as on a generated-client error. */
-export class OneHookOperationError extends Error {
-  constructor(message: string, readonly $metadata: { httpStatusCode?: number } = {}) {
-    super(message);
-  }
-}
-
-/**
- * Calls one {@link PENDING_IAM_OPERATIONS} entry (no input, JSON output). Signing failures throw
- * {@link OneHookSigningError}; a non-2xx answer or an unreadable body throws {@link OneHookOperationError}.
- */
-export async function callPendingIamOperation(
-  operation: PendingIamOperation,
-  { baseUrl, signer, timeoutMs, fetchImpl = fetch }: OneHookApiOptions,
-): Promise<unknown> {
-  const { method, path } = PENDING_IAM_OPERATIONS[operation];
-  const url = new URL(`${baseUrl.replace(/\/+$/, '')}${path}`);
-  let headers: Record<string, string>;
-  try {
-    headers = await signer.sign({ method, url, headers: { accept: 'application/json' } });
-  } catch (error: unknown) {
-    throw new OneHookSigningError(`Failed to sign request: ${error instanceof Error ? error.message : 'unknown error'}`);
-  }
-  const response = await fetchImpl(url.toString(), { method, headers, signal: AbortSignal.timeout(timeoutMs) });
-  if (!response.ok) {
-    throw new OneHookOperationError(`${operation} returned ${response.status}`, { httpStatusCode: response.status });
-  }
-  try {
-    return await response.json();
-  } catch {
-    throw new OneHookOperationError(`${operation} returned an unreadable body`, { httpStatusCode: response.status });
-  }
 }
 
 export function createOneHookApiClient({ baseUrl, signer, timeoutMs, fetchImpl = fetch }: OneHookApiOptions): OneHook {

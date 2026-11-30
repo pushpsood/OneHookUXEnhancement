@@ -2,15 +2,7 @@ import { randomUUID } from 'node:crypto';
 import express, { type NextFunction, type Request, type Response, type Router } from 'express';
 import type { ContextualFeatureConfig } from './contextConfig';
 import type { ContextualServices } from './contextRoutes';
-import type { ExcerptSpeaker } from './generated/mrOneHookModels';
-import {
-  MessageCertificateError,
-  MessageCertificateKeysUnavailableError,
-  sameDigest,
-  sha256Base64Url,
-  unavailableCertificateVerifier,
-  type CertifiedItem,
-} from './messageCertificates';
+import { sha256Base64Url } from './messageCertificates';
 import { createPrincipalRateLimiter, pathParam } from './memberRouting';
 import type { ProEntitlement } from './proSubscriptionService';
 import { ProStoreUnavailableError } from './proStore';
@@ -19,7 +11,7 @@ import { estimateCostMilli } from './attachmentProcessor';
 import { AttachmentAccessError, toChatAttachment, type AttachmentRecord } from './attachmentStore';
 import { AttachmentUsageUnavailableError } from './attachmentUsage';
 import { MatchContextAccessError, MatchContextUnavailableError } from './oneHookDataClient';
-import { isCompactJws, isUuid } from './contextTypes';
+import { isUuid } from './contextTypes';
 import { stableReference } from './plaintextChatSessionStore';
 
 /**
@@ -30,12 +22,14 @@ import { stableReference } from './plaintextChatSessionStore';
  *   GET  .../attachments/:attachmentId/content  the bytes of the member's own upload (never match-chat files)
  *
  * Order of checks on upload, cheapest first and before the body is read: token, rate limit, attachments
- * configured, plan is Pro, headers, and for a match-chat file its message certificate (Chat's signature, this
- * member, this match, exactly the named message, which holds a file). Then the body (streamed, 5 MiB cap),
- * its SHA-256 against the certified one, the type from the bytes, the match (a file the other person sent
- * needs `messageHistoryAllowed`), the allowance (burst and monthly budget). Only then is anything stored.
+ * configured, plan is Pro, headers. Then the body (streamed, 5 MiB cap), the type from the bytes, the match
+ * (match-chat files), the allowance (burst and monthly budget). Only then is anything stored.
  *
- * A match-chat file's sender is the certified one; the app never says who sent it.
+ * A match-chat file names only its match and message (`X-Attachment-Match-Id`, `X-Attachment-Message-Id`).
+ * Its certificate never travels in a header (a long caption would push it past Node's 16 KiB header limit):
+ * the upload records the SHA-256 of the bytes and the message id, and the file stays UNBOUND, with no sender,
+ * until a chat turn binds it with a certified item for that message whose `attachment.sha256` equals the
+ * recorded hash (contextRoutes.ts). Who sent it comes only from that item; the app never says.
  */
 export interface AttachmentRouteDeps {
   config: ContextualFeatureConfig;
@@ -127,41 +121,13 @@ export function registerAttachmentRoutes(router: Router, deps: AttachmentRouteDe
       const declaredType = req.get('content-type') ?? '';
       const matchId = req.get('x-attachment-match-id')?.trim();
       const messageId = req.get('x-attachment-message-id')?.trim();
-      const certificate = req.get('x-attachment-certificate')?.trim();
       const validId = (id: string | undefined) => id !== undefined && id.length >= 1 && id.length <= 256;
-      const matchChat = matchId !== undefined || messageId !== undefined || certificate !== undefined;
-      if (!name || !declaredType
-        || (matchChat && (!validId(matchId) || !validId(messageId) || !isCompactJws(certificate)))) {
+      // Both or neither: a match-chat file names its match and the message that holds it.
+      const matchChat = matchId !== undefined || messageId !== undefined;
+      if (!name || !declaredType || (matchChat && (!validId(matchId) || !validId(messageId)))) {
         res.status(400).json({ error: 'INVALID_ATTACHMENT_REQUEST' });
         return;
       }
-
-      // A match-chat file: the certificate must hold exactly this message, with a file whose hash is known.
-      let certified: CertifiedItem | undefined;
-      if (matchChat) {
-        try {
-          const items = await (services.messageCertificates ?? unavailableCertificateVerifier)
-            .verify([certificate!], { subject, matchId: matchId!, maxItems: 1 });
-          const item = items[0];
-          if (items.length !== 1 || !item || item.messageId !== messageId || !item.attachment?.sha256) {
-            throw new MessageCertificateError('ITEMS');
-          }
-          certified = item;
-        } catch (error) {
-          if (error instanceof MessageCertificateError) {
-            console.info('Attachment refused: message certificate', { reason: error.reason });
-            res.status(403).json({ error: 'MESSAGE_CERTIFICATE_INVALID' });
-            return;
-          }
-          if (error instanceof MessageCertificateKeysUnavailableError) {
-            console.error('Message certificate keys unavailable');
-            res.status(503).json({ error: 'ATTACHMENTS_TEMPORARILY_UNAVAILABLE' });
-            return;
-          }
-          throw error;
-        }
-      }
-      const sender: ExcerptSpeaker | undefined = certified?.sender;
 
       try {
         await new Promise<void>((resolve, reject) => rawBody(req, res, (error?: unknown) => (error ? reject(error) : resolve())));
@@ -179,10 +145,6 @@ export function registerAttachmentRoutes(router: Router, deps: AttachmentRouteDe
         res.status(400).json({ error: 'INVALID_ATTACHMENT_REQUEST' });
         return;
       }
-      if (certified && !sameDigest(sha256Base64Url(bytes), certified.attachment!.sha256!)) {
-        res.status(400).json({ error: 'ATTACHMENT_HASH_MISMATCH' });
-        return;
-      }
       const detected = detectAttachmentType(bytes, declaredType, name);
       if (!detected) {
         res.status(415).json({ error: 'UNSUPPORTED_ATTACHMENT_TYPE' });
@@ -194,13 +156,9 @@ export function registerAttachmentRoutes(router: Router, deps: AttachmentRouteDe
       }
 
       try {
-        if (matchId) {
-          const match = await services.dataClient.getAiVisibleMatch(subject, matchId);
-          if (sender === 'match' && !match.messageHistoryAllowed) {
-            res.status(403).json({ error: 'MESSAGE_CONTEXT_NOT_ALLOWED' });
-            return;
-          }
-        }
+        // The match must be visible to the member. Whether a file the other person sent may be read
+        // (`messageHistoryAllowed`) is decided when a turn binds it, since only the certificate says who sent it.
+        if (matchId) await services.dataClient.getAiVisibleMatch(subject, matchId);
         const budgetMinor = entitlement.source === 'MEMBERSHIP'
           ? config.attachments.monthlyBudgetMinor.membership
           : config.attachments.monthlyBudgetMinor.subscription;
@@ -227,8 +185,7 @@ export function registerAttachmentRoutes(router: Router, deps: AttachmentRouteDe
           extension: detected.extension,
           sizeBytes: bytes.length,
           source: matchId ? 'match_chat' : 'upload',
-          ...(sender ? { sender } : {}),
-          ...(matchId ? { matchId } : {}),
+          ...(matchId ? { matchId, messageId: messageId!, sha256: sha256Base64Url(bytes) } : {}),
           status: 'PROCESSING',
           place: matchId ? 'ephemeral' : 'pending',
           createdAt: now.toISOString(),

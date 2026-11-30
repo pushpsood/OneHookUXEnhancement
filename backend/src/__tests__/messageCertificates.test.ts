@@ -6,6 +6,7 @@ import {
   createMessageCertificateVerifier,
   Es256CertificateVerifier,
   FetchedKeySource,
+  mergeCertifiedItems,
   MessageCertificateError,
   MessageCertificateKeysUnavailableError,
   parseJwks,
@@ -16,7 +17,7 @@ import {
   type CertificateRejection,
 } from '../messageCertificates';
 import { buildMessageExcerpts, fairAllowances, parseContextualChatInput } from '../contextTypes';
-import { PENDING_IAM_OPERATIONS } from '../oneHookApiClient';
+import { httpStatusOf } from '../oneHookApiClient';
 import { certificate, fileItem, item, jwksOf, newCertificateKey, signJws } from './helpers/certificates';
 
 const key = newCertificateKey('chat-key-1');
@@ -230,22 +231,76 @@ test('JWKS: only public P-256 signing keys are used', () => {
   assert.throws(() => new StaticKeySource({ keys: [] }));
 });
 
-test('JWKS fetch: Chat\'s IAM-only key route, SigV4-signed, through the OneHook transport', async () => {
-  const seen: Array<{ url: string; method: string; authorization: string }> = [];
-  const signer = { sign: async (r: { headers: Record<string, string> }) => ({ ...r.headers, authorization: 'AWS4-HMAC-SHA256 test' }) };
+test('JWKS fetch: Chat\'s IAM-only key route through the generated GetMessageCertificateKeys operation, SigV4-signed', async () => {
+  const seen: Array<{ url: string; method: string; headers: Record<string, string>; body: unknown }> = [];
+  const signed: Array<{ method: string; url: string; headers: Record<string, string> }> = [];
+  const signer = {
+    sign: async (r: { method: string; url: URL; headers: Record<string, string> }) => {
+      signed.push({ method: r.method, url: r.url.toString(), headers: { ...r.headers } });
+      return { ...r.headers, authorization: 'AWS4-HMAC-SHA256 test' };
+    },
+  };
   let status = 200;
+  // The mock transport: what the generated client hands to `fetchImpl` (./oneHookApiClient.ts).
   const fetchImpl = (async (url: string, init: RequestInit) => {
-    seen.push({ url, method: String(init.method), authorization: (init.headers as Record<string, string>).authorization ?? '' });
-    return new Response(JSON.stringify(jwksOf(key)), { status, headers: { 'content-type': 'application/json' } });
+    seen.push({ url, method: String(init.method), headers: init.headers as Record<string, string>, body: init.body });
+    return status === 200
+      ? new Response(JSON.stringify({ ...jwksOf(key), extra: 'ignored' }), { status, headers: { 'content-type': 'application/json' } })
+      : new Response(JSON.stringify({ error: 'Forbidden' }), { status, headers: { 'content-type': 'application/json', 'x-amzn-errortype': 'ForbiddenException' } });
   }) as unknown as typeof fetch;
-  const load = chatKeysLoader({ baseUrl: 'https://chat.execute-api.test/gamma/', signer, timeoutMs: 1000, fetchImpl });
-  assert.deepEqual(await load(), jwksOf(key));
-  assert.deepEqual(seen, [{ url: 'https://chat.execute-api.test/gamma/chat/message-certificates/keys', method: 'GET', authorization: 'AWS4-HMAC-SHA256 test' }]);
-  assert.deepEqual(PENDING_IAM_OPERATIONS.GetMessageCertificateKeys, { method: 'GET', path: '/chat/message-certificates/keys' });
+  const load = chatKeysLoader({ baseUrl: 'https://chat.execute-api.test/gamma', signer, timeoutMs: 1000, fetchImpl });
+  assert.deepEqual(await load(), jwksOf(key), 'the JWKS as the SDK deserialized it (`keys` only)');
+  assert.equal(seen.length, 1);
+  assert.deepEqual([seen[0]!.url, seen[0]!.method, seen[0]!.headers.authorization, seen[0]!.body], [
+    'https://chat.execute-api.test/gamma/chat/message-certificates/keys', 'GET', 'AWS4-HMAC-SHA256 test', undefined,
+  ]);
+  // Built by the SDK (its serializer sets the host), signed by our signer without the SDK's retry headers.
+  assert.deepEqual([signed[0]!.method, signed[0]!.url], ['GET', 'https://chat.execute-api.test/gamma/chat/message-certificates/keys']);
+  assert.equal(signed[0]!.headers.host, 'chat.execute-api.test');
+  assert.ok(!Object.keys(signed[0]!.headers).some((h) => /^amz-sdk-/i.test(h)));
+  // A verifier over it fetches once and verifies.
+  const fetched = new Es256CertificateVerifier(new FetchedKeySource(load));
+  assert.equal((await fetched.verify([certificate(key, 'ada', 'm-1', [item('a', 'hi')])], ada)).length, 1);
+  // Failures: an HTTP error is the SDK's error (with its status); no credentials means the keys are unavailable.
   status = 403;
-  await assert.rejects(load(), /GetMessageCertificateKeys returned 403/);
+  const failed = await load().then(() => undefined, (error: unknown) => error);
+  assert.equal(httpStatusOf(failed), 403);
   const unsigned = chatKeysLoader({ baseUrl: 'https://chat.test', signer: { sign: async () => { throw new Error('no credentials'); } }, timeoutMs: 1000, fetchImpl });
   await assert.rejects(unsigned(), MessageCertificateKeysUnavailableError);
+});
+
+test('a chat turn\'s two certificate lists: identical repeats merge, different ones are refused, 30 unique messages at most', async () => {
+  const file = fileItem('f', Buffer.from('png'), 'self');
+  const context = await verifier.verify([certificate(key, 'ada', 'm-1', [item('a', 'hi'), file])], ada);
+  const files = await verifier.verify([certificate(key, 'ada', 'm-1', [file])], ada);
+  const merged = mergeCertifiedItems([context, files]);
+  assert.deepEqual([...merged.keys()], ['a', 'f']);
+  assert.equal(merged.get('f')!.sender, 'self');
+  assert.throws(() => mergeCertifiedItems([context, [{ ...files[0]!, text: '[Photo] edited' }]]), (e: unknown) => e instanceof MessageCertificateError && e.reason === 'DUPLICATE_MESSAGE');
+  assert.throws(() => mergeCertifiedItems([context, [{ ...files[0]!, attachment: { ...files[0]!.attachment, sha256: 'A'.repeat(43) } }]]), (e: unknown) => e instanceof MessageCertificateError && e.reason === 'DUPLICATE_MESSAGE');
+  assert.throws(() => mergeCertifiedItems([context, [{ ...files[0]!, sender: 'match' }]]), (e: unknown) => e instanceof MessageCertificateError && e.reason === 'DUPLICATE_MESSAGE');
+  const thirty = Array.from({ length: 30 }, (_, i) => ({ messageId: `m${i}`, sentAt: 1, sender: 'self' as const, kind: 'text' as const, text: 'x' }));
+  assert.equal(mergeCertifiedItems([thirty, thirty.slice(0, 5)]).size, 30, 'repeats across the lists count once');
+  assert.throws(() => mergeCertifiedItems([thirty.slice(0, 20), thirty.slice(20), [{ ...thirty[0]!, messageId: 'one-more' }]]), (e: unknown) => e instanceof MessageCertificateError && e.reason === 'TOO_MANY_ITEMS');
+  assert.throws(() => mergeCertifiedItems([thirty, [{ ...thirty[0]!, messageId: 'one-more' }]], 100), (e: unknown) => e instanceof MessageCertificateError && e.reason === 'TOO_MANY_ITEMS', 'never above 30');
+});
+
+test('attachmentCertificates: 1 to 3 compact JWS, only with a match and files', () => {
+  const cert = certificate(key, 'ada', 'm-1', [fileItem('f', Buffer.from('png'))]);
+  const id = '11111111-1111-4111-8111-111111111111';
+  const parsed = parseContextualChatInput({ matchId: 'm-1', message: 'x', attachmentIds: [id], attachmentCertificates: [cert, cert] }, 100);
+  assert.deepEqual(parsed.attachmentCertificates, [cert, cert]);
+  assert.equal('attachmentCertificates' in parseContextualChatInput({ matchId: 'm-1', message: 'x', attachmentIds: [id] }, 100), false);
+  for (const body of [
+    { matchId: 'm-1', message: 'x', attachmentIds: [id], attachmentCertificates: [] },
+    { matchId: 'm-1', message: 'x', attachmentIds: [id], attachmentCertificates: [cert, cert, cert, cert] },
+    { matchId: 'm-1', message: 'x', attachmentIds: [id], attachmentCertificates: ['not-a-jws'] },
+    { matchId: 'm-1', message: 'x', attachmentIds: [id], attachmentCertificates: cert },
+    { matchId: 'm-1', message: 'x', attachmentCertificates: [cert] },
+    { message: 'x', attachmentIds: [id], attachmentCertificates: [cert] },
+  ]) {
+    assert.throws(() => parseContextualChatInput(body, 100), JSON.stringify(body).slice(0, 80));
+  }
 });
 
 test('wiring: MESSAGE_CERTIFICATE_JWKS first, then the Chat key route, else unavailable', async () => {

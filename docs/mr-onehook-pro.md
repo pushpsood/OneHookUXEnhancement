@@ -154,27 +154,39 @@ fails or is missing, the video is still read from its sound.
 **Files without text.** A turn may have an empty `message` when it has `attachmentIds`. It is then saved
 and shown as "Please look at the attached files." A turn with neither is still a 400.
 
-**Files from a match chat.** Mr OneHook accepts only files the Chat service certified (message franking,
-OneHookBackend `docs/message-franking.md` §7). The app decrypts a selected file on the device, certifies its
-message with Chat (`CertifyMessages`, `purpose: mr_onehook`, one proof) and uploads the **original file
-bytes** with three headers:
+**Files from a match chat.** Mr OneHook reads only files the Chat service certified (message franking,
+OneHookBackend `docs/message-franking.md` §7). The app decrypts a selected file on the device and uploads
+the **original file bytes** with two headers:
 
 | Header | Value |
 |---|---|
 | `X-Attachment-Match-Id` | The match (1 to 256 characters) |
 | `X-Attachment-Message-Id` | The chat message that holds the file (1 to 256 characters) |
-| `X-Attachment-Certificate` | The certificate Chat returned for that one message |
 
-All three or none (`400 INVALID_ATTACHMENT_REQUEST`); there is no sender header. The certificate is
-verified like the chat route's (ES256 with Chat's key, `aud: mr-onehook`, `purpose: mr_onehook`, `sub` = the
-member, `matchId` = the header, not expired), and it must hold exactly the `X-Attachment-Message-Id` message,
-with an `attachment` that carries a `sha256`; otherwise `403 MESSAGE_CERTIFICATE_INVALID`. The unpadded
-base64url SHA-256 of the uploaded bytes must equal that `attachment.sha256`, else `400 ATTACHMENT_HASH_MISMATCH`
-(the app converted or changed the file). Who sent the file comes from the certificate (`sender` on the
-attachment). The match is authorized. A file the other person sent needs `messageHistoryAllowed`, and the
-turn must have `includeMessageHistory`. The file
-can be used for one turn of that connection chat, then it is deleted. The saved session names it but keeps
-neither an id nor any of its content. This keeps the rule that match content is never mirrored in Azure.
+Both or neither (`400 INVALID_ATTACHMENT_REQUEST`). No certificate travels in a header: a long caption made
+the certificate exceed Node's 16 KiB header limit. There is no sender header either. The match must be
+visible to the member (`404 MATCH_NOT_AVAILABLE`). Mr OneHook records the unpadded base64url SHA-256 of the
+bytes and the message id on the attachment. The file is **unbound**: it has no sender and no turn can use it
+until that turn binds it.
+
+The chat turn that sends its id in `attachmentIds` binds it. It carries Chat certificates (`CertifyMessages`,
+`purpose: mr_onehook`) in `attachmentCertificates` (1 to 3, optional) or in
+`ephemeralMessageContext.certificates`; both lists are verified the same way (ES256 with Chat's key,
+`aud: mr-onehook`, `purpose: mr_onehook`, `sub` = the member, `matchId` = the turn's, not expired). For every
+match-chat file:
+
+- no certified item for its message: `403 MESSAGE_CERTIFICATE_INVALID`;
+- the item is not a file kind, or its `attachment.sha256` is not the recorded hash: `400 ATTACHMENT_HASH_MISMATCH`
+  (the app converted or changed the file, or named the wrong message);
+- who sent the file comes from the item. A file the other person sent needs the match's
+  `messageHistoryAllowed` and the turn's `includeMessageHistory` (`403 MESSAGE_CONTEXT_NOT_ALLOWED`).
+
+Items in `attachmentCertificates` bind files only and never become excerpts, so the member's own file works
+even where message history is not allowed. The two lists hold at most 30 unique messages together; a message
+in both must be certified identically (otherwise `403 MESSAGE_CERTIFICATE_INVALID`). A turn that ends with
+`needsMoreContext` keeps the file, and the retry binds it again. After a final answer the file is deleted. The
+saved session names it but keeps neither an id nor any of its content. This keeps the rule that match content
+is never mirrored in Azure.
 
 **The public homepage chat** never takes files: an `attachmentIds`/`attachments` field, or a
 non-text message part, is a 400.
@@ -237,9 +249,11 @@ Still outside these repos: the Payments producer of `SubscriptionChanged`. It mu
   send. Show `429 ATTACHMENT_PROCESSING_UNAVAILABLE` as "Files can't be processed right now because of heavy
   usage. You can keep chatting." Upload the original bytes (HEIC included): Mr OneHook converts HEIC itself,
   and a match-chat file must hash to its certified `sha256`.
-- Certify match messages and match-chat files with the Chat service before sending them. On
+- Certify match messages and match-chat files with the Chat service before sending them. A match-chat file
+  is uploaded with only `X-Attachment-Match-Id` and `X-Attachment-Message-Id`; its certificate goes in the
+  chat turn (`attachmentCertificates`, or the message in `ephemeralMessageContext`). On
   `403 MESSAGE_CERTIFICATE_INVALID` certify again once, then show an error; on `400 ATTACHMENT_HASH_MISMATCH`
-  the bytes were not the original file (a bug).
+  the bytes were not the original file or the wrong message was named (a bug).
 - In the cancel flow of a membership that includes Pro, offer "Keep Mr OneHook Pro after <endsAt>" with the
   first charge date, and show "Activating your membership" while State waits for the handover.
 - Membership members see "Included with Infinity" and no buy button.

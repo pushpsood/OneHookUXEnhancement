@@ -5,7 +5,6 @@ import type {
   AttachmentSource,
   AttachmentStatus,
   ChatAttachment,
-  ExcerptSpeaker,
 } from './generated/mrOneHookModels';
 import { isUuid } from './contextTypes';
 import { stableReference } from './plaintextChatSessionStore';
@@ -37,9 +36,15 @@ export interface AttachmentRecord {
   extension: string;
   sizeBytes: number;
   source: AttachmentSource;
-  sender?: ExcerptSpeaker;
   /** Match-chat files: the match they came from (the turn must be about the same match). */
   matchId?: string;
+  /**
+   * Match-chat files: the chat message that holds the file, as the app named it on upload. The file is
+   * UNBOUND: who sent it is not known until a chat turn binds it with a certified item for this message.
+   */
+  messageId?: string;
+  /** Match-chat files: unpadded base64url SHA-256 of the uploaded bytes; the certified `attachment.sha256` must equal it. */
+  sha256?: string;
   status: AttachmentStatus;
   failureReason?: AttachmentFailureReason;
   place: AttachmentPlace;
@@ -96,7 +101,6 @@ export function toChatAttachment(record: AttachmentRecord): ChatAttachment {
     sizeBytes: record.sizeBytes,
     status: record.status,
     source: record.source,
-    ...(record.sender ? { sender: record.sender } : {}),
     createdAt: record.createdAt,
     expiresAt: record.expiresAt,
     ...(record.status === 'FAILED' && record.failureReason ? { failureReason: record.failureReason } : {}),

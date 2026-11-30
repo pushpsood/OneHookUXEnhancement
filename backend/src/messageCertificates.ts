@@ -1,5 +1,10 @@
 import { createHash, createPublicKey, timingSafeEqual, verify, type KeyObject } from 'node:crypto';
-import { callPendingIamOperation, OneHookSigningError, type OneHookApiOptions } from './oneHookApiClient';
+import {
+  CertifiedMessageKind,
+  type CertifiedAttachment as WireCertifiedAttachment,
+  type CertifiedMessage,
+} from 'onehook-api-client';
+import { createOneHookApiClient, OneHookSigningError, type OneHookApiOptions } from './oneHookApiClient';
 
 /**
  * Message certificates (OneHookBackend docs/message-franking.md §6, §7): the only way match-chat messages
@@ -24,11 +29,14 @@ import { callPendingIamOperation, OneHookSigningError, type OneHookApiOptions } 
  *  - `exp` is in the future and `iat` is not, both within {@link CLOCK_SKEW_SECONDS}; the lifetime
  *    (`exp - iat`) is at most {@link MAX_CERTIFICATE_LIFETIME_SECONDS};
  *  - every item is well formed (`messageId`, `sentAt` epoch ms, `sender` self|match, a known `kind`, `text`,
- *    and `attachment` only on a file kind); across all certificates of one request there are at most
- *    {@link MAX_CERTIFIED_ITEMS} items and no `messageId` twice.
+ *    and `attachment` only on a file kind); across the certificates of one list there is no `messageId` twice,
+ *    and across both lists of a chat turn (`ephemeralMessageContext.certificates`, `attachmentCertificates`)
+ *    at most {@link MAX_CERTIFIED_ITEMS} unique messages, a message in both lists with identical items
+ *    ({@link mergeCertifiedItems}).
  *
  * Keys come from `MESSAGE_CERTIFICATE_JWKS` (a JWKS as JSON; tests and pinned deployments) or from Chat's
- * IAM-only `GET /chat/message-certificates/keys`, SigV4-signed, cached for 10 minutes and fetched again once
+ * IAM-only `GET /chat/message-certificates/keys` (the generated `onehook-api-client` operation
+ * `GetMessageCertificateKeys`, SigV4-signed), cached for 10 minutes and fetched again once
  * when a certificate names an unknown `kid` (key rotation). Certificates and message texts are never logged.
  */
 
@@ -37,7 +45,9 @@ export const CERTIFICATE_PURPOSE = 'mr_onehook';
 export const CERTIFICATE_ISSUER_PREFIX = 'onehook-chat-';
 /** At most this many certificates in one `ephemeralMessageContext`. */
 export const MAX_CERTIFICATES = 8;
-/** At most this many certified messages in one request, across its certificates. */
+/** At most this many certificates in a chat turn's `attachmentCertificates` (they bind match-chat files). */
+export const MAX_ATTACHMENT_CERTIFICATES = 3;
+/** At most this many certified messages in one request, across its certificates (unique `messageId`s). */
 export const MAX_CERTIFIED_ITEMS = 30;
 /** Clock difference tolerated between the Chat service and this one. */
 export const CLOCK_SKEW_SECONDS = 60;
@@ -49,38 +59,26 @@ export const JWKS_CACHE_MS = 10 * 60_000;
 /** A forced refetch for an unknown `kid` happens at most this often, so made-up kids cannot flood Chat. */
 export const JWKS_MIN_REFETCH_MS = 30_000;
 
-export const CERTIFIED_KINDS = [
-  'text', 'photo', 'video', 'voice_note', 'file', 'attachment', 'location', 'live_location', 'contact', 'unsupported',
-] as const;
-export type CertifiedKind = typeof CERTIFIED_KINDS[number];
+/**
+ * The certificate item shapes are the backend's generated ones (onehook-api-client, Chat `CertifyMessages`
+ * output): `CertifiedMessage` (`messageId`, `sentAt` epoch ms, `sender` `self` / `match` relative to `sub`,
+ * `kind`, `text` = `T(m)`, optional `attachment`) and `CertifiedAttachment` (`sha256` unpadded base64url of the
+ * plaintext file bytes, `mime`, `name`, `size`).
+ */
+export type CertifiedKind = CertifiedMessageKind;
+export type CertifiedItem = CertifiedMessage;
+export type CertifiedAttachment = WireCertifiedAttachment;
+
+export const CERTIFIED_KINDS: readonly CertifiedKind[] = Object.values(CertifiedMessageKind);
 /** Kinds whose item may carry `attachment` (a file in the message's envelope). */
-export const ATTACHMENT_KINDS: ReadonlySet<CertifiedKind> = new Set(['photo', 'video', 'voice_note', 'file', 'attachment']);
-
-export interface CertifiedAttachment {
-  /** Unpadded base64url SHA-256 of the plaintext file bytes. Absent on an envelope that did not carry it. */
-  sha256?: string;
-  mime?: string;
-  name?: string;
-  size?: number;
-}
-
-/** One message as the Chat service certified it. */
-export interface CertifiedItem {
-  messageId: string;
-  /** Epoch milliseconds. */
-  sentAt: number;
-  /** Relative to the certificate's `sub` (the caller). */
-  sender: 'self' | 'match';
-  kind: CertifiedKind;
-  /** `T(m)` (OneHookBackend docs/chat-message-sharing.md). */
-  text: string;
-  attachment?: CertifiedAttachment;
-}
+export const ATTACHMENT_KINDS: ReadonlySet<CertifiedKind> = new Set<CertifiedKind>(['photo', 'video', 'voice_note', 'file', 'attachment']);
 
 /** Why a certificate was refused. For tests and metrics; never shown to the caller, never logged with content. */
 export type CertificateRejection =
   | 'MALFORMED' | 'ALGORITHM' | 'UNKNOWN_KEY' | 'SIGNATURE' | 'ISSUER' | 'AUDIENCE' | 'PURPOSE' | 'SUBJECT' | 'MATCH'
-  | 'EXPIRED' | 'NOT_YET_VALID' | 'LIFETIME' | 'ITEMS' | 'TOO_MANY_ITEMS' | 'DUPLICATE_MESSAGE' | 'TOO_MANY_CERTIFICATES';
+  | 'EXPIRED' | 'NOT_YET_VALID' | 'LIFETIME' | 'ITEMS' | 'TOO_MANY_ITEMS' | 'DUPLICATE_MESSAGE' | 'TOO_MANY_CERTIFICATES'
+  /** A chat turn's match-chat file has no certified item for its message (an unbound file). */
+  | 'ATTACHMENT_NOT_CERTIFIED';
 
 /** A certificate was refused: `403 MESSAGE_CERTIFICATE_INVALID`. */
 export class MessageCertificateError extends Error {
@@ -215,11 +213,18 @@ export class FetchedKeySource implements KeySource {
   }
 }
 
-/** Chat's `GetMessageCertificateKeys` (IAM only), through the OneHook API transport (SigV4). */
+/**
+ * Chat's `GetMessageCertificateKeys` (IAM only, `GET /chat/message-certificates/keys`) through the generated
+ * `onehook-api-client` operation, SigV4-signed like every other OneHook backend call (./oneHookApiClient.ts).
+ * Returns the JWKS (`{ keys }`) for {@link parseJwks}. A signing failure (no AWS credentials) is
+ * {@link MessageCertificateKeysUnavailableError}; any other failure is rethrown for {@link FetchedKeySource}.
+ */
 export function chatKeysLoader(options: OneHookApiOptions): () => Promise<unknown> {
+  const api = createOneHookApiClient(options);
   return async () => {
     try {
-      return await callPendingIamOperation('GetMessageCertificateKeys', options);
+      const { keys } = await api.getMessageCertificateKeys({});
+      return { keys };
     } catch (error: unknown) {
       if (error instanceof OneHookSigningError) throw new MessageCertificateKeysUnavailableError(error.message);
       throw error;
@@ -353,6 +358,44 @@ export class Es256CertificateVerifier implements MessageCertificateVerifier {
     if (items.some((item) => item.sentAt > (payload.iat as number + CLOCK_SKEW_SECONDS) * 1000)) throw new MessageCertificateError('ITEMS');
     return items;
   }
+}
+
+function sameAttachment(a: CertifiedAttachment | undefined, b: CertifiedAttachment | undefined): boolean {
+  if (!a || !b) return a === b;
+  return a.sha256 === b.sha256 && a.mime === b.mime && a.name === b.name && a.size === b.size;
+}
+
+/** Both items say the same about the same message (the same message certified twice). */
+export function sameCertifiedItem(a: CertifiedItem, b: CertifiedItem): boolean {
+  return a.messageId === b.messageId && a.sentAt === b.sentAt && a.sender === b.sender && a.kind === b.kind
+    && a.text === b.text && sameAttachment(a.attachment, b.attachment);
+}
+
+/**
+ * The verified items of one chat turn by `messageId`, from several lists (each already verified, so each free
+ * of repeats): `ephemeralMessageContext.certificates` and `attachmentCertificates`. A message in more than one
+ * list is fine when the items are identical ({@link sameCertifiedItem}); a different item for the same message
+ * is `DUPLICATE_MESSAGE`. At most `maxItems` (never more than {@link MAX_CERTIFIED_ITEMS}) unique messages in
+ * total, else `TOO_MANY_ITEMS`.
+ */
+export function mergeCertifiedItems(
+  lists: ReadonlyArray<readonly CertifiedItem[]>,
+  maxItems = MAX_CERTIFIED_ITEMS,
+): Map<string, CertifiedItem> {
+  const limit = Math.min(maxItems, MAX_CERTIFIED_ITEMS);
+  const byMessage = new Map<string, CertifiedItem>();
+  for (const items of lists) {
+    for (const item of items) {
+      const known = byMessage.get(item.messageId);
+      if (known) {
+        if (!sameCertifiedItem(known, item)) throw new MessageCertificateError('DUPLICATE_MESSAGE');
+        continue;
+      }
+      byMessage.set(item.messageId, item);
+      if (byMessage.size > limit) throw new MessageCertificateError('TOO_MANY_ITEMS');
+    }
+  }
+  return byMessage;
 }
 
 // ── Wiring ────────────────────────────────────────────────────────────────────

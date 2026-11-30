@@ -207,7 +207,8 @@ export interface ContinueMrOneHookProAfterMembershipResponseContent {
  * Mr OneHook verifies every certificate against Chat's published keys (`GetMessageCertificateKeys`):
  * `alg: ES256`, a known `kid`, a valid signature, `aud: mr-onehook`, `purpose: mr_onehook`, `sub` = the
  * signed-in member, `matchId` = this request's `matchId`, not expired; at most
- * `EPHEMERAL_CONTEXT_MAX_MESSAGES` (default and maximum 30) messages across the certificates, none twice.
+ * `EPHEMERAL_CONTEXT_MAX_MESSAGES` (default and maximum 30) messages across the certificates, none twice
+ * (and at most 30 unique messages together with `attachmentCertificates`).
  * Any failure is 403 `MESSAGE_CERTIFICATE_INVALID`. It then builds the excerpts itself (speaker = the
  * certified sender, time, text) and trims them to `CONTEXT_MAX_INPUT_CHARACTERS` (default 4000) each and
  * `EPHEMERAL_CONTEXT_MAX_CHARACTERS` (default 12000) in total, fairly; certified text is never refused
@@ -409,10 +410,20 @@ export interface ProductConnectionChatRequestContent {
   matchId?: string;
   contextOptions?: ContextOptions;
   ephemeralMessageContext?: EphemeralMessageContext;
+  /**
+   * Chat message certificates (1 to 3, `CertifyMessages`, `purpose: mr_onehook`) that bind this turn's
+   * match-chat files to their messages. Needs `matchId` and `attachmentIds`. Verified like
+   * `ephemeralMessageContext.certificates`, but their items only bind files: they never become excerpts
+   * and need no message-history permission (a file the other person sent still does).
+   */
+  attachmentCertificates?: string[];
   /** UUID of a `contextRequest` this turn answers. */
   contextRequestId?: string;
   sessionOptions?: SessionOptions;
-  /** Up to 3 `READY` attachments (Mr OneHook Pro). Files from a match chat need the same `matchId`. */
+  /**
+   * Up to 3 `READY` attachments (Mr OneHook Pro). Files from a match chat need the same `matchId` and a
+   * certified item for their message (`attachmentCertificates` or `ephemeralMessageContext`).
+   */
   attachmentIds?: string[];
 }
 

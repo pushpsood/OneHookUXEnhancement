@@ -18,8 +18,8 @@ import { MemoryProTable, manualClock } from './helpers/memoryProTable';
 import { MemoryContainer } from './helpers/memoryContainer';
 import { SMALL_HEIC_BASE64 } from './helpers/heicFixture';
 import { downscaleRgba, HeicJpegConverter, heicToJpeg, MAX_JPEG_SIDE } from '../heicImage';
-import { certificate, fileItem, item, jwksOf, newCertificateKey } from './helpers/certificates';
-import { Es256CertificateVerifier, StaticKeySource } from '../messageCertificates';
+import { certificate, fileItem, item, jwksOf, newCertificateKey, type TestItem } from './helpers/certificates';
+import { Es256CertificateVerifier, sha256Base64Url, StaticKeySource } from '../messageCertificates';
 
 const quiet = { info: () => {}, warn: () => {}, error: () => {} };
 
@@ -307,7 +307,7 @@ test('sessions keep file references and excerpts; deleting, expiring or sliding 
 
 // ── Route: files from a match chat, end to end through the HTTP app ──────────
 
-test('a match-chat file needs its Chat certificate; it is used for one turn of that connection chat, then deleted; it is never saved', async () => {
+test('a match-chat file is uploaded unbound and bound by the chat turn\'s certificate; it is used for one turn of that connection chat, then deleted; it is never saved', async () => {
   const chatKey = newCertificateKey();
   const { publicKey, privateKey } = await generateKeyPair('RS256');
   const jwk = { ...(await exportJWK(publicKey)), kid: 'k1', alg: 'RS256', use: 'sig' };
@@ -377,64 +377,109 @@ test('a match-chat file needs its Chat certificate; it is used for one turn of t
     });
     return { status: r.status, body: await r.json() as any };
   };
-  /** The three match-chat headers for message `messageId`, certified by Chat for `subject` (overrides: the certificate's items/claims). */
-  const certified = (matchId: string, messageId: string, items = [fileItem(messageId, png, 'match')], claims: Record<string, unknown> = {}, subject = 'bea') => ({
-    'x-attachment-match-id': matchId, 'x-attachment-message-id': messageId, 'x-attachment-certificate': certificate(chatKey, subject, matchId, items, claims),
-  });
-  const send = async (body: Record<string, unknown>) => {
+  /** The two match-chat headers: the match and the message that holds the file. No certificate. */
+  const matchFile = (matchId: string, messageId: string) => ({ 'x-attachment-match-id': matchId, 'x-attachment-message-id': messageId });
+  const send = async (body: Record<string, unknown>, subject = 'ada') => {
     const r = await fetch(`${base}/api/member/product-connection-chat`, {
-      method: 'POST', headers: { authorization: await auth('INFINITY'), 'content-type': 'application/json' }, body: JSON.stringify(body),
+      method: 'POST', headers: { authorization: await auth('INFINITY', subject), 'content-type': 'application/json' }, body: JSON.stringify(body),
     });
     return { status: r.status, body: await r.json() as any };
   };
+  /** A certificate from Chat for `subject` in `matchId` holding these items. */
+  const certify = (subject: string, matchId: string, ...items: TestItem[]) => certificate(chatKey, subject, matchId, items);
+  const expect = (r: { status: number; body: any }, status: number, error: string, why: string) =>
+    assert.deepEqual([r.status, r.body.error], [status, error], why);
   try {
-    // All three headers, or none.
-    const full: Record<string, string> = certified('m-ok', 'msg-1');
-    for (const missing of Object.keys(full)) {
-      const { [missing]: _gone, ...partial } = full;
-      assert.equal((await upload(partial)).body.error, 'INVALID_ATTACHMENT_REQUEST', `without ${missing}`);
-    }
-    assert.equal((await upload({ ...full, 'x-attachment-certificate': 'not-a-certificate' })).body.error, 'INVALID_ATTACHMENT_REQUEST');
-    assert.equal((await upload({ 'x-attachment-match-id': 'm-ok', 'x-attachment-sender': 'match' })).body.error, 'INVALID_ATTACHMENT_REQUEST', 'the sender header is gone');
-    // The certificate must verify and hold exactly that message, with a file.
-    const refused = async (headers: Record<string, string>, why: string) => {
-      const r = await upload(headers);
-      assert.deepEqual([r.status, r.body.error], [403, 'MESSAGE_CERTIFICATE_INVALID'], why);
-    };
-    await refused(certified('m-ok', 'msg-1', [fileItem('msg-2', png)]), 'a certificate for another message');
-    await refused(certified('m-ok', 'msg-1', [fileItem('msg-1', png), fileItem('msg-2', png)]), 'more than the one message');
-    await refused(certified('m-ok', 'msg-1', [item('msg-1', 'just text')]), 'a message without a file');
-    await refused(certified('m-ok', 'msg-1', [{ ...fileItem('msg-1', png), attachment: { mime: 'image/png' } }]), 'a file without a certified hash');
-    await refused({ ...full, 'x-attachment-match-id': 'm-other' }, 'a certificate for another match');
-    await refused(certified('m-ok', 'msg-1', undefined, { sub: 'grace' }), 'a certificate for another member');
-    await refused(certified('m-ok', 'msg-1', undefined, { exp: Math.floor(Date.now() / 1000) - 120, iat: Math.floor(Date.now() / 1000) - 900 }), 'expired');
-    await refused({ ...full, 'x-attachment-certificate': certificate(newCertificateKey(), 'bea', 'm-ok', [fileItem('msg-1', png)]) }, 'not signed by Chat');
-    // The bytes must be the certified file: the original bytes, unconverted.
-    const changed = await upload(full, 'INFINITY', new Uint8Array([...png.subarray(0, 9), 1]));
-    assert.deepEqual([changed.status, changed.body.error], [400, 'ATTACHMENT_HASH_MISMATCH']);
-    // Who sent it comes from the certificate; a file the match sent needs messageHistoryAllowed.
-    assert.equal((await upload(certified('m-private', 'msg-3'))).body.error, 'MESSAGE_CONTEXT_NOT_ALLOWED');
-    const own = await upload(certified('m-private', 'msg-4', [fileItem('msg-4', png, 'self')]));
-    assert.deepEqual([own.status, own.body.attachment?.sender], [202, 'self'], 'their own file is fine');
-    assert.equal((await upload({}, 'MUST', png, 'ada')).body.error, 'PRO_REQUIRED', 'Must and Super may select files, but sending needs Pro');
-    assert.equal((await upload(certified('m-gone', 'msg-5', undefined, {}, 'ada'), 'INFINITY', png, 'ada')).body.error, 'MATCH_NOT_AVAILABLE');
-    const fromMatch = await upload(certified('m-ok', 'msg-1', undefined, {}, 'ada'), 'INFINITY', png, 'ada');
-    assert.equal(fromMatch.status, 202);
-    assert.deepEqual([fromMatch.body.attachment.source, fromMatch.body.attachment.sender], ['match_chat', 'match']);
+    // Upload: both match-chat headers or neither, and never a certificate.
+    expect(await upload({ 'x-attachment-match-id': 'm-ok' }), 400, 'INVALID_ATTACHMENT_REQUEST', 'without the message id');
+    expect(await upload({ 'x-attachment-message-id': 'msg-1' }), 400, 'INVALID_ATTACHMENT_REQUEST', 'without the match id');
+    expect(await upload({ 'x-attachment-match-id': ' ', 'x-attachment-message-id': 'msg-1' }), 400, 'INVALID_ATTACHMENT_REQUEST', 'a blank match id');
+    expect(await upload({ 'x-attachment-match-id': 'm-ok', 'x-attachment-sender': 'match' }), 400, 'INVALID_ATTACHMENT_REQUEST', 'the sender header is gone');
+    expect(await upload(matchFile('m-gone', 'msg-5')), 404, 'MATCH_NOT_AVAILABLE', 'the match must be visible');
+    expect(await upload({}, 'MUST', png, 'ada'), 403, 'PRO_REQUIRED', 'Must and Super may select files, but sending needs Pro');
+
+    // Without a certificate header: the upload records the message and the bytes' SHA-256, and no sender.
+    const fromMatch = await upload(matchFile('m-ok', 'msg-1'), 'INFINITY', png, 'ada');
+    assert.equal(fromMatch.status, 202, JSON.stringify(fromMatch.body));
+    assert.deepEqual([fromMatch.body.attachment.source, 'sender' in fromMatch.body.attachment], ['match_chat', false]);
     const id = fromMatch.body.attachment.attachmentId as string;
-    // An iPhone photo: the original HEIC bytes (as certified) are accepted and converted for the model here.
+    const recorded = (await attachmentStore.get('ada', id))!.record;
+    assert.deepEqual([recorded.matchId, recorded.messageId, recorded.sha256, 'sender' in recorded], ['m-ok', 'msg-1', sha256Base64Url(png), false]);
+    // Also on a match without message history: whether it may be read depends on who sent it, known only at the turn.
+    const cyOwn = (await upload(matchFile('m-private', 'msg-own'), 'INFINITY', png, 'cy')).body.attachment.attachmentId as string;
+    const cyPartner = (await upload(matchFile('m-private', 'msg-partner'), 'INFINITY', png, 'cy')).body.attachment.attachmentId as string;
+    const dan1 = (await upload(matchFile('m-ok', 'msg-d1'), 'INFINITY', png, 'dan')).body.attachment.attachmentId as string;
+    const dan2 = (await upload(matchFile('m-ok', 'msg-d2'), 'INFINITY', png, 'dan')).body.attachment.attachmentId as string;
+    // An iPhone photo: the original HEIC bytes are accepted and converted for the model here.
     const heic = Buffer.from(SMALL_HEIC_BASE64, 'base64');
-    const unsent = await upload(certified('m-private', 'msg-6', [fileItem('msg-6', heic, 'self', 'image/heic')], {}, 'ada'), 'INFINITY', heic, 'ada');
+    const unsent = await upload(matchFile('m-private', 'msg-6'), 'INFINITY', heic, 'ada');
     assert.deepEqual([unsent.status, unsent.body.attachment?.mediaType], [202, 'image/heic']);
     await queue.idle();
     const heicStatus = (await attachmentStore.get('ada', unsent.body.attachment.attachmentId))!.record;
     assert.deepEqual([heicStatus.status, heicStatus.extracted?.text], ['READY', 'A beach photo. TEXT: Goa 2025']);
 
+    // The turn binds it. Refusals first (Dan's file), which leave the file usable.
+    const ask = (extra: Record<string, unknown>) => send({ message: 'where is this?', matchId: 'm-ok', attachmentIds: [dan1], ...extra }, 'dan');
+    expect(await ask({}), 403, 'MESSAGE_CERTIFICATE_INVALID', 'an unbound file is refused');
+    expect(await ask({ attachmentCertificates: [certify('dan', 'm-ok', fileItem('msg-other', png))] }), 403, 'MESSAGE_CERTIFICATE_INVALID', 'no item for its message');
+    expect(await ask({ ephemeralMessageContext: { certificates: [certify('dan', 'm-ok', item('t1', 'hi'))] } }), 403, 'MESSAGE_CERTIFICATE_INVALID', 'no item for its message in the context either');
+    expect(await ask({ attachmentCertificates: [certify('dan', 'm-ok', fileItem('msg-d1', Buffer.from('other bytes')))] }), 400, 'ATTACHMENT_HASH_MISMATCH', 'the certified file is another file');
+    expect(await ask({ attachmentCertificates: [certify('dan', 'm-ok', item('msg-d1', 'just text'))] }), 400, 'ATTACHMENT_HASH_MISMATCH', 'the certified message holds no file');
+    expect(await ask({ attachmentCertificates: [certify('dan', 'm-ok', { ...fileItem('msg-d1', png), attachment: { mime: 'image/png' } })] }), 400, 'ATTACHMENT_HASH_MISMATCH', 'a file without a certified hash');
+    expect(await ask({ attachmentCertificates: [certify('ada', 'm-ok', fileItem('msg-d1', png))] }), 403, 'MESSAGE_CERTIFICATE_INVALID', 'a certificate for another member');
+    expect(await ask({ attachmentCertificates: [certificate(newCertificateKey(), 'dan', 'm-ok', [fileItem('msg-d1', png)])] }), 403, 'MESSAGE_CERTIFICATE_INVALID', 'not signed by Chat');
+    expect(await ask({ contextOptions: { includeMessageHistory: false }, attachmentCertificates: [certify('dan', 'm-ok', fileItem('msg-d1', png, 'match'))] }), 403, 'MESSAGE_CONTEXT_NOT_ALLOWED', 'a partner file needs includeMessageHistory');
+    // Duplicates: within one list never; across the two lists only when identical.
+    expect(await ask({ attachmentCertificates: [certify('dan', 'm-ok', fileItem('msg-d1', png)), certify('dan', 'm-ok', fileItem('msg-d1', png))] }), 403, 'MESSAGE_CERTIFICATE_INVALID', 'twice in attachmentCertificates');
+    expect(await ask({
+      ephemeralMessageContext: { certificates: [certify('dan', 'm-ok', { ...fileItem('msg-d1', png), text: '[Photo] Sunset' })] },
+      attachmentCertificates: [certify('dan', 'm-ok', fileItem('msg-d1', png))],
+    }), 403, 'MESSAGE_CERTIFICATE_INVALID', 'the same message certified differently in the two lists');
+    // The 30-message cap counts unique messages across both lists.
+    const many = Array.from({ length: 29 }, (_, i) => item(`c${i}`, `message ${i}`));
+    expect(await ask({
+      ephemeralMessageContext: { certificates: [certify('dan', 'm-ok', ...many)] },
+      attachmentCertificates: [certify('dan', 'm-ok', fileItem('msg-d1', png), item('msg-extra', 'x'))],
+    }), 403, 'MESSAGE_CERTIFICATE_INVALID', '31 unique messages');
+    expect(await ask({ attachmentCertificates: [certify('dan', 'm-ok', fileItem('msg-d1', png))], attachmentIds: undefined }), 400, 'INVALID_CONTEXTUAL_CHAT_REQUEST', 'attachmentCertificates need files');
+
+    // Bound by ephemeralMessageContext alone: the file's item is an excerpt too.
+    const viaContext = await ask({ ephemeralMessageContext: { certificates: [certify('dan', 'm-ok', item('t1', 'Look where I am'), fileItem('msg-d1', png))] } });
+    assert.equal(viaContext.status, 200, JSON.stringify(viaContext.body));
+    assert.deepEqual([viaContext.body.contextUsed.attachmentCount, viaContext.body.contextUsed.messageCount], [1, 2]);
+    assert.match(prompts.at(-1)!, /"sharedBy":"your match"/);
+    // Identical in both lists, 30 unique messages in total: fine.
+    const both = await send({
+      message: 'and this one?', matchId: 'm-ok', attachmentIds: [dan2],
+      ephemeralMessageContext: { certificates: [certify('dan', 'm-ok', ...many, fileItem('msg-d2', png, 'self'))] },
+      attachmentCertificates: [certify('dan', 'm-ok', fileItem('msg-d2', png, 'self'))],
+    }, 'dan');
+    assert.equal(both.status, 200, JSON.stringify(both.body));
+    assert.deepEqual([both.body.contextUsed.attachmentCount, both.body.contextUsed.messageCount], [1, 30]);
+    assert.match(prompts.at(-1)!, /"sharedBy":"you"/);
+
+    // No message history on the match: the member's own file works through attachmentCertificates; the partner's does not.
+    const privateAsk = (attachmentId: string, messageId: string, sender: 'self' | 'match') => send({
+      message: 'what is this?', matchId: 'm-private', attachmentIds: [attachmentId],
+      attachmentCertificates: [certify('cy', 'm-private', fileItem(messageId, png, sender))],
+    }, 'cy');
+    expect(await privateAsk(cyPartner, 'msg-partner', 'match'), 403, 'MESSAGE_CONTEXT_NOT_ALLOWED', 'a partner file without message history');
+    const own = await privateAsk(cyOwn, 'msg-own', 'self');
+    assert.equal(own.status, 200, JSON.stringify(own.body));
+    assert.deepEqual([own.body.contextUsed.attachmentCount, own.body.contextUsed.messageCount], [1, 0], 'attachmentCertificates never become excerpts');
+    assert.ok(!prompts.at(-1)!.includes('[Photo]'), 'the binding item is not quoted to the model');
+    assert.match(prompts.at(-1)!, /"sharedBy":"you","content":"A beach photo\. TEXT: Goa 2025"/);
+
+    // Ada: product chats and other matches never take it; bound by attachmentCertificates it is read once.
     assert.equal((await send({ message: 'where is this?', attachmentIds: [id] })).body.error, 'ATTACHMENT_NOT_USABLE', 'not in a product chat');
     assert.equal((await send({ message: 'where is this?', matchId: 'm-other', attachmentIds: [id] })).body.error, 'ATTACHMENT_NOT_USABLE', 'not in another match');
-    assert.equal((await send({ message: 'where is this?', matchId: 'm-ok', contextOptions: { includeMessageHistory: false }, attachmentIds: [id] })).status, 403);
-
-    const turn = await send({ message: 'where is this?', matchId: 'm-ok', attachmentIds: [id], sessionOptions: { persist: true } });
+    // A long caption (the certificate is over Node's 16 KiB header limit) is fine: certificates travel in the body.
+    const captioned = certify('ada', 'm-ok', { ...fileItem('msg-1', png, 'match'), text: `[Photo] ${'Sunset over Goa. '.repeat(1200)}` });
+    assert.ok(captioned.length > 16 * 1024);
+    const turn = await send({
+      message: 'where is this?', matchId: 'm-ok', attachmentIds: [id], sessionOptions: { persist: true },
+      attachmentCertificates: [captioned],
+    });
     assert.equal(turn.status, 200, JSON.stringify(turn.body));
     assert.equal(turn.body.contextUsed.attachmentCount, 1);
     assert.match(prompts.at(-1)!, /"sharedBy":"your match","content":"A beach photo\. TEXT: Goa 2025"/);
@@ -443,7 +488,7 @@ test('a match-chat file needs its Chat certificate; it is used for one turn of t
     const saved = (await sessionStore.get('ada', turn.body.session.sessionId))!;
     assert.deepEqual(saved.messages[0]!.attachments, [{ name: 'beach.png', kind: 'image', source: 'match_chat' }]);
     assert.ok(!JSON.stringify(saved).includes('beach photo') && !JSON.stringify(saved).includes('Goa 2025'), 'nothing of the match file is stored');
-    assert.equal((await send({ message: 'again?', matchId: 'm-ok', attachmentIds: [id] })).body.error, 'ATTACHMENT_NOT_FOUND', 'one turn only');
+    assert.equal((await send({ message: 'again?', matchId: 'm-ok', attachmentIds: [id], attachmentCertificates: [certify('ada', 'm-ok', fileItem('msg-1', png))] })).body.error, 'ATTACHMENT_NOT_FOUND', 'one turn only');
 
     // Messages: the excerpts are built from the certificates (certified sender and text), trimmed, never refused.
     const sentAt = Date.UTC(2026, 0, 15, 18, 0, 0);
@@ -467,7 +512,7 @@ test('a match-chat file needs its Chat certificate; it is used for one turn of t
     const eraser = createUserDataEraser(sessionStore, undefined, { attachments: attachmentStore });
     const erased = await eraser.eraseUser('ada');
     assert.ok((erased.attachmentBlobs ?? 0) >= 2, 'the unsent upload is erased too');
-    await eraser.eraseUser('bea');
+    for (const member of ['bea', 'cy', 'dan']) await eraser.eraseUser(member);
     assert.deepEqual(container.names(), []);
   } finally {
     server.close();
