@@ -14,10 +14,10 @@ deployer_principal_id = "a5166148-039b-4379-9b64-82c957e4b93a"
 onehook_matching_api_url = "https://lrzxqy7y1g.execute-api.ap-south-1.amazonaws.com/gamma"
 
 # Message certificates (message franking): Mr OneHook verifies Chat-certified messages with the Chat
-# service's JWKS. PLACEHOLDER: empty until the Chat GetMessageCertificateKeys route is deployed and the
-# OneHook-MrOneHook-<stage>-Role may invoke it; then set the Chat execute-api invoke URL with stage. Until
-# one of these is set, requests that carry message certificates (match messages, match-chat files) get 503.
-onehook_chat_api_url     = ""
+# service's JWKS, fetched with SigV4 from the Chat execute-api (From SSM /onehook/gamma/chat/rest-origin-domain;
+# the REST API's stage is named "prod" in every account). With neither this nor message_certificate_jwks set,
+# requests that carry message certificates (match messages, match-chat files) get 503.
+onehook_chat_api_url     = "https://jdzgd8wvc1.execute-api.ap-south-1.amazonaws.com/prod"
 message_certificate_jwks = ""
 
 # AWS federation: the role is created by OneHookBackend CDK (Matching stack); the Entra audience app

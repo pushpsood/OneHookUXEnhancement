@@ -433,23 +433,7 @@ which rewrites `Host` and would break the signature:
 (`api.getMessageCertificateKeys({})` in `backend/src/messageCertificates.ts`); the contract test checks that
 the scan finds it there and that it is `auth: iam` at `GET /chat/message-certificates/keys`.
 
-**Pending publish (handoff).** That operation ships in `onehook-api-client` **2.10.0** (the version the
-backend's `api-compat` computes for it), which is not published yet; `package.json` still pins `2.4.0`. Until
-it is, build and test with the local backend SDK build, installed without touching `package.json` or
-`package-lock.json`:
-
-```bash
-cd backend && npm install --no-save /tmp/franking-sdks/onehook-api-client-certkeys-snapshot.tgz
-```
-
-Once 2.10.0 is published, the one change is:
-
-```bash
-cd backend && npm install onehook-api-client@2.10.0 --save-exact
-```
-
-(then commit `package.json` and `package-lock.json`). Without it, `npm ci` installs 2.4.0, which has no
-`getMessageCertificateKeys`, and the backend does not compile.
+**SDK version.** That operation ships in `onehook-api-client` **2.10.0**, which the backend pins exactly (`backend/package.json`).
 
 Calls time out after `ONEHOOK_DATA_API_TIMEOUT_MS` (3000 ms). The contract test
 `backend/src/__tests__/apiContract.test.ts` checks that every outbound call is an `auth: iam` operation in

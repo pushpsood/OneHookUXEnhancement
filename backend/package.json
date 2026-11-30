@@ -34,7 +34,7 @@
     "heic-decode": "2.1.0",
     "jose": "5.10.0",
     "jpeg-js": "0.4.4",
-    "onehook-api-client": "2.4.0",
+    "onehook-api-client": "2.10.0",
     "openai": "^7.4.0"
   },
   "devDependencies": {
