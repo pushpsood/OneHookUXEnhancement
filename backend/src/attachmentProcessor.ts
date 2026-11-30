@@ -7,12 +7,13 @@ import type { AttachmentFailureReason, AttachmentKind } from './generated/mrOneH
 import type { AttachmentCostRates } from './contextConfig';
 import { AttachmentUsageUnavailableError, type AttachmentUsageLedger } from './attachmentUsage';
 import type { AttachmentRecord, AttachmentStore, StoredAttachment } from './attachmentStore';
+import { HeicJpegConverter, type ImageConverter } from './heicImage';
 
 /**
  * Reads everything out of an attachment, in the background after upload:
  *
  *   image (png, jpeg, gif, webp)  the vision model describes it and transcribes all visible text
- *   image (heic)                  Document Intelligence reads its text (apps send JPEG where they can)
+ *   image (heic)                  converted to JPEG here (heicImage.ts), then as above
  *   document (pdf, docx, xlsx, pptx)  Document Intelligence `prebuilt-read`, up to the page limit
  *   text (txt, md, csv, vtt, srt, json)  decoded as UTF-8
  *   audio (mp3, m4a, wav, ogg, flac, webm)  transcribed
@@ -35,8 +36,10 @@ export interface AttachmentReaders {
   vision: VisionReader;
   /** Absent: audio and video are not accepted (no transcription deployment). */
   transcriber?: Transcriber;
-  /** Absent: PDF, Office and HEIC files are not accepted. */
+  /** Absent: PDF and Office files are not accepted. */
   documents?: DocumentReader;
+  /** HEIC to JPEG for the vision model. Default: {@link HeicJpegConverter}. */
+  heic?: ImageConverter;
   /** Video keyframes (ffmpeg). Absent: a video is read from its sound only. */
   frames?: FrameExtractor;
 }
@@ -97,11 +100,15 @@ function truncate(text: string, max: number): { text: string; truncated: boolean
 }
 
 export class AttachmentProcessor {
+  private readonly heic: ImageConverter;
+
   constructor(
     private readonly readers: AttachmentReaders,
     private readonly rates: AttachmentCostRates,
     private readonly maxPages: number,
-  ) {}
+  ) {
+    this.heic = readers.heic ?? new HeicJpegConverter();
+  }
 
   /** Can this reader run here (its AI service is configured)? */
   supports(reader: AttachmentRecord['reader']): boolean {
@@ -120,7 +127,10 @@ export class AttachmentProcessor {
         return { ...truncate(text, MAX_EXTRACTED_CHARACTERS), costMilli: 0 };
       }
       case 'vision': {
-        const result = await this.readers.vision.describe([{ mediaType: record.mediaType, bytes }], IMAGE_INSTRUCTION);
+        const image = record.mediaType === 'image/heic'
+          ? { mediaType: 'image/jpeg', bytes: await this.heic.toJpeg(bytes).catch(() => { throw new AttachmentExtractionError('UNREADABLE'); }) }
+          : { mediaType: record.mediaType, bytes };
+        const result = await this.readers.vision.describe([image], IMAGE_INSTRUCTION);
         if (!result.text.trim()) throw new AttachmentExtractionError('UNREADABLE');
         return { ...truncate(result.text, MAX_EXTRACTED_CHARACTERS), costMilli: this.visionCost(result) };
       }

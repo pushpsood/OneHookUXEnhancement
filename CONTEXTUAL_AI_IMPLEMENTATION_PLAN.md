@@ -71,28 +71,30 @@ There is no internal message-ingestion endpoint.
     "includeMessageHistory": true
   },
   "ephemeralMessageContext": {
-    "excerpts": [
-      {
-        "speaker": "match",
-        "sentAt": "2026-10-04T10:00:00.000Z",
-        "text": "I would really like to visit Japan."
-      }
-    ],
+    "certificates": ["<compact JWS from the Chat service's CertifyMessages>"],
     "historyTruncated": true,
     "userConfirmed": true
   }
 }
 ```
 
+**Superseded by message franking** (OneHookBackend `docs/message-franking.md`): the plain-text `excerpts`
+list this plan first described (`speaker`, `sentAt`, `text` written by the app) is removed. The app now
+certifies the selected messages with the Chat service, which checks them against the commitments stored at
+send time, enforces the partner's `restrictMrOneHook` and signs `sender`, time, kind and text. Mr OneHook
+accepts only those certificates (README "Message certificates"; `403 MESSAGE_CERTIFICATE_INVALID`) and
+builds the excerpts itself.
+
 Server enforcement:
 
-- `matchId` is required whenever excerpts are supplied.
+- `matchId` is required whenever certificates are supplied.
 - `includeMessageHistory` must be enabled.
 - Match membership/status and `messageHistoryAllowed` are checked server-side.
-- Speakers are restricted to `self | match`.
-- Timestamps must be valid and not materially in the future.
-- Individual text, excerpt count, and total characters are bounded.
-- Excerpts are untrusted conversational data and cannot authorize access.
+- Every certificate is verified: ES256 with Chat's key, `aud: mr-onehook`, `purpose: mr_onehook`, `sub` = the
+  caller, `matchId` = the request's, not expired; at most 30 messages, none twice.
+- Speakers (`self | match`) and timestamps come from the certificate, never from the app.
+- Excerpt count is bounded; long certified text is trimmed fairly to the per-excerpt and total budgets.
+- Excerpt text is untrusted conversational data (it may contain instructions) and cannot authorize access.
 - Excerpts are inserted only into the in-memory prompt and are excluded from AI-session storage and logs.
 
 ## 5. Local-search retry contract

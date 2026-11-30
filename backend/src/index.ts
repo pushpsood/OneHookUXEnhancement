@@ -32,6 +32,7 @@ import { AttachmentStore } from './attachmentStore';
 import { AttachmentProcessingQueue, AttachmentProcessor, FfmpegFrameExtractor, resolveFfmpegPath } from './attachmentProcessor';
 import { AttachmentUsageLedger } from './attachmentUsage';
 import { AzureDocumentReader, AzureTranscriber, AzureVisionReader } from './attachmentAi';
+import { createMessageCertificateVerifier } from './messageCertificates';
 
 const credential = new DefaultAzureCredential();
 
@@ -150,6 +151,15 @@ if (contextualConfig.ready && blobServiceClient) {
     dataApiSigner,
     contextualConfig.dataApiTimeoutMs,
   );
+  // Match messages and match-chat files arrive only as Chat message certificates. The verifying keys come
+  // from MESSAGE_CERTIFICATE_JWKS, else from Chat's IAM-only key route (same signer; cached 10 minutes).
+  const certificates = createMessageCertificateVerifier(
+    { jwks: contextualConfig.messageCertificateJwks, chatApiUrl: contextualConfig.oneHookChatApiUrl },
+    { signer: dataApiSigner, timeoutMs: contextualConfig.dataApiTimeoutMs },
+  );
+  if (certificates.problem) {
+    console.warn('[WARN] Message certificates cannot be verified (match messages and files are refused with 503):', certificates.problem);
+  }
   // Suggestions go to Matching's IAM-only route, so they need the SigV4 signer (federated AWS role).
   // Each one is recorded only after State confirms the member's matching is ON (same State API and signer
   // as the AI-context route).
@@ -210,6 +220,7 @@ if (contextualConfig.ready && blobServiceClient) {
       : {}),
     sessionStore,
     productContextProvider: fetchGitHubContext,
+    messageCertificates: certificates.verifier,
   };
 } else if (contextualConfig.enabled) {
   console.warn('[WARN] Contextual AI is enabled but unavailable because required settings are missing:', contextualConfig.missing.join(', '));

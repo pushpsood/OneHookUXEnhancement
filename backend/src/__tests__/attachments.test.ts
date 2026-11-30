@@ -16,6 +16,10 @@ import { createUserDataEraser } from '../uxErasureWorker';
 import { MatchContextAccessError } from '../oneHookDataClient';
 import { MemoryProTable, manualClock } from './helpers/memoryProTable';
 import { MemoryContainer } from './helpers/memoryContainer';
+import { SMALL_HEIC_BASE64 } from './helpers/heicFixture';
+import { downscaleRgba, HeicJpegConverter, heicToJpeg, MAX_JPEG_SIDE } from '../heicImage';
+import { certificate, fileItem, item, jwksOf, newCertificateKey } from './helpers/certificates';
+import { Es256CertificateVerifier, StaticKeySource } from '../messageCertificates';
 
 const quiet = { info: () => {}, warn: () => {}, error: () => {} };
 
@@ -68,7 +72,7 @@ test('file types come from the bytes; names and declared types are only hints', 
   assert.equal(kind(hex('89504e470d0a1a0a0000')), 'image image/png vision');
   assert.equal(kind(hex('ffd8ffe000104a464946')), 'image image/jpeg vision');
   assert.equal(kind(Buffer.concat([Buffer.from('RIFF\0\0\0\0WEBP'), Buffer.alloc(8)])), 'image image/webp vision');
-  assert.equal(kind(ftyp('heic', ['mif1'])), 'image image/heic document');
+  assert.equal(kind(ftyp('heic', ['mif1'])), 'image image/heic vision', 'HEIC is described like any photo (converted to JPEG)');
   assert.equal(kind(Buffer.from('%PDF-1.7\n...')), 'document application/pdf document');
   assert.equal(kind(zip([['[Content_Types].xml'], ['word/document.xml']])), 'document application/vnd.openxmlformats-officedocument.wordprocessingml.document document');
   assert.equal(kind(zip([['[Content_Types].xml'], ['xl/workbook.xml']])), 'document application/vnd.openxmlformats-officedocument.spreadsheetml.sheet document');
@@ -152,6 +156,44 @@ test('extraction reads every kind and meters what it cost', async () => {
   // The reservation covers the worst case of each kind.
   assert.ok(estimateCostMilli('image', 'vision', 1, DEFAULT_ATTACHMENT_RATES, 50) >= image.costMilli);
   assert.ok(estimateCostMilli('audio', 'transcription', 240_000, DEFAULT_ATTACHMENT_RATES, 50) >= audio.costMilli);
+});
+
+test('HEIC photos are converted to JPEG on the server and described by the vision model', async () => {
+  const heic = Buffer.from(SMALL_HEIC_BASE64, 'base64');
+  assert.equal(detectAttachmentType(heic, 'image/heic', 'IMG_0001.HEIC')?.reader, 'vision');
+  const seen: Array<{ mediaType: string; bytes: Uint8Array }> = [];
+  const processor = new AttachmentProcessor({
+    vision: { describe: async (images) => { seen.push(...images); return { text: 'A colourful test pattern', inputTokens: 300, outputTokens: 20 }; } },
+  }, DEFAULT_ATTACHMENT_RATES, 50);
+  const result = await processor.extract(record({ kind: 'image', reader: 'vision', mediaType: 'image/heic', extension: 'heic' }), heic);
+  assert.equal(result.text, 'A colourful test pattern');
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0]!.mediaType, 'image/jpeg');
+  assert.deepEqual([...seen[0]!.bytes.subarray(0, 3)], [0xff, 0xd8, 0xff], 'JPEG bytes reach the model, not HEIC');
+  // The JPEG has the photo's size (96 x 64): read its SOF0 frame header.
+  const jpeg = Buffer.from(seen[0]!.bytes);
+  const sof = jpeg.indexOf(Buffer.from([0xff, 0xc0]));
+  assert.deepEqual([jpeg.readUInt16BE(sof + 5), jpeg.readUInt16BE(sof + 7)], [64, 96]);
+  // A file that only claims to be HEIC is unreadable, and the model is never called for it.
+  await assert.rejects(
+    processor.extract(record({ kind: 'image', reader: 'vision', mediaType: 'image/heic', extension: 'heic' }), ftyp('heic', ['mif1'])),
+    (e: unknown) => e instanceof AttachmentExtractionError && e.reason === 'UNREADABLE',
+  );
+  assert.equal(seen.length, 1);
+});
+
+test('HEIC conversion: in-thread and in the worker give the same JPEG; large photos are scaled to 2048 px', async () => {
+  const heic = Buffer.from(SMALL_HEIC_BASE64, 'base64');
+  const direct = await heicToJpeg(heic);
+  const viaWorker = await new HeicJpegConverter().toJpeg(heic);
+  assert.deepEqual(Buffer.from(viaWorker), Buffer.from(direct));
+  await assert.rejects(new HeicJpegConverter().toJpeg(Buffer.from('not a heic')), /HEIC conversion failed/);
+  const big = downscaleRgba(new Uint8Array(4096 * 3000 * 4).fill(200), 4096, 3000, MAX_JPEG_SIDE);
+  assert.deepEqual([big.width, big.height, big.data.length, big.data[0]], [2048, 1500, 2048 * 1500 * 4, 200]);
+  const small = new Uint8Array(4 * 4);
+  assert.equal(downscaleRgba(small, 2, 2, MAX_JPEG_SIDE).data, small, 'small images are left alone');
+  // A 2 x 1 image averaged into 1 x 1.
+  assert.deepEqual([...downscaleRgba(new Uint8Array([0, 0, 0, 255, 100, 200, 50, 255]), 2, 1, 1).data], [50, 100, 25, 255]);
 });
 
 test('processing settles the reservation exactly once; a failure is FAILED with a reason and costs nothing', async () => {
@@ -265,7 +307,8 @@ test('sessions keep file references and excerpts; deleting, expiring or sliding 
 
 // ── Route: files from a match chat, end to end through the HTTP app ──────────
 
-test('a file the match sent is used for one turn of that connection chat, then deleted; it is never saved', async () => {
+test('a match-chat file needs its Chat certificate; it is used for one turn of that connection chat, then deleted; it is never saved', async () => {
+  const chatKey = newCertificateKey();
   const { publicKey, privateKey } = await generateKeyPair('RS256');
   const jwk = { ...(await exportJWK(publicKey)), kid: 'k1', alg: 'RS256', use: 'sig' };
   const jwks = http.createServer((_q, r) => { r.setHeader('content-type', 'application/json'); r.end(JSON.stringify({ keys: [jwk] })); });
@@ -316,21 +359,28 @@ test('a file the match sent is used for one turn of that connection chat, then d
       client: model as never, deployment: 'd', dataClient: dataClient as never, sessionStore,
       productContextProvider: async () => '', attachments: { store: attachmentStore, processor, usage, queue },
       chatQuota: { consume: async () => ({ allowed: true, remaining: 9 }), release: async () => {} },
+      messageCertificates: new Es256CertificateVerifier(new StaticKeySource(jwksOf(chatKey))),
     },
   }).listen(0, '127.0.0.1');
   await new Promise<void>((ok) => (server.listening ? ok() : server.once('listening', ok)));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const auth = async (tier: string) => `Bearer ${await new SignJWT({ 'custom:subscriptionTier': tier })
-    .setProtectedHeader({ alg: 'RS256', kid: 'k1' }).setSubject('ada').setIssuer('https://issuer.test').setAudience('aud')
+  const auth = async (tier: string, subject = 'ada') => `Bearer ${await new SignJWT({ 'custom:subscriptionTier': tier })
+    .setProtectedHeader({ alg: 'RS256', kid: 'k1' }).setSubject(subject).setIssuer('https://issuer.test').setAudience('aud')
     .setIssuedAt().setExpirationTime('5m').sign(privateKey)}`;
-  const upload = async (headers: Record<string, string>, tier = 'INFINITY') => {
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0]);
+  // The refusals run as Bea (her own rate limit); the turn below as Ada.
+  const upload = async (headers: Record<string, string>, tier = 'INFINITY', bytes: Uint8Array = png, subject = 'bea') => {
     const r = await fetch(`${base}/api/member/product-connection-chat/attachments`, {
       method: 'POST',
-      headers: { authorization: await auth(tier), 'content-type': 'image/png', 'x-attachment-name': 'beach.png', ...headers },
-      body: new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0])]),
+      headers: { authorization: await auth(tier, subject), 'content-type': 'image/png', 'x-attachment-name': 'beach.png', ...headers },
+      body: new Blob([new Uint8Array(bytes)]),
     });
     return { status: r.status, body: await r.json() as any };
   };
+  /** The three match-chat headers for message `messageId`, certified by Chat for `subject` (overrides: the certificate's items/claims). */
+  const certified = (matchId: string, messageId: string, items = [fileItem(messageId, png, 'match')], claims: Record<string, unknown> = {}, subject = 'bea') => ({
+    'x-attachment-match-id': matchId, 'x-attachment-message-id': messageId, 'x-attachment-certificate': certificate(chatKey, subject, matchId, items, claims),
+  });
   const send = async (body: Record<string, unknown>) => {
     const r = await fetch(`${base}/api/member/product-connection-chat`, {
       method: 'POST', headers: { authorization: await auth('INFINITY'), 'content-type': 'application/json' }, body: JSON.stringify(body),
@@ -338,15 +388,47 @@ test('a file the match sent is used for one turn of that connection chat, then d
     return { status: r.status, body: await r.json() as any };
   };
   try {
-    assert.equal((await upload({ 'x-attachment-match-id': 'm-ok' })).status, 400, 'a match-chat file says who sent it');
-    assert.equal((await upload({ 'x-attachment-match-id': 'm-private', 'x-attachment-sender': 'match' })).body.error, 'MESSAGE_CONTEXT_NOT_ALLOWED');
-    assert.equal((await upload({ 'x-attachment-match-id': 'm-private', 'x-attachment-sender': 'self' })).status, 202, 'their own file is fine');
-    assert.equal((await upload({}, 'MUST')).body.error, 'PRO_REQUIRED', 'Must and Super may select files, but sending needs Pro');
-    const fromMatch = await upload({ 'x-attachment-match-id': 'm-ok', 'x-attachment-sender': 'match' });
+    // All three headers, or none.
+    const full: Record<string, string> = certified('m-ok', 'msg-1');
+    for (const missing of Object.keys(full)) {
+      const { [missing]: _gone, ...partial } = full;
+      assert.equal((await upload(partial)).body.error, 'INVALID_ATTACHMENT_REQUEST', `without ${missing}`);
+    }
+    assert.equal((await upload({ ...full, 'x-attachment-certificate': 'not-a-certificate' })).body.error, 'INVALID_ATTACHMENT_REQUEST');
+    assert.equal((await upload({ 'x-attachment-match-id': 'm-ok', 'x-attachment-sender': 'match' })).body.error, 'INVALID_ATTACHMENT_REQUEST', 'the sender header is gone');
+    // The certificate must verify and hold exactly that message, with a file.
+    const refused = async (headers: Record<string, string>, why: string) => {
+      const r = await upload(headers);
+      assert.deepEqual([r.status, r.body.error], [403, 'MESSAGE_CERTIFICATE_INVALID'], why);
+    };
+    await refused(certified('m-ok', 'msg-1', [fileItem('msg-2', png)]), 'a certificate for another message');
+    await refused(certified('m-ok', 'msg-1', [fileItem('msg-1', png), fileItem('msg-2', png)]), 'more than the one message');
+    await refused(certified('m-ok', 'msg-1', [item('msg-1', 'just text')]), 'a message without a file');
+    await refused(certified('m-ok', 'msg-1', [{ ...fileItem('msg-1', png), attachment: { mime: 'image/png' } }]), 'a file without a certified hash');
+    await refused({ ...full, 'x-attachment-match-id': 'm-other' }, 'a certificate for another match');
+    await refused(certified('m-ok', 'msg-1', undefined, { sub: 'grace' }), 'a certificate for another member');
+    await refused(certified('m-ok', 'msg-1', undefined, { exp: Math.floor(Date.now() / 1000) - 120, iat: Math.floor(Date.now() / 1000) - 900 }), 'expired');
+    await refused({ ...full, 'x-attachment-certificate': certificate(newCertificateKey(), 'bea', 'm-ok', [fileItem('msg-1', png)]) }, 'not signed by Chat');
+    // The bytes must be the certified file: the original bytes, unconverted.
+    const changed = await upload(full, 'INFINITY', new Uint8Array([...png.subarray(0, 9), 1]));
+    assert.deepEqual([changed.status, changed.body.error], [400, 'ATTACHMENT_HASH_MISMATCH']);
+    // Who sent it comes from the certificate; a file the match sent needs messageHistoryAllowed.
+    assert.equal((await upload(certified('m-private', 'msg-3'))).body.error, 'MESSAGE_CONTEXT_NOT_ALLOWED');
+    const own = await upload(certified('m-private', 'msg-4', [fileItem('msg-4', png, 'self')]));
+    assert.deepEqual([own.status, own.body.attachment?.sender], [202, 'self'], 'their own file is fine');
+    assert.equal((await upload({}, 'MUST', png, 'ada')).body.error, 'PRO_REQUIRED', 'Must and Super may select files, but sending needs Pro');
+    assert.equal((await upload(certified('m-gone', 'msg-5', undefined, {}, 'ada'), 'INFINITY', png, 'ada')).body.error, 'MATCH_NOT_AVAILABLE');
+    const fromMatch = await upload(certified('m-ok', 'msg-1', undefined, {}, 'ada'), 'INFINITY', png, 'ada');
     assert.equal(fromMatch.status, 202);
     assert.deepEqual([fromMatch.body.attachment.source, fromMatch.body.attachment.sender], ['match_chat', 'match']);
     const id = fromMatch.body.attachment.attachmentId as string;
+    // An iPhone photo: the original HEIC bytes (as certified) are accepted and converted for the model here.
+    const heic = Buffer.from(SMALL_HEIC_BASE64, 'base64');
+    const unsent = await upload(certified('m-private', 'msg-6', [fileItem('msg-6', heic, 'self', 'image/heic')], {}, 'ada'), 'INFINITY', heic, 'ada');
+    assert.deepEqual([unsent.status, unsent.body.attachment?.mediaType], [202, 'image/heic']);
     await queue.idle();
+    const heicStatus = (await attachmentStore.get('ada', unsent.body.attachment.attachmentId))!.record;
+    assert.deepEqual([heicStatus.status, heicStatus.extracted?.text], ['READY', 'A beach photo. TEXT: Goa 2025']);
 
     assert.equal((await send({ message: 'where is this?', attachmentIds: [id] })).body.error, 'ATTACHMENT_NOT_USABLE', 'not in a product chat');
     assert.equal((await send({ message: 'where is this?', matchId: 'm-other', attachmentIds: [id] })).body.error, 'ATTACHMENT_NOT_USABLE', 'not in another match');
@@ -363,9 +445,29 @@ test('a file the match sent is used for one turn of that connection chat, then d
     assert.ok(!JSON.stringify(saved).includes('beach photo') && !JSON.stringify(saved).includes('Goa 2025'), 'nothing of the match file is stored');
     assert.equal((await send({ message: 'again?', matchId: 'm-ok', attachmentIds: [id] })).body.error, 'ATTACHMENT_NOT_FOUND', 'one turn only');
 
+    // Messages: the excerpts are built from the certificates (certified sender and text), trimmed, never refused.
+    const sentAt = Date.UTC(2026, 0, 15, 18, 0, 0);
+    const messages = certificate(chatKey, 'ada', 'm-ok', [
+      item('t1', 'Shall we go to Goa?', 'self', { sentAt }),
+      item('t2', `Yes! ${'very long '.repeat(1000)}`, 'match', { sentAt: sentAt + 60_000 }),
+    ]);
+    const asked = await send({ message: 'what did we plan?', matchId: 'm-ok', ephemeralMessageContext: { certificates: [messages], userConfirmed: true } });
+    assert.equal(asked.status, 200, JSON.stringify(asked.body));
+    assert.deepEqual([asked.body.contextUsed.messageHistory, asked.body.contextUsed.messageCount], [true, 2]);
+    const prompt = prompts.at(-1)!;
+    assert.match(prompt, /\{"speaker":"You","sentAt":"2026-01-15T18:00:00.000Z","text":"Shall we go to Goa\?"\}/);
+    assert.match(prompt, /\{"speaker":"Your match","sentAt":"2026-01-15T18:01:00.000Z","text":"Yes! (very long ){399}very ","truncated":true\}/, 'cut to 4000 characters');
+    const forged = await send({ message: 'x', matchId: 'm-ok', ephemeralMessageContext: { certificates: [certificate(newCertificateKey(), 'ada', 'm-ok', [item('t1', 'forged')])] } });
+    assert.deepEqual([forged.status, forged.body.error], [403, 'MESSAGE_CERTIFICATE_INVALID']);
+    assert.ok(!prompts.at(-1)!.includes('forged'), 'a refused certificate never reaches the model');
+    const plain = await send({ message: 'x', matchId: 'm-ok', ephemeralMessageContext: { excerpts: [{ speaker: 'self', sentAt: new Date().toISOString(), text: 'hi' }] } });
+    assert.deepEqual([plain.status, plain.body.error], [400, 'INVALID_CONTEXTUAL_CHAT_REQUEST'], 'plain-text excerpts are not accepted');
+
     // The account erasure worker removes sessions and every attachment of the member.
-    const erased = await createUserDataEraser(sessionStore, undefined, { attachments: attachmentStore }).eraseUser('ada');
+    const eraser = createUserDataEraser(sessionStore, undefined, { attachments: attachmentStore });
+    const erased = await eraser.eraseUser('ada');
     assert.ok((erased.attachmentBlobs ?? 0) >= 2, 'the unsent upload is erased too');
+    await eraser.eraseUser('bea');
     assert.deepEqual(container.names(), []);
   } finally {
     server.close();

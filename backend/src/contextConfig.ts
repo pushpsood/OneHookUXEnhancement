@@ -19,6 +19,16 @@ export interface ContextualFeatureConfig {
    * Must be the execute-api host, not the CloudFront ingress: SigV4 signs the Host header. Empty = suggestions off.
    */
   oneHookMatchingApiUrl: string;
+  /**
+   * Chat service execute-api invoke URL incl. stage. Mr OneHook fetches the message-certificate verifying keys
+   * from its IAM-only `GET /chat/message-certificates/keys`. Must be the execute-api host (SigV4 signs Host).
+   */
+  oneHookChatApiUrl: string;
+  /**
+   * `MESSAGE_CERTIFICATE_JWKS`: the message-certificate verifying keys as a JWKS (JSON). When set it is used
+   * instead of fetching them from Chat (tests, pinned deployments). Public keys only; not a secret.
+   */
+  messageCertificateJwks: string;
   oneHookDataApiAwsRegion: string;
   oneHookDataApiAwsService: string;
   oneHookDataApiAwsRoleArn: string;
@@ -231,6 +241,8 @@ export function loadContextualFeatureConfig(env: NodeJS.ProcessEnv = process.env
     corsAllowedOrigins: (env.CORS_ALLOWED_ORIGINS ?? '').split(',').map((value) => value.trim()).filter(Boolean),
     oneHookDataApiUrl: env.ONEHOOK_DATA_API_URL?.trim().replace(/\/$/, '') ?? '',
     oneHookMatchingApiUrl: env.ONEHOOK_MATCHING_API_URL?.trim().replace(/\/$/, '') ?? '',
+    oneHookChatApiUrl: env.ONEHOOK_CHAT_API_URL?.trim().replace(/\/$/, '') ?? '',
+    messageCertificateJwks: env.MESSAGE_CERTIFICATE_JWKS?.trim() ?? '',
     oneHookDataApiAwsRegion: awsRegion,
     oneHookDataApiAwsService: awsService,
     oneHookDataApiAwsRoleArn: awsRoleArn,
@@ -356,7 +368,8 @@ export function loadContextualFeatureConfig(env: NodeJS.ProcessEnv = process.env
     })(),
     chatQuotaTableName: env.AZURE_CHAT_QUOTA_TABLE?.trim() ?? '',
     maxInputCharacters: readInteger(env.CONTEXT_MAX_INPUT_CHARACTERS, 4000, 100, 16000),
-    maxEphemeralMessages: readInteger(env.EPHEMERAL_CONTEXT_MAX_MESSAGES, 30, 1, 100),
+    // Certified messages per request: at most 30 (message-franking.md §7), across all certificates.
+    maxEphemeralMessages: readInteger(env.EPHEMERAL_CONTEXT_MAX_MESSAGES, 30, 1, 30),
     maxEphemeralCharacters: readInteger(env.EPHEMERAL_CONTEXT_MAX_CHARACTERS, 12000, 500, 50000),
     contextRequestMaxMessages: readInteger(env.CONTEXT_REQUEST_MAX_MESSAGES, 8, 1, 20),
     dataApiTimeoutMs: readInteger(env.ONEHOOK_DATA_API_TIMEOUT_MS, 3000, 250, 30000),

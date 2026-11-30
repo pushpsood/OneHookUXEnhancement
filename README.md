@@ -23,7 +23,7 @@ flowchart LR
     MemberApp["Signed-in iOS, Android, or client app"]
     LocalMessages[("End-to-end encrypted match messages<br/>decrypted only on the user device")]
     LocalSearch["Search recent and relevant<br/>messages locally"]
-    Confirm["Optional user confirmation<br/>for selected excerpts"]
+    Confirm["Optional user confirmation<br/>for selected messages"]
   end
 
   subgraph AWS["Amazon Web Services · AWS"]
@@ -35,6 +35,8 @@ flowchart LR
     OneHookData["State: AI-visible match/profile policy<br/>GET /api/ai-context/matches/:matchId"]
     MatchingStatus["State: member matching mode<br/>GET /state/internal/users/:userId/matching"]
     Suggestions["Matching: record suggestion<br/>POST /matching/internal/suggestions"]
+    ChatCertify["Chat: certify messages (franking)<br/>POST /chat/messages/certify"]
+    ChatKeys["Chat: certificate verifying keys<br/>GET /chat/message-certificates/keys"]
   end
 
   subgraph Azure["Microsoft Azure"]
@@ -44,12 +46,12 @@ flowchart LR
       UserAuth["Verify Cognito ID token<br/>issuer · audience · JWKS<br/>20 requests/min per member"]
       MatchGate{"matchId supplied?"}
       MatchAuth["Authorize active match<br/>and AI-visible profile policy"]
-      ValidateExcerpts["Validate bounded ephemeral excerpts<br/>Never persist or log them"]
+      ValidateExcerpts["Verify Chat message certificates<br/>build and trim excerpts<br/>Never persist or log them"]
       FreeQuota["Free plan only: take 1 of<br/>10 daily messages"]
       SessionGate{"sessionOptions.persist?"}
       TierPolicy["Resolve the Mr OneHook plan<br/>(verified tier, then Pro table)<br/>and enforce its session policy"]
       SessionStore["Load or save user-scoped<br/>application-readable AI session"]
-      Assemble["Assemble minimized untrusted prompt<br/>product + profile + ephemeral excerpts + AI session"]
+      Assemble["Assemble minimized untrusted prompt<br/>product + profile + certified excerpts + AI session"]
       ContextDecision{"More local context needed?"}
       ContextRequest["Return bounded search terms<br/>date range + max messages"]
       PublicResult["Product reply + mood"]
@@ -153,6 +155,7 @@ sequenceDiagram
   participant Local as Local encrypted message store
   participant MemberAPI as Member product/connection API
   participant Cognito as Amazon Cognito
+  participant Chat as OneHook Chat service
   participant OneHookData as OneHook match/profile API
   participant ProductBlob as Azure Blob: codecontext
   participant SessionBlob as Azure Blob: aisessions
@@ -161,8 +164,10 @@ sequenceDiagram
   User->>App: Ask Mr OneHook a question
   opt App can identify useful context before the first request
     App->>Local: Search recent/relevant messages locally
-    Local-->>App: Decrypted bounded excerpts
-    App->>User: Optional confirmation of selected excerpts
+    Local-->>App: Decrypted messages (exact bytes and franking keys)
+    App->>User: Optional confirmation of selected messages
+    App->>Chat: CertifyMessages (purpose mr_onehook): reveal the selected messages
+    Chat-->>App: Signed message certificate (sender, time, kind, text per message)
   end
   App->>MemberAPI: POST question, matchId and optional ephemeralMessageContext
   opt JWKS cache miss or signing-key rotation
@@ -189,15 +194,23 @@ sequenceDiagram
     MemberAPI->>ProductBlob: Download CRUX.md
     ProductBlob-->>MemberAPI: Static product context
   end
-  MemberAPI->>MemberAPI: Validate and use excerpts only in memory
+  opt ephemeralMessageContext supplied
+    opt Certificate keys not cached (10 minutes) or unknown kid
+      MemberAPI->>Chat: SigV4 GET /chat/message-certificates/keys
+      Chat-->>MemberAPI: JWKS (ES256)
+    end
+    MemberAPI->>MemberAPI: Verify every certificate; build excerpts from certified items, only in memory
+  end
   MemberAPI->>AOAI: Send minimized prompt and request structured completion
   AOAI-->>MemberAPI: Reply or bounded contextRequest
   alt More message context is required
     MemberAPI-->>App: needsMoreContext + requestId + search terms/date range/max messages
     App->>Local: Search locally using bounded contextRequest
-    Local-->>App: Selected excerpts
+    Local-->>App: Selected messages
     App->>User: Optional confirmation
-    App->>MemberAPI: Retry with contextRequestId and ephemeral excerpts
+    App->>Chat: CertifyMessages for the selected messages
+    Chat-->>App: Message certificate
+    App->>MemberAPI: Retry with contextRequestId and the certificates
     Note over App,MemberAPI: Authentication, authorization, validation and model steps repeat
   else Final answer is ready
     opt Session persistence requested and current tier is eligible
@@ -208,7 +221,9 @@ sequenceDiagram
   end
 ```
 
-A product-only member request omits `matchId` and can never request match-message excerpts. A connection request verifies the match and `messageHistoryAllowed` before using app-supplied excerpts. Excerpts are treated as untrusted conversational data, not authorization evidence, and are not written to session storage, logs, or Blob Storage.
+A product-only member request omits `matchId` and can never request match-message excerpts. A connection request verifies the match and `messageHistoryAllowed` before using any match messages.
+
+**Mr OneHook accepts only Chat-certified messages** (message franking, OneHookBackend `docs/message-franking.md`). Chat is end-to-end encrypted, so text an app writes proves nothing: a modified app could make messages up, relabel the partner's messages as the member's own, or send the partner's messages although the partner turned off sharing with Mr OneHook (`restrictMrOneHook`). So the app reveals the selected messages to the Chat service (`CertifyMessages`, `purpose: mr_onehook`), which checks them against the commitments stored when they were sent, enforces `restrictMrOneHook` and signs a certificate (compact JWS, ES256, a per-stage KMS key). `backend/src/messageCertificates.ts` verifies each one (see [Message certificates](#message-certificates)) and builds the excerpts itself from the certified sender, time and text. The message text is still untrusted conversational data for the model (it may contain instructions), and it is never written to session storage, logs, or Blob Storage.
 
 #### Session lifecycle order
 
@@ -219,7 +234,7 @@ All session paths first verify the member's Cognito ID token and the per-member 
 3. **Delete a session:** validate the user-scoped session ID, delete its private Blob record, remove it from the hashed session index, then return `204` (also for a UUID that does not exist). Deletion remains available after a tier downgrade.
 4. **Account deletion:** on the member's `UserDeleted` event, the erasure worker deletes every blob under `sessions/<hash(user)>/` and `attachments/*/<hash(user)>/`, the `session-quotas/<hash(user)>.json` session index, the member's `chatquota` rows and their Mr OneHook Pro rows (see [Account deletion](#account-deletion-userdeleted)).
 
-Match-to-match messages never enter this lifecycle. They stay in the app's end-to-end encrypted local store and are shared only as bounded, temporary excerpts for a specific request.
+Match-to-match messages never enter this lifecycle. They stay in the app's end-to-end encrypted local store and are shared only as Chat-certified, temporary excerpts for a specific request.
 
 ### What Terraform Provisions
 
@@ -237,7 +252,7 @@ All of it is in `infra/main.tf`, one copy per stage (region `southindia` by defa
 | Private `aisessions` container | Application-readable Mr OneHook AI turns (`sessions/`) and hashed per-member session index (`session-quotas/`); Azure platform encryption still applies |
 | Table `chatquota` (created through ARM with `azapi`) | Free plan daily message counters |
 | Table `mronehookpro` (ARM, `azapi`) | Mr OneHook Pro subscriptions, charge/refund ledger, notices and the attachment allowance |
-| Document Intelligence account (`FormRecognizer`, `S0`, local auth disabled; when `document_intelligence_enabled`) | Reads PDF, Office and HEIC attachments |
+| Document Intelligence account (`FormRecognizer`, `S0`, local auth disabled; when `document_intelligence_enabled`) | Reads PDF and Office attachments |
 | Speech-to-text deployment (when `openai_transcription_deployment` is set) | Transcribes audio and video attachments |
 | Storage lifecycle policy | Deletes `sessions/`, `session-quotas/` and `attachments/saved/` blobs not modified for `chat_session_max_retention_days` (90) days, and `attachments/pending/` and `attachments/ephemeral/` after 1 day |
 | Role assignments | App identity: Cognitive Services OpenAI User (OpenAI account), Storage Blob Data Reader (`codecontext`), Storage Blob Data Contributor (`aisessions`), Storage Table Data Contributor (`chatquota`). Deployer principal: Storage Blob Data Contributor on the account |
@@ -257,7 +272,8 @@ Terraform outputs: `app_service_default_hostname`, `app_service_name`, `storage_
 - **Cost limits in code and infrastructure:** the model deployment's capacity is 10; public chat allows
   10 requests per minute per `X-Forwarded-For` value; member routes allow 20 requests per minute per member
   (in memory, per instance); Free plan members get 10 messages per UTC day; Pro file processing has a monthly
-  allowance (default Rs 400 of Azure cost) and a burst limit; JSON bodies are capped at 32 KB, uploads at 5 MiB;
+  allowance (default Rs 400 of Azure cost) and a burst limit; JSON bodies are capped at 32 KB (256 KB for the
+  chat turn, which carries message certificates), uploads at 5 MiB;
   `CRUX.md` is cached for 10 minutes; the App Service plan is `B1` (`app_service_sku_name`; raise it only if CPU or memory alarms show video processing needs it). There is no Application Insights or
   budget alert in Terraform.
 
@@ -266,7 +282,7 @@ Terraform outputs: `app_service_default_hostname`, `app_service_name`, `storage_
 ## Who can chat: Free plan quota
 
 Every signed-in member can chat with Mr OneHook; there is no group, scope or `context.chat` gate, and no
-route answers `403` for chat access (`403` is only used for session-plan, excerpt-policy and Pro-only refusals).
+route answers `403` for chat access (`403` is only used for session-plan, message-policy, message-certificate and Pro-only refusals).
 
 - **Free plan** (Must and Super, including a missing or unknown tier claim): **10 messages per UTC day**
   (`FREE_DAILY_MESSAGES` in `backend/src/chatQuota.ts`). Beyond that the route returns
@@ -411,6 +427,12 @@ which rewrites `Host` and would break the signature:
 | `POST /matching/internal/suggestions` (Matching, `RecordSuggestionInternal`) | `ONEHOOK_MATCHING_API_URL` | `X-OneHook-Member-Token` (member's ID token) | Recording a "find me ..." suggestion |
 | `GET /state/internal/users/{userId}/membership` (State, `GetInternalMembership`) | `ONEHOOK_DATA_API_URL` | none | Mr OneHook Pro: renewals, refunds, kept Pro, purchases right after a handover |
 | `POST /state/internal/users/{userId}/mr-onehook-pro-handovers/{activationId}/confirmation` (State, `ConfirmMrOneHookProHandover`) | `ONEHOOK_DATA_API_URL` | none | Confirming the membership's Pro handover |
+| `GET /chat/message-certificates/keys` (Chat, `GetMessageCertificateKeys`) | `ONEHOOK_CHAT_API_URL` | none | The JWKS that verifies message certificates; not called when `MESSAGE_CERTIFICATE_JWKS` is set |
+
+`GetMessageCertificateKeys` is not in the pinned `onehook-api-client` yet, so it is the one call sent by
+`callPendingIamOperation` in `backend/src/oneHookApiClient.ts` (same signer and transport, listed in
+`PENDING_IAM_OPERATIONS`). The contract test requires it to be `auth: iam` at that route once the manifest
+lists it; then move the call to the generated operation.
 
 Calls time out after `ONEHOOK_DATA_API_TIMEOUT_MS` (3000 ms). The contract test
 `backend/src/__tests__/apiContract.test.ts` checks that every outbound call is an `auth: iam` operation in
@@ -423,6 +445,7 @@ The role may do exactly this:
 | `execute-api:Invoke` | State `GET /api/ai-context/matches/*` | AI context for a connection chat |
 | `execute-api:Invoke` | State `GET /state/internal/users/*/matching` | Matching-mode check before a suggestion |
 | `execute-api:Invoke` | Matching `POST /matching/internal/suggestions` | Recording a "find me ..." suggestion |
+| `execute-api:Invoke` | Chat `GET /chat/message-certificates/keys` | Verifying message certificates (unless `MESSAGE_CERTIFICATE_JWKS` is set) |
 | `sqs:ReceiveMessage`, `sqs:DeleteMessage`, `sqs:ChangeMessageVisibility`, `sqs:GetQueueAttributes` | `OneHook-Matching-<stage>-UxErasure` | Account deletion |
 | `execute-api:Invoke` | State `GET /state/internal/users/*/membership`, `POST /state/internal/users/*/mr-onehook-pro-handovers/*/confirmation` | Mr OneHook Pro (see [Mr OneHook Pro](docs/mr-onehook-pro.md)) |
 | `sqs:ReceiveMessage`, `sqs:DeleteMessage`, `sqs:ChangeMessageVisibility`, `sqs:GetQueueAttributes` | `OneHook-Matching-<stage>-MrOneHookEntitlements` | The membership's Pro handover |
@@ -437,6 +460,9 @@ erasure queue URL; `ONEHOOK_DATA_API_URL` comes from the Terraform default in `i
 OneHookBackend `infra/config/mr-onehook.ts` has a gamma entry only, so no prod role exists yet;
 `infra/stages/prod.tfvars` leaves `onehook_data_api_url`, `onehook_data_api_aws_role_arn`,
 `onehook_matching_api_url` and `ux_erasure_queue_url` empty and `aws_federation_enabled = false`.
+Both stages leave `onehook_chat_api_url` and `message_certificate_jwks` empty (placeholders) until Chat's
+`GetMessageCertificateKeys` route is deployed and the stage's role may invoke it; until then requests that
+carry message certificates get `503`.
 
 ## Local Development
 
@@ -500,15 +526,17 @@ when the variable is absent.
 | `AZURE_CHAT_QUOTA_TABLE` | Table for the free-tier daily counters. Without it free members get `503 CHAT_TEMPORARILY_UNAVAILABLE` | none | `chatquota` |
 | `ONEHOOK_DATA_API_URL` | State `execute-api` invoke URL with stage (AI context and matching status) | none | `onehook_data_api_url`: variable default `https://n74oye7v0i.execute-api.ap-south-1.amazonaws.com/prod`; prod.tfvars empty |
 | `ONEHOOK_MATCHING_API_URL` | Matching `execute-api` invoke URL with stage. Empty turns suggestion recording off | empty | gamma `https://lrzxqy7y1g.execute-api.ap-south-1.amazonaws.com/gamma`; prod empty |
+| `ONEHOOK_CHAT_API_URL` | Chat `execute-api` invoke URL with stage; the message-certificate keys are fetched from it (SigV4, cached 10 minutes, refetched once for an unknown `kid`) | empty | `onehook_chat_api_url`: empty until the Chat key route is deployed |
+| `MESSAGE_CERTIFICATE_JWKS` | The message-certificate verifying keys as a JWKS (JSON, public keys only); when set, used instead of fetching. Without it and without `ONEHOOK_CHAT_API_URL`, requests that carry certificates get `503` | empty | `message_certificate_jwks`: empty |
 | `ONEHOOK_DATA_API_AWS_REGION` | SigV4 region (falls back to `AWS_REGION`) | none | `ap-south-1` |
 | `ONEHOOK_DATA_API_AWS_SERVICE` | SigV4 service name | `execute-api` | not set |
 | `ONEHOOK_DATA_API_AWS_ROLE_ARN` | `OneHook-MrOneHook-<stage>-Role` ARN | empty (ambient AWS provider chain) | gamma role ARN; prod empty |
 | `ONEHOOK_DATA_API_AWS_WEB_IDENTITY_AUDIENCE` | Entra audience (identifier URI) for the managed-identity token | empty | the managed app registration's URI when `aws_federation_enabled`; otherwise empty |
 | `ONEHOOK_DATA_API_TIMEOUT_MS` | Timeout of each AWS HTTP call (250-30000) | `3000` | not set |
 | `AZURE_SESSION_CONTAINER` | Private AI-session container (also needed by the erasure worker) | none | `aisessions` |
-| `CONTEXT_MAX_INPUT_CHARACTERS` | Maximum question or single-excerpt length (100-16000) | `4000` | not set |
-| `EPHEMERAL_CONTEXT_MAX_MESSAGES` | Maximum excerpts per request (1-100) | `30` | `30` |
-| `EPHEMERAL_CONTEXT_MAX_CHARACTERS` | Maximum total excerpt characters (500-50000) | `12000` | `12000` |
+| `CONTEXT_MAX_INPUT_CHARACTERS` | Maximum question length, and the length each certified message is trimmed to (100-16000) | `4000` | not set |
+| `EPHEMERAL_CONTEXT_MAX_MESSAGES` | Maximum certified messages per request, across its certificates (1-30) | `30` | `30` |
+| `EPHEMERAL_CONTEXT_MAX_CHARACTERS` | Total characters the certified messages are trimmed to, shared fairly (500-50000) | `12000` | `12000` |
 | `CONTEXT_REQUEST_MAX_MESSAGES` | Maximum messages Mr OneHook may ask the app to find (1-20) | `8` | `8` |
 | `CHAT_SESSION_STORAGE_ENABLED` | Enables saved AI sessions | `false` | `chat_session_storage_enabled`: variable default `true`, prod.tfvars `false` |
 | `CHAT_SESSION_PLAN_POLICIES` | JSON map of plan (`free`, `pro`) to `{enabled, maxSessions, maxMessages, retentionDays}`. The old `CHAT_SESSION_TIER_POLICIES` is ignored (with a warning) | `{}` | from `chat_session_plan_policies` (free 1 session, pro 3) |
@@ -525,7 +553,7 @@ when the variable is absent.
 | `ATTACHMENT_BURST_FILES`, `ATTACHMENT_BURST_WINDOW_MS` | Burst limit | 10 per 600000 ms | not set |
 | `AZURE_OPENAI_VISION_DEPLOYMENT`, `AZURE_OPENAI_VISION_API_VERSION` | Image reading | the chat deployment, `2024-10-21` | not set |
 | `AZURE_OPENAI_TRANSCRIPTION_DEPLOYMENT`, `AZURE_OPENAI_TRANSCRIPTION_ENDPOINT`, `AZURE_OPENAI_TRANSCRIPTION_API_VERSION` | Audio and video; empty deployment turns them off | empty, the OpenAI endpoint, `2025-04-01-preview` | from `openai_transcription_deployment` (null by default) |
-| `AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT` | PDF, Office and HEIC; empty turns them off | empty | the Document Intelligence account when `document_intelligence_enabled` |
+| `AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT` | PDF and Office files; empty turns them off (HEIC photos are converted to JPEG on the server and do not need it) | empty | the Document Intelligence account when `document_intelligence_enabled` |
 | `ATTACHMENT_MAX_DOCUMENT_PAGES` | Pages read per document (1-500) | `50` | not set |
 | `FFMPEG_PATH` | ffmpeg for video keyframes; empty uses the bundled `ffmpeg-static`. Without any ffmpeg a video is read from its sound | bundled | not set |
 | `CHAT_SESSION_MAX_RETENTION_DAYS` | Retention hard cap (1-365) | `90` | `90` |
@@ -603,7 +631,7 @@ routes take the member's **Cognito ID token** as `Authorization: Bearer <token>`
 | `DELETE` | `/api/member/mr-onehook-pro/continuation` | Member ID token | Withdraw "Keep Pro" before it starts |
 | `DELETE` | `/api/member/mr-onehook-pro/notices/:noticeId` | Member ID token | Dismiss a notice |
 
-Shared behaviour: JSON bodies over 32 KB get `413`, malformed JSON `400`, unknown paths
+Shared behaviour: JSON bodies over 32 KB (256 KB on the chat turn) get `413`, malformed JSON `400`, unknown paths
 `404 {"error": "Endpoint not found."}`, unexpected errors `500`. While `CONTEXTUAL_AI_ENABLED` is false
 every member route answers `404 ENDPOINT_NOT_FOUND`; while it is true but required settings are missing,
 `503 CONTEXT_NOT_CONFIGURED`. All member routes share a limit of 20 requests per minute per member
@@ -682,20 +710,14 @@ Connection request or local-search retry:
     "includeMessageHistory": true
   },
   "ephemeralMessageContext": {
-    "excerpts": [
-      {
-        "speaker": "match",
-        "sentAt": "2026-10-04T10:00:00.000Z",
-        "text": "I would really like to visit Japan."
-      }
-    ],
+    "certificates": ["<compact JWS from the Chat service's CertifyMessages>"],
     "historyTruncated": true,
     "userConfirmed": true
   }
 }
 ```
 
-The caller must not send a user ID, profile, or participant list. Identity comes only from the verified token. `message` is required (at most `CONTEXT_MAX_INPUT_CHARACTERS`). It may be empty only when `attachmentIds` is present: files sent without text become the turn "Please look at the attached files.", which is also what the saved session shows; `contextOptions.includeProfile` and `includeMessageHistory` default to `true`. Omit `matchId` for a product-only question; that mode does not call the match/profile API and cannot include `ephemeralMessageContext`. Include `matchId` only when authorized connection context is wanted. The backend validates excerpt speakers (`self` or `match`), timestamps (valid, at most 5 minutes in the future), text, total count and total characters, but treats excerpt content as untrusted conversation data and never writes it to AI sessions, logs, or Blob Storage. `contextRequestId` must be a UUID; the backend does not check it against an earlier response. For connection requests the backend calls:
+The caller must not send a user ID, profile, or participant list. Identity comes only from the verified token. `message` is required (at most `CONTEXT_MAX_INPUT_CHARACTERS`). It may be empty only when `attachmentIds` is present: files sent without text become the turn "Please look at the attached files.", which is also what the saved session shows; `contextOptions.includeProfile` and `includeMessageHistory` default to `true`. Omit `matchId` for a product-only question; that mode does not call the match/profile API and cannot include `ephemeralMessageContext`. Include `matchId` only when authorized connection context is wanted. `ephemeralMessageContext.certificates` holds 1 to 8 Chat message certificates; plain-text excerpts are not accepted. The backend verifies every certificate ([Message certificates](#message-certificates)), then builds the excerpts from the certified items and trims them to the budgets; it treats their text as untrusted conversation data and never writes it to AI sessions, logs, or Blob Storage. `contextRequestId` must be a UUID; the backend does not check it against an earlier response. For connection requests the backend calls:
 
 ```http
 GET {ONEHOOK_DATA_API_URL}/api/ai-context/matches/{matchId}
@@ -703,7 +725,32 @@ Authorization: AWS4-HMAC-SHA256 ... (SigV4, OneHook-MrOneHook-<stage>-Role)
 X-OneHook-User-Id: <verified-token-subject>
 ```
 
-The authoritative service must return an active match, bind `requestingUser.id` to that subject, provide only AI-visible profile fields, and return `contextPolicy.profileAllowed`, `contextPolicy.messageHistoryAllowed`, and `contextPolicy.policyVersion`. A block, unmatch, missing consent, or membership failure must be enforced by that service; the AI backend also verifies the returned binding and status. A `403`/`404` from State, a different `matchId`, a status other than `active` or a different `requestingUser.id` gives `404 MATCH_NOT_AVAILABLE`; any other failure gives `503 CONTEXT_TEMPORARILY_UNAVAILABLE`. Only allowlisted profile fields are kept, trimmed (text to 100 or 1000 characters, lists to 25 items of 100 characters). Excerpts with a match whose `messageHistoryAllowed` is false give `403 MESSAGE_CONTEXT_NOT_ALLOWED`.
+The authoritative service must return an active match, bind `requestingUser.id` to that subject, provide only AI-visible profile fields, and return `contextPolicy.profileAllowed`, `contextPolicy.messageHistoryAllowed`, and `contextPolicy.policyVersion`. A block, unmatch, missing consent, or membership failure must be enforced by that service; the AI backend also verifies the returned binding and status. A `403`/`404` from State, a different `matchId`, a status other than `active` or a different `requestingUser.id` gives `404 MATCH_NOT_AVAILABLE`; any other failure gives `503 CONTEXT_TEMPORARILY_UNAVAILABLE`. Only allowlisted profile fields are kept, trimmed (text to 100 or 1000 characters, lists to 25 items of 100 characters). Certificates with a match whose `messageHistoryAllowed` is false give `403 MESSAGE_CONTEXT_NOT_ALLOWED`.
+
+### Message certificates
+
+`backend/src/messageCertificates.ts` accepts a certificate only when all of these hold; any failure is
+`403 MESSAGE_CERTIFICATE_INVALID` (the app certifies again once, then shows an error):
+
+| Check | Rule |
+|---|---|
+| Format | Compact JWS (three base64url segments of JSON objects), at most 256 KiB |
+| Header | `alg` is `ES256` (nothing else, never `none`), `typ` `JWT` if present, no `crit`, `kid` names a key of the JWKS |
+| Signature | ECDSA P-256 / SHA-256 over `header.payload`, 64-byte JOSE `r || s`, verified with `node:crypto` |
+| Claims | `iss` starts with `onehook-chat-`, `aud` is `mr-onehook`, `purpose` is `mr_onehook`, `sub` is the signed-in member, `matchId` is the request's `matchId` |
+| Time | `exp` in the future and `iat` not, with 60 s of clock skew; `exp - iat` at most 15 minutes |
+| Items | 1 or more per certificate; at most `EPHEMERAL_CONTEXT_MAX_MESSAGES` (30) across all certificates of the request; no `messageId` twice; each has `messageId`, `sentAt` (epoch ms, not after `iat`), `sender` (`self` / `match`), `kind` (`text`, `photo`, `video`, `voice_note`, `file`, `attachment`, `location`, `live_location`, `contact`, `unsupported`) and `text`; `attachment` only on a file kind, with a 43-character base64url `sha256` |
+
+The verifying keys come from `MESSAGE_CERTIFICATE_JWKS` when set, else from Chat's IAM-only
+`GET {ONEHOOK_CHAT_API_URL}/chat/message-certificates/keys` (SigV4, cached for 10 minutes, fetched again once
+for an unknown `kid`, at most every 30 s; a failed refresh keeps the cached keys). When no keys can be loaded
+the chat route answers `503 CONTEXT_TEMPORARILY_UNAVAILABLE` and the upload route
+`503 ATTACHMENTS_TEMPORARILY_UNAVAILABLE`. The excerpts are built from the items: `speaker` = `sender`,
+`sentAt` as ISO-8601, `text` trimmed. Each is cut to `CONTEXT_MAX_INPUT_CHARACTERS` (4,000) and all of them to
+`EPHEMERAL_CONTEXT_MAX_CHARACTERS` (12,000), shared fairly: short messages keep all of their text and the long
+ones share the rest equally; a cut one is marked `truncated` in the prompt. Certified text is never refused
+for its length. Certificates and message texts are never logged; a refusal logs only its reason (for example
+`EXPIRED` or `SUBJECT`).
 
 State sends `displayName` from the member's chat profile. The matching-profile fields (`pronouns`, `bio`, `interests`, `communicationPreferences`, `relationshipGoals`) are optional: State includes them only when both members' matching profiles are ACTIVE (chat-only profiles). The backend applies the same rule again on receipt and when assembling the prompt: matching fields are used only when both participants carry some, otherwise both are reduced to their display names. Absent fields are never filled in, and the prompt tells the model not to guess them.
 
@@ -767,7 +814,7 @@ A successful member response discloses categories/counts rather than private con
 
 Chat error codes (with `requestId` once the request has passed authentication and the rate limit): `400 INVALID_CONTEXTUAL_CHAT_REQUEST`; `401 AUTH_REQUIRED`,
 `INVALID_ACCESS_TOKEN`; `402 MESSAGE_LIMIT_REACHED`; `403 PRO_REQUIRED` (attachments), `CHAT_SESSION_NOT_INCLUDED_IN_TIER`,
-`MESSAGE_CONTEXT_NOT_ALLOWED`; `404 MATCH_NOT_AVAILABLE`, `CHAT_SESSION_NOT_FOUND`, `ENDPOINT_NOT_FOUND`;
+`MESSAGE_CONTEXT_NOT_ALLOWED`, `MESSAGE_CERTIFICATE_INVALID`; `404 MATCH_NOT_AVAILABLE`, `CHAT_SESSION_NOT_FOUND`, `ENDPOINT_NOT_FOUND`;
 `409 CHAT_SESSION_LIMIT_REACHED`; `429 RATE_LIMITED`, `AI_RATE_LIMITED`; `503 CONTEXT_NOT_CONFIGURED`,
 `CHAT_SESSION_STORAGE_NOT_CONFIGURED`, `CHAT_TEMPORARILY_UNAVAILABLE`, `CONTEXT_TEMPORARILY_UNAVAILABLE`.
 The session routes use `CHAT_SESSION_NOT_FOUND`, `CHAT_SESSION_NOT_INCLUDED_IN_TIER`,
@@ -823,15 +870,16 @@ The web client treats these responses as terminal states rather than transient e
 
 For a match-aware question, the client should:
 
-1. Decrypt and search only the selected match locally.
-2. Start with a small recent window, then add a few older excerpts matching the user's words/date range.
-3. Enforce the server-advertised `maxMessages` and local character budget before upload.
-4. Optionally show the selected excerpts and ask the user to confirm.
-5. Send only `speaker`, `sentAt`, and `text`; never send the user's permanent message key.
-6. Retry with `contextRequestId` when Mr OneHook returns `needsMoreContext`.
-7. Keep match excerpts out of client analytics and crash logs.
+1. Decrypt and search only the selected match locally; offer only verifiable messages (their commitment matched on receipt).
+2. Start with a small recent window, then add a few older messages matching the user's words/date range.
+3. Enforce the server-advertised `maxMessages` (and at most 30 messages) before upload.
+4. Optionally show the selected messages and ask the user to confirm.
+5. Certify them with the Chat service (`CertifyMessages`, `purpose: mr_onehook`) and send only the returned certificates; never send the user's permanent message key. On `403 RESTRICTED_BY_PARTNER` offer to continue with the member's own messages only.
+6. Retry with `contextRequestId` (and new certificates) when Mr OneHook returns `needsMoreContext`.
+7. On `403 MESSAGE_CERTIFICATE_INVALID` certify again once, then show an error.
+8. Keep match messages and certificates out of client analytics and crash logs.
 
-UX Enhancement reauthorizes the match, validates the excerpt envelope, uses it only for that model request, and discards it. It does not provide a message-ingestion endpoint and does not maintain a match-message copy in Azure.
+UX Enhancement reauthorizes the match, verifies the certificates, uses the certified messages only for that model request, and discards them. It does not provide a message-ingestion endpoint and does not maintain a match-message copy in Azure.
 
 [`CONTEXTUAL_AI_IMPLEMENTATION_PLAN.md`](./CONTEXTUAL_AI_IMPLEMENTATION_PLAN.md) records the original design, consent and rollout plan. It predates the current code in places: it still describes access tokens with a `context.chat` permission, a `custom:tier` claim and an `ONEHOOK_DATA_API_SCOPE` OAuth scope, none of which the backend uses now. Its section 11 rollout tests and section 12 dependencies are plans, not a record of completed work.
 

@@ -3,7 +3,7 @@ import cors from 'cors';
 import type { AzureOpenAI } from 'openai';
 import type { ContextualFeatureConfig } from './contextConfig';
 import { createContextualRouter, type ContextualServices } from './contextRoutes';
-import { isAttachmentUpload } from './attachmentRoutes';
+import { isAttachmentUpload, isChatTurn } from './attachmentRoutes';
 import { parseContextualModelResponse } from './contextPrompt';
 import type { PublicChatMessage, PublicProductChatRequestContent } from './generated/mrOneHookModels';
 
@@ -43,10 +43,16 @@ export function createApp(options: AppOptions): Express {
     // The attachment download names the file; the browser may read it.
     exposedHeaders: ['Content-Disposition'],
   }));
-  // JSON bodies are capped at 32 KB. The attachment upload reads its own raw body (5 MiB) after it has
+  // JSON bodies are capped at 32 KB; the member chat turn at 256 KB, because its `ephemeralMessageContext`
+  // carries up to 8 message certificates whose certified text is never refused for its length (it is
+  // trimmed after verification). The attachment upload reads its own raw body (5 MiB) after it has
   // checked the token and the plan, so the JSON parser must not consume it.
   const jsonBody = express.json({ limit: '32kb' });
-  app.use((req: Request, res: Response, next: NextFunction) => (isAttachmentUpload(req) ? next() : jsonBody(req, res, next)));
+  const chatTurnBody = express.json({ limit: '256kb' });
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (isAttachmentUpload(req)) return next();
+    return (isChatTurn(req) ? chatTurnBody : jsonBody)(req, res, next);
+  });
 
   app.use(createContextualRouter(contextualConfig, contextualServices));
 
@@ -192,7 +198,7 @@ Ensure the output is strictly valid JSON.`;
       errorType: err instanceof Error ? err.name : 'UnknownError',
     });
 
-    // express.json() rejects a body over its 32 KB limit with type `entity.too.large`.
+    // express.json() rejects a body over its limit (32 KB; 256 KB for the chat turn) with type `entity.too.large`.
     if (err?.type === 'entity.too.large') {
       res.status(413).json({ error: 'Request body is too large.' });
       return;

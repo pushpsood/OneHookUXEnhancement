@@ -7,7 +7,7 @@ import type { DocumentReader, Transcriber, VisionReader } from './attachmentProc
  * The Azure AI services that read attachments, all with the App Service's managed identity (no keys):
  *  - vision: the Azure OpenAI chat deployment (gpt-4o) with image input;
  *  - transcription: an Azure OpenAI speech-to-text deployment (e.g. `gpt-transcribe`);
- *  - documents: Azure AI Document Intelligence `prebuilt-read` (PDF, DOCX, XLSX, PPTX, HEIC).
+ *  - documents: Azure AI Document Intelligence `prebuilt-read` (PDF, DOCX, XLSX, PPTX).
  */
 export class AzureVisionReader implements VisionReader {
   constructor(private readonly client: AzureOpenAI, private readonly deployment: string) {}

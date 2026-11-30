@@ -134,8 +134,9 @@ export function detectAttachmentType(bytes: Uint8Array, declaredType: string, fi
   if (iso) {
     const brands = [iso.major, ...iso.brands];
     if (brands.some((b) => ['heic', 'heix', 'hevc', 'heim', 'heis', 'mif1', 'msf1'].includes(b))) {
-      // HEIC: read through Document Intelligence (text only); apps send JPEG where they can.
-      return { kind: 'image', mediaType: 'image/heic', reader: 'document', extension: 'heic' };
+      // HEIC: converted to JPEG for the vision model when it is read (heicImage.ts). Match-chat photos arrive
+      // as their original bytes (the certificate fixes their SHA-256), so iPhone photos are HEIC.
+      return { kind: 'image', mediaType: 'image/heic', reader: 'vision', extension: 'heic' };
     }
     if (brands.some((b) => b === 'M4A ' || b === 'M4B ') || prefersAudio) {
       return { kind: 'audio', mediaType: 'audio/mp4', reader: 'transcription', extension: 'm4a' };

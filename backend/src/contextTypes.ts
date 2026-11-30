@@ -6,12 +6,25 @@ import type {
 } from 'onehook-api-client';
 import type {
   EphemeralMessageContext as WireEphemeralMessageContext,
-  EphemeralMessageExcerpt,
+  ExcerptSpeaker,
   Mood,
 } from './generated/mrOneHookModels';
+import { MAX_CERTIFICATE_LENGTH, MAX_CERTIFICATES } from './messageCertificates';
 
 // The API's own shapes are the generated MrOneHookService models (sdk/model/mr-onehook.smithy).
-export type { EphemeralMessageExcerpt, Mood };
+export type { Mood };
+
+/**
+ * One match-chat message as the prompt quotes it. Built by the server from a verified message certificate
+ * (messageCertificates.ts), never taken from the app: `speaker` is the certified sender, `sentAt` the
+ * certified time (ISO-8601), `text` the certified `T(m)`, cut to the excerpt budgets (`truncated`).
+ */
+export interface MessageExcerpt {
+  speaker: ExcerptSpeaker;
+  sentAt: string;
+  text: string;
+  truncated?: true;
+}
 
 export interface AuthenticatedPrincipal {
   subject: string;
@@ -20,8 +33,18 @@ export interface AuthenticatedPrincipal {
   permissions: Set<string>;
 }
 
-/** A validated `ephemeralMessageContext`: the generated shape with its flags resolved (absent = false). */
+/**
+ * A shape-checked `ephemeralMessageContext`: the generated shape with its flags resolved (absent = false).
+ * The certificates are NOT verified yet; the chat route verifies them (messageCertificates.ts).
+ */
 export type EphemeralMessageContext = Required<WireEphemeralMessageContext>;
+
+const COMPACT_JWS = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+
+/** A string shaped like a compact JWS (three base64url segments), at most {@link MAX_CERTIFICATE_LENGTH}. */
+export function isCompactJws(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= MAX_CERTIFICATE_LENGTH && COMPACT_JWS.test(value);
+}
 
 export interface ContextualChatInput {
   matchId?: string;
@@ -95,11 +118,72 @@ export function isUuid(value: string): boolean {
 /** The user's turn when files are sent with no text. */
 export const ATTACHMENTS_ONLY_MESSAGE = 'Please look at the attached files.';
 
+/**
+ * Character allowances that fit `lengths` into `perItem` each and `total` overall, shared fairly (max-min):
+ * short items keep all of their text and the long ones share what is left equally.
+ */
+export function fairAllowances(lengths: readonly number[], perItem: number, total: number): number[] {
+  const wanted = lengths.map((length) => Math.max(0, Math.min(length, perItem)));
+  if (wanted.reduce((sum, n) => sum + n, 0) <= total) return wanted;
+  const allowances = new Array<number>(wanted.length).fill(0);
+  const order = wanted.map((n, index) => ({ n, index })).sort((a, b) => a.n - b.n || a.index - b.index);
+  let remaining = Math.max(0, total);
+  for (let i = 0; i < order.length; i += 1) {
+    const left = order.length - i;
+    const share = Math.floor(remaining / left);
+    const { n, index } = order[i]!;
+    if (n <= share) {
+      allowances[index] = n;
+      remaining -= n;
+      continue;
+    }
+    // Everyone from here wants more than an equal share: split what is left, the remainder to the earliest.
+    const rest = order.slice(i).sort((a, b) => a.index - b.index);
+    let extra = remaining - share * left;
+    for (const item of rest) {
+      allowances[item.index] = share + (extra > 0 ? 1 : 0);
+      if (extra > 0) extra -= 1;
+    }
+    break;
+  }
+  return allowances;
+}
+
+/** `text` cut to at most `max` UTF-16 units, never inside a surrogate pair. */
+function cut(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let end = max;
+  const code = text.charCodeAt(end - 1);
+  if (end > 0 && code >= 0xd800 && code <= 0xdbff) end -= 1;
+  return text.slice(0, end);
+}
+
+/**
+ * The prompt's excerpts from verified certificate items: speaker = the certified sender, `sentAt` as ISO-8601,
+ * the certified text (trimmed), cut to `perExcerpt` characters each and `total` overall by
+ * {@link fairAllowances}, so certified text is never refused for its length.
+ */
+export function buildMessageExcerpts(
+  items: ReadonlyArray<{ sender: ExcerptSpeaker; sentAt: number; text: string }>,
+  perExcerpt: number,
+  total: number,
+): MessageExcerpt[] {
+  const texts = items.map((item) => item.text.trim());
+  const allowances = fairAllowances(texts.map((text) => text.length), perExcerpt, total);
+  return items.map((item, index) => {
+    const text = cut(texts[index]!, allowances[index]!);
+    return {
+      speaker: item.sender,
+      sentAt: new Date(item.sentAt).toISOString(),
+      text,
+      ...(text.length < texts[index]!.length ? { truncated: true as const } : {}),
+    };
+  });
+}
+
 export function parseContextualChatInput(
   value: unknown,
   maxCharacters: number,
-  maxEphemeralMessages = 30,
-  maxEphemeralCharacters = 12000,
   maxAttachments = 3,
 ): ContextualChatInput {
   if (!isRecord(value)) throw new Error('Invalid request body');
@@ -120,10 +204,12 @@ export function parseContextualChatInput(
       throw new Error('Ephemeral message context requires an authorized match and message-history option');
     }
     const context = value.ephemeralMessageContext;
-    if (!Array.isArray(context.excerpts)
-      || context.excerpts.length < 1
-      || context.excerpts.length > maxEphemeralMessages) {
-      throw new Error('Invalid ephemeral excerpts');
+    // Plain-text excerpts are not accepted: match messages come only as Chat certificates.
+    if (!Array.isArray(context.certificates)
+      || context.certificates.length < 1
+      || context.certificates.length > MAX_CERTIFICATES
+      || !context.certificates.every(isCompactJws)) {
+      throw new Error('Invalid message certificates');
     }
     if (context.historyTruncated !== undefined && typeof context.historyTruncated !== 'boolean') {
       throw new Error('Invalid historyTruncated');
@@ -131,24 +217,8 @@ export function parseContextualChatInput(
     if (context.userConfirmed !== undefined && typeof context.userConfirmed !== 'boolean') {
       throw new Error('Invalid userConfirmed');
     }
-    let totalCharacters = 0;
-    const excerpts = context.excerpts.map((candidate): EphemeralMessageExcerpt => {
-      if (!isRecord(candidate) || (candidate.speaker !== 'self' && candidate.speaker !== 'match')) {
-        throw new Error('Invalid excerpt speaker');
-      }
-      const sentAt = requiredString(candidate, 'sentAt', 64);
-      const timestamp = Date.parse(sentAt);
-      if (!Number.isFinite(timestamp) || timestamp > Date.now() + 300_000) {
-        throw new Error('Invalid excerpt timestamp');
-      }
-      const text = requiredString(candidate, 'text', maxCharacters).trim();
-      if (!text) throw new Error('Invalid excerpt text');
-      totalCharacters += text.length;
-      if (totalCharacters > maxEphemeralCharacters) throw new Error('Ephemeral context is too large');
-      return { speaker: candidate.speaker, sentAt: new Date(timestamp).toISOString(), text };
-    });
     ephemeralMessageContext = {
-      excerpts,
+      certificates: [...context.certificates as string[]],
       historyTruncated: context.historyTruncated === true,
       userConfirmed: context.userConfirmed === true,
     };

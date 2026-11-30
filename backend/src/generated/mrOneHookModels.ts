@@ -192,23 +192,37 @@ export interface ContinueMrOneHookProAfterMembershipResponseContent {
   notices: ProNotice[];
 }
 
+/**
+ * Match-chat messages for one turn, as Chat service message certificates.
+ *
+ * Trust model. Chat is end-to-end encrypted: Mr OneHook cannot read a message, and text an app writes
+ * proves nothing about who sent it or what it said. So Mr OneHook accepts match messages only as
+ * certificates from the Chat service (`POST /chat/messages/certify`, `CertifyMessages`, `purpose:
+ * mr_onehook`). The app reveals each selected message to Chat, which checks it against the commitment the
+ * sender's app stored when sending it (message franking), refuses the partner's messages while the partner
+ * does not allow sharing them with Mr OneHook (`restrictMrOneHook`), renders the message text and signs. A
+ * certificate is a compact JWS (ES256, Chat's per-stage key) whose payload names the caller (`sub`), the
+ * match, and per message its id, time, sender (`self` / `match`, relative to the caller), kind and text.
+ *
+ * Mr OneHook verifies every certificate against Chat's published keys (`GetMessageCertificateKeys`):
+ * `alg: ES256`, a known `kid`, a valid signature, `aud: mr-onehook`, `purpose: mr_onehook`, `sub` = the
+ * signed-in member, `matchId` = this request's `matchId`, not expired; at most
+ * `EPHEMERAL_CONTEXT_MAX_MESSAGES` (default and maximum 30) messages across the certificates, none twice.
+ * Any failure is 403 `MESSAGE_CERTIFICATE_INVALID`. It then builds the excerpts itself (speaker = the
+ * certified sender, time, text) and trims them to `CONTEXT_MAX_INPUT_CHARACTERS` (default 4000) each and
+ * `EPHEMERAL_CONTEXT_MAX_CHARACTERS` (default 12000) in total, fairly; certified text is never refused
+ * for its length. Nothing of it is stored or logged.
+ */
 export interface EphemeralMessageContext {
-  /**
-   * 1 to `EPHEMERAL_CONTEXT_MAX_MESSAGES` (default 30); total text at most
-   * `EPHEMERAL_CONTEXT_MAX_CHARACTERS` (default 12000).
-   */
-  excerpts: EphemeralMessageExcerpt[];
+  /** 1 to 8 certificates, each as Chat returned it (`certificate`). */
+  certificates: string[];
+  /** The app left out older messages that matched. */
   historyTruncated?: boolean;
+  /** The member reviewed and confirmed the messages on the confirmation screen. */
   userConfirmed?: boolean;
 }
 
-export interface EphemeralMessageExcerpt {
-  speaker: ExcerptSpeaker;
-  /** ISO-8601, at most 5 minutes in the future. */
-  sentAt: string;
-  text: string;
-}
-
+/** Who sent a match-chat message or file, relative to the signed-in member. Taken from the Chat certificate. */
 export type ExcerptSpeaker = "self" | "match";
 
 /**

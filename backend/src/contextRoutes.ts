@@ -15,7 +15,13 @@ import {
   type ContextualModelResponse,
   type PromptAttachment,
 } from './contextPrompt';
-import { parseContextualChatInput } from './contextTypes';
+import { buildMessageExcerpts, parseContextualChatInput, type MessageExcerpt } from './contextTypes';
+import {
+  MessageCertificateError,
+  MessageCertificateKeysUnavailableError,
+  unavailableCertificateVerifier,
+  type MessageCertificateVerifier,
+} from './messageCertificates';
 import type { ChatSessionDetail, MrOneHookPlan } from './generated/mrOneHookModels';
 import { disabledSuggestionRecorder, type SuggestionRecorder, type SuggestionStatus } from './matchingSuggestionClient';
 import {
@@ -58,6 +64,11 @@ export interface ContextualServices {
   pro?: ProSubscriptionService;
   /** Chat attachments. Absent: attachment routes answer 503 `ATTACHMENTS_NOT_CONFIGURED`. */
   attachments?: AttachmentServices;
+  /**
+   * Verifies the Chat service's message certificates (the only form match messages and match-chat files
+   * arrive in). Absent: every request that carries one is a 503.
+   */
+  messageCertificates?: MessageCertificateVerifier;
 }
 
 /** Answer of a check that ends the request. */
@@ -128,8 +139,6 @@ export function createContextualRouter(
         input = parseContextualChatInput(
           req.body,
           config.maxInputCharacters,
-          config.maxEphemeralMessages,
-          config.maxEphemeralCharacters,
           config.attachments.maxPerMessage,
         );
       } catch {
@@ -198,6 +207,16 @@ export function createContextualRouter(
           res.status(403).json({ error: 'MESSAGE_CONTEXT_NOT_ALLOWED', requestId });
           return;
         }
+        // Match messages only as Chat certificates: verified (signature, audience, purpose, this member, this
+        // match, not expired, limits), then turned into excerpts here from the certified sender, time and text.
+        let excerpts: MessageExcerpt[] = [];
+        if (input.ephemeralMessageContext && match && input.matchId) {
+          const items = await (services.messageCertificates ?? unavailableCertificateVerifier).verify(
+            input.ephemeralMessageContext.certificates,
+            { subject, matchId: input.matchId, maxItems: config.maxEphemeralMessages },
+          );
+          excerpts = buildMessageExcerpts(items, config.maxInputCharacters, config.maxEphemeralCharacters);
+        }
         // Free plan: 10 messages per UTC day; Pro unlimited. The plan comes from the verified token and the
         // Pro table, never the client. The slot is taken before the model call and given back if it fails.
         let remainingMessages: number | undefined;
@@ -211,9 +230,6 @@ export function createContextualRouter(
           quotaTaken = true;
         }
         const productContext = await services.productContextProvider(input.message);
-        const excerpts = match && match.messageHistoryAllowed && input.includeMessageHistory
-          ? input.ephemeralMessageContext?.excerpts ?? []
-          : [];
         let promptBudget = PROMPT_ATTACHMENT_CHARACTERS;
         const promptAttachments: PromptAttachment[] = attachments.map(({ record }) => {
           const full = record.extracted?.text ?? '';
@@ -346,6 +362,17 @@ export function createContextualRouter(
         if (quotaTaken) await (services.chatQuota ?? unavailableChatQuota).release(req.auth!.subject);
         if (error instanceof Refusal) {
           res.status(error.status).json({ error: error.code, requestId });
+          return;
+        }
+        if (error instanceof MessageCertificateError) {
+          // The reason is safe to log (no certificate, text or member id); it helps tell clock skew from forgery.
+          console.info('Message certificate refused', { requestId, reason: error.reason });
+          res.status(403).json({ error: 'MESSAGE_CERTIFICATE_INVALID', requestId });
+          return;
+        }
+        if (error instanceof MessageCertificateKeysUnavailableError) {
+          console.error('Message certificate keys unavailable', { requestId });
+          res.status(503).json({ error: 'CONTEXT_TEMPORARILY_UNAVAILABLE', requestId });
           return;
         }
         if (error instanceof QuotaUnavailableError || error instanceof ProStoreUnavailableError) {

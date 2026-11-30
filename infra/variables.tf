@@ -147,6 +147,23 @@ variable "onehook_matching_api_url" {
   default     = ""
 }
 
+variable "onehook_chat_api_url" {
+  description = "OneHook Chat execute-api invoke URL including stage (e.g. https://abc.execute-api.ap-south-1.amazonaws.com/gamma). Mr OneHook fetches the message-certificate verifying keys (JWKS) with a SigV4-signed GET {url}/chat/message-certificates/keys using its federated AWS role, caches them for 10 minutes and refetches once for an unknown kid. Must be the execute-api host, not the CloudFront ingress (SigV4 signs Host). Ignored when message_certificate_jwks is set. With both empty, requests that carry message certificates get 503."
+  type        = string
+  default     = ""
+}
+
+variable "message_certificate_jwks" {
+  description = "Optional pinned message-certificate verifying keys: the Chat service's JWKS as JSON ({\"keys\":[{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":...,\"y\":...,\"kid\":...,\"alg\":\"ES256\"}]}). Public keys only, not a secret. When set it is used instead of fetching from onehook_chat_api_url (and a Chat key rotation needs a new apply)."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.message_certificate_jwks == "" || can(jsondecode(var.message_certificate_jwks).keys)
+    error_message = "message_certificate_jwks must be empty or a JWKS JSON object with a keys list."
+  }
+}
+
 variable "onehook_data_api_aws_region" {
   description = "AWS region of the data API's API Gateway, used to SigV4-sign requests to the AWS_IAM route"
   type        = string
@@ -195,13 +212,13 @@ variable "aws_audience_import_identifier_uri" {
 }
 
 variable "ephemeral_context_max_messages" {
-  description = "Maximum app-selected match-message excerpts accepted per member request"
+  description = "Maximum Chat-certified match messages accepted per member request, across its certificates (at most 30, message-franking.md)"
   type        = number
   default     = 30
 
   validation {
-    condition     = var.ephemeral_context_max_messages >= 1 && var.ephemeral_context_max_messages <= 100
-    error_message = "ephemeral_context_max_messages must be between 1 and 100."
+    condition     = var.ephemeral_context_max_messages >= 1 && var.ephemeral_context_max_messages <= 30
+    error_message = "ephemeral_context_max_messages must be between 1 and 30."
   }
 }
 
@@ -351,7 +368,7 @@ variable "attachment_monthly_budget_minor" {
 }
 
 variable "document_intelligence_enabled" {
-  description = "Create an Azure AI Document Intelligence account to read PDF, Office and HEIC attachments (prebuilt-read)."
+  description = "Create an Azure AI Document Intelligence account to read PDF and Office attachments (prebuilt-read). HEIC photos are converted to JPEG on the server and do not need it."
   type        = bool
   default     = false
 }

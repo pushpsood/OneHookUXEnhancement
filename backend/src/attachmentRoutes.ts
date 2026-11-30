@@ -3,6 +3,14 @@ import express, { type NextFunction, type Request, type Response, type Router } 
 import type { ContextualFeatureConfig } from './contextConfig';
 import type { ContextualServices } from './contextRoutes';
 import type { ExcerptSpeaker } from './generated/mrOneHookModels';
+import {
+  MessageCertificateError,
+  MessageCertificateKeysUnavailableError,
+  sameDigest,
+  sha256Base64Url,
+  unavailableCertificateVerifier,
+  type CertifiedItem,
+} from './messageCertificates';
 import { createPrincipalRateLimiter, pathParam } from './memberRouting';
 import type { ProEntitlement } from './proSubscriptionService';
 import { ProStoreUnavailableError } from './proStore';
@@ -11,7 +19,7 @@ import { estimateCostMilli } from './attachmentProcessor';
 import { AttachmentAccessError, toChatAttachment, type AttachmentRecord } from './attachmentStore';
 import { AttachmentUsageUnavailableError } from './attachmentUsage';
 import { MatchContextAccessError, MatchContextUnavailableError } from './oneHookDataClient';
-import { isUuid } from './contextTypes';
+import { isCompactJws, isUuid } from './contextTypes';
 import { stableReference } from './plaintextChatSessionStore';
 
 /**
@@ -22,8 +30,12 @@ import { stableReference } from './plaintextChatSessionStore';
  *   GET  .../attachments/:attachmentId/content  the bytes of the member's own upload (never match-chat files)
  *
  * Order of checks on upload, cheapest first and before the body is read: token, rate limit, attachments
- * configured, plan is Pro, headers. Then the body (streamed, 5 MiB cap), the type from the bytes, the match
- * (for a match-chat file), the allowance (burst and monthly budget). Only then is anything stored.
+ * configured, plan is Pro, headers, and for a match-chat file its message certificate (Chat's signature, this
+ * member, this match, exactly the named message, which holds a file). Then the body (streamed, 5 MiB cap),
+ * its SHA-256 against the certified one, the type from the bytes, the match (a file the other person sent
+ * needs `messageHistoryAllowed`), the allowance (burst and monthly budget). Only then is anything stored.
+ *
+ * A match-chat file's sender is the certified one; the app never says who sent it.
  */
 export interface AttachmentRouteDeps {
   config: ContextualFeatureConfig;
@@ -40,6 +52,11 @@ const ATTACHMENT_TTL_MS = 24 * 3_600_000;
 /** The upload route reads its own raw body; the app's JSON parser must leave it alone. */
 export function isAttachmentUpload(req: Request): boolean {
   return req.method === 'POST' && req.path === UPLOAD_PATH;
+}
+
+/** The member chat turn (`ProductConnectionChat`): its JSON body may be larger (message certificates). */
+export function isChatTurn(req: Request): boolean {
+  return req.method === 'POST' && req.path === '/api/member/product-connection-chat';
 }
 
 export function registerUnavailableAttachmentRoutes(router: Router, status: number, error: string): void {
@@ -109,13 +126,42 @@ export function registerAttachmentRoutes(router: Router, deps: AttachmentRouteDe
       const name = decodeFileName(req.get('x-attachment-name'));
       const declaredType = req.get('content-type') ?? '';
       const matchId = req.get('x-attachment-match-id')?.trim();
-      const senderHeader = req.get('x-attachment-sender')?.trim();
-      const sender: ExcerptSpeaker | undefined = senderHeader === 'self' || senderHeader === 'match' ? senderHeader : undefined;
-      if (!name || !declaredType || (matchId !== undefined && (matchId.length < 1 || matchId.length > 256))
-        || Boolean(matchId) !== Boolean(sender) || (senderHeader !== undefined && !sender)) {
+      const messageId = req.get('x-attachment-message-id')?.trim();
+      const certificate = req.get('x-attachment-certificate')?.trim();
+      const validId = (id: string | undefined) => id !== undefined && id.length >= 1 && id.length <= 256;
+      const matchChat = matchId !== undefined || messageId !== undefined || certificate !== undefined;
+      if (!name || !declaredType
+        || (matchChat && (!validId(matchId) || !validId(messageId) || !isCompactJws(certificate)))) {
         res.status(400).json({ error: 'INVALID_ATTACHMENT_REQUEST' });
         return;
       }
+
+      // A match-chat file: the certificate must hold exactly this message, with a file whose hash is known.
+      let certified: CertifiedItem | undefined;
+      if (matchChat) {
+        try {
+          const items = await (services.messageCertificates ?? unavailableCertificateVerifier)
+            .verify([certificate!], { subject, matchId: matchId!, maxItems: 1 });
+          const item = items[0];
+          if (items.length !== 1 || !item || item.messageId !== messageId || !item.attachment?.sha256) {
+            throw new MessageCertificateError('ITEMS');
+          }
+          certified = item;
+        } catch (error) {
+          if (error instanceof MessageCertificateError) {
+            console.info('Attachment refused: message certificate', { reason: error.reason });
+            res.status(403).json({ error: 'MESSAGE_CERTIFICATE_INVALID' });
+            return;
+          }
+          if (error instanceof MessageCertificateKeysUnavailableError) {
+            console.error('Message certificate keys unavailable');
+            res.status(503).json({ error: 'ATTACHMENTS_TEMPORARILY_UNAVAILABLE' });
+            return;
+          }
+          throw error;
+        }
+      }
+      const sender: ExcerptSpeaker | undefined = certified?.sender;
 
       try {
         await new Promise<void>((resolve, reject) => rawBody(req, res, (error?: unknown) => (error ? reject(error) : resolve())));
@@ -131,6 +177,10 @@ export function registerAttachmentRoutes(router: Router, deps: AttachmentRouteDe
       const bytes: Buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
       if (bytes.length === 0) {
         res.status(400).json({ error: 'INVALID_ATTACHMENT_REQUEST' });
+        return;
+      }
+      if (certified && !sameDigest(sha256Base64Url(bytes), certified.attachment!.sha256!)) {
+        res.status(400).json({ error: 'ATTACHMENT_HASH_MISMATCH' });
         return;
       }
       const detected = detectAttachmentType(bytes, declaredType, name);

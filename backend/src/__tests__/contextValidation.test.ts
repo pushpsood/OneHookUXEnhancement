@@ -234,63 +234,34 @@ test('member product-only requests omit match context cleanly', () => {
   assert.throws(() => parseContextualChatInput({ message: 'hello', matchId: '' }, 100));
 });
 
-test('ephemeral message context is bounded and requires an authorized match scope', () => {
+test('message context is certificates only and requires an authorized match scope', () => {
   const contextRequestId = '33333333-3333-4333-8333-333333333333';
-  const sentAt = new Date(Date.now() - 60_000).toISOString();
+  const certificate = `${'a'.repeat(20)}.${'b'.repeat(40)}.${'c'.repeat(86)}`;
   const input = parseContextualChatInput({
     matchId: 'match-1',
     message: 'What did they say about travel?',
     contextRequestId,
-    ephemeralMessageContext: {
-      excerpts: [{ speaker: 'match', sentAt, text: 'I would like to visit Japan.' }],
-      historyTruncated: true,
-      userConfirmed: true,
-    },
-  }, 100, 3, 100);
+    ephemeralMessageContext: { certificates: [certificate], historyTruncated: true, userConfirmed: true },
+  }, 100);
   assert.equal(input.contextRequestId, contextRequestId);
-  assert.deepEqual(input.ephemeralMessageContext, {
-    excerpts: [{ speaker: 'match', sentAt, text: 'I would like to visit Japan.' }],
-    historyTruncated: true,
-    userConfirmed: true,
-  });
+  assert.deepEqual(input.ephemeralMessageContext, { certificates: [certificate], historyTruncated: true, userConfirmed: true });
 
   assert.throws(() => parseContextualChatInput({
     message: 'No match scope',
-    ephemeralMessageContext: { excerpts: [{ speaker: 'self', sentAt, text: 'hello' }] },
-  }, 100));
-  assert.throws(() => parseContextualChatInput({
-    matchId: 'match-1',
-    message: 'Invalid speaker',
-    ephemeralMessageContext: { excerpts: [{ speaker: 'other', sentAt, text: 'hello' }] },
-  }, 100));
-  assert.throws(() => parseContextualChatInput({
-    matchId: 'match-1',
-    message: 'Future message',
-    ephemeralMessageContext: {
-      excerpts: [{ speaker: 'self', sentAt: new Date(Date.now() + 600_000).toISOString(), text: 'hello' }],
-    },
+    ephemeralMessageContext: { certificates: [certificate] },
   }, 100));
   assert.throws(() => parseContextualChatInput({
     matchId: 'match-1',
     message: 'History disabled',
     contextOptions: { includeMessageHistory: false },
-    ephemeralMessageContext: { excerpts: [{ speaker: 'self', sentAt, text: 'hello' }] },
+    ephemeralMessageContext: { certificates: [certificate] },
   }, 100));
+  // Plain-text excerpts are gone: only Chat certificates carry match messages.
   assert.throws(() => parseContextualChatInput({
     matchId: 'match-1',
-    message: 'Too many',
-    ephemeralMessageContext: {
-      excerpts: [
-        { speaker: 'self', sentAt, text: 'one' },
-        { speaker: 'match', sentAt, text: 'two' },
-      ],
-    },
-  }, 100, 1, 100));
-  assert.throws(() => parseContextualChatInput({
-    matchId: 'match-1',
-    message: 'Too large',
-    ephemeralMessageContext: { excerpts: [{ speaker: 'self', sentAt, text: 'x'.repeat(20) }] },
-  }, 100, 3, 10));
+    message: 'Plain excerpts',
+    ephemeralMessageContext: { excerpts: [{ speaker: 'self', sentAt: new Date().toISOString(), text: 'hello' }] },
+  }, 100));
 });
 
 test('files may be sent without text; text-only turns still need text', () => {

@@ -23,6 +23,9 @@ import { AttachmentUsageLedger } from '../attachmentUsage';
 import { stableReference } from '../plaintextChatSessionStore';
 import { MemoryProTable } from './helpers/memoryProTable';
 import { MemoryContainer } from './helpers/memoryContainer';
+import { certificate, fileItem, item, jwksOf, newCertificateKey } from './helpers/certificates';
+import { Es256CertificateVerifier, StaticKeySource } from '../messageCertificates';
+import { PENDING_IAM_OPERATIONS } from '../oneHookApiClient';
 import {
   lex,
   normalizeTemplate,
@@ -87,6 +90,17 @@ test('(b) every call to the OneHook backend goes through the generated client, a
     'GetInternalMembership', 'ConfirmMrOneHookProHandover']) {
     assert.ok(found.has(operationId), `outbound call ${operationId} not found by the scan`);
   }
+});
+
+test('(b) the IAM operations the pinned SDK does not ship yet are IAM operations at the same route once the manifest has them', () => {
+  // Sent by callPendingIamOperation (oneHookApiClient.ts). When onehook-api-client publishes one of them, the
+  // manifest lists it: then it must be `auth: iam` at this method and path, and the call should move to the SDK.
+  for (const [operationId, { method, path }] of Object.entries(PENDING_IAM_OPERATIONS)) {
+    const op = API_OPERATIONS.find((o) => o.operationId === operationId);
+    if (!op) continue;
+    assert.deepEqual({ method: op.method, path: op.path, auth: op.auth }, { method, path, auth: 'iam' }, operationId);
+  }
+  assert.deepEqual(Object.keys(PENDING_IAM_OPERATIONS), ['GetMessageCertificateKeys']);
 });
 
 // The scans fail on what they cannot resolve, never skip it.
@@ -331,7 +345,9 @@ test('(c) every route answers bodies that match its declared responses in mr-one
   const usage = new AttachmentUsageLedger(proStore, fullConfig.attachments);
   const queue = new AttachmentProcessingQueue(attachmentStore, processor, usage, 2, quiet);
   const attachments = { store: attachmentStore, processor, usage, queue };
+  const chatKey = newCertificateKey();
   const services = {
+    messageCertificates: new Es256CertificateVerifier(new StaticKeySource(jwksOf(chatKey))),
     client: model as never, deployment: 'test', dataClient: dataClient as never, chatQuota,
     suggestionRecorder: { record: async () => 'RECORDED' as const }, sessionStore: sessions.store as never,
     productContextProvider: async () => 'OneHook product context', pro, attachments,
@@ -395,7 +411,12 @@ test('(c) every route answers bodies that match its declared responses in mr-one
   const proPath = '/api/member/mr-onehook-pro';
   const key = () => ({ 'idempotency-key': randomUUID() });
   const file = (name: string, type: string, extra: Record<string, string> = {}) => ({ 'content-type': type, 'x-attachment-name': encodeURIComponent(name), ...extra });
-  const excerpt = { excerpts: [{ speaker: 'match', sentAt: NOW, text: 'see you Friday' }] };
+  // Match messages as the Chat service certifies them for the caller and match.
+  const excerpt = (subject: string, matchId: string) => ({ certificates: [certificate(chatKey, subject, matchId, [item('msg-1', 'see you Friday')])] });
+  const matchFile = (subject: string, matchId: string, bytes: Uint8Array, messageId = 'msg-file') => ({
+    'x-attachment-match-id': matchId, 'x-attachment-message-id': messageId,
+    'x-attachment-certificate': certificate(chatKey, subject, matchId, [fileItem(messageId, bytes)]),
+  });
   const future = new Date(Date.now() + 10 * 86_400_000).toISOString();
   try {
     // UploadChatAttachment (before the chat scenarios that send files)
@@ -405,8 +426,14 @@ test('(c) every route answers bodies that match its declared responses in mr-one
     await call('upload without a name', 400, { method: 'POST', path: uploads, as: ['pro-chatter', 'INFINITY'], bytes: PNG, headers: { 'content-type': 'image/png' } });
     await call('upload without a token', 401, { method: 'POST', path: uploads, as: 'none', bytes: PNG, headers: file('a.png', 'image/png') });
     await call('upload on the Free plan', 403, { method: 'POST', path: uploads, as: ['free-uploader', 'SUPER'], bytes: PNG, headers: file('a.png', 'image/png') });
-    await call('upload a file the match sent, history not allowed', 403, { method: 'POST', path: uploads, as: ['pro-u2', 'INFINITY'], bytes: PNG, headers: file('a.png', 'image/png', { 'x-attachment-match-id': 'm-no-history', 'x-attachment-sender': 'match' }) });
-    await call('upload for a match that is gone', 404, { method: 'POST', path: uploads, as: ['pro-u2', 'INFINITY'], bytes: PNG, headers: file('a.png', 'image/png', { 'x-attachment-match-id': 'm-gone', 'x-attachment-sender': 'self' }) });
+    await call('upload a file the match sent, history not allowed', 403, { method: 'POST', path: uploads, as: ['pro-u2', 'INFINITY'], bytes: PNG, headers: file('a.png', 'image/png', matchFile('pro-u2', 'm-no-history', PNG)) });
+    await call('upload for a match that is gone', 404, { method: 'POST', path: uploads, as: ['pro-u2', 'INFINITY'], bytes: PNG, headers: file('a.png', 'image/png', matchFile('pro-u2', 'm-gone', PNG)) });
+    const certRefused = await call('upload with a certificate for someone else', 403, { method: 'POST', path: uploads, as: ['pro-u2', 'INFINITY'], bytes: PNG, headers: file('a.png', 'image/png', matchFile('pro-other', 'm-ok', PNG)) });
+    assert.equal(certRefused.error, 'MESSAGE_CERTIFICATE_INVALID');
+    const hashRefused = await call('upload bytes that are not the certified file', 400, { method: 'POST', path: uploads, as: ['pro-u2', 'INFINITY'], bytes: PNG, headers: file('a.png', 'image/png', matchFile('pro-u2', 'm-ok', Buffer.from('other bytes'))) });
+    assert.equal(hashRefused.error, 'ATTACHMENT_HASH_MISMATCH');
+    const noCertificate = await call('match-chat upload without its certificate', 400, { method: 'POST', path: uploads, as: ['pro-u2', 'INFINITY'], bytes: PNG, headers: file('a.png', 'image/png', { 'x-attachment-match-id': 'm-ok', 'x-attachment-message-id': 'msg-file' }) });
+    assert.equal(noCertificate.error, 'INVALID_ATTACHMENT_REQUEST');
     await call('upload, feature off', 404, { method: 'POST', path: uploads, app: 'off', as: ['pro-u2', 'INFINITY'], bytes: PNG, headers: file('a.png', 'image/png') });
     await call('upload an executable named .pdf', 415, { method: 'POST', path: uploads, as: ['pro-u2', 'INFINITY'], bytes: Buffer.from('4d5a90000300000004000000ffff0000', 'hex'), headers: file('cv.pdf', 'application/pdf') });
     await call('upload over 5 MiB', 413, { method: 'POST', path: uploads, as: ['pro-u2', 'INFINITY'], bytes: Buffer.alloc(5 * 1024 * 1024 + 1, 0x20), headers: file('big.txt', 'text/plain') });
@@ -439,7 +466,10 @@ test('(c) every route answers bodies that match its declared responses in mr-one
     await call('product chat', 200, { method: 'POST', path: chat, as: ['p1', 'SUPER'], body: { message: 'hello' } });
     await call('free tier + suggestion', 200, { method: 'POST', path: chat, as: ['p2', 'MUST'], body: { message: 'find someone' } });
     await call('connection chat asking for context', 200, { method: 'POST', path: chat, as: ['p3', 'SUPER'], body: { message: 'need context', matchId: 'm-ok' } });
-    await call('connection chat with excerpts', 200, { method: 'POST', path: chat, as: ['p3', 'SUPER'], body: { message: 'hello', matchId: 'm-ok', ephemeralMessageContext: excerpt } });
+    const withMessages = await call('connection chat with certified messages', 200, { method: 'POST', path: chat, as: ['p3', 'SUPER'], body: { message: 'hello', matchId: 'm-ok', ephemeralMessageContext: excerpt('p3', 'm-ok') } });
+    assert.equal(withMessages.contextUsed.messageCount, 1);
+    const wrongMatch = await call('certified messages of another match', 403, { method: 'POST', path: chat, as: ['p3', 'SUPER'], body: { message: 'hello', matchId: 'm-ok', ephemeralMessageContext: excerpt('p3', 'm-elsewhere') } });
+    assert.equal(wrongMatch.error, 'MESSAGE_CERTIFICATE_INVALID');
     await call('saved session', 200, { method: 'POST', path: chat, as: ['p4', 'SUPER'], body: { message: 'hello', sessionOptions: { persist: true } } });
     const withFiles = await call('saved session with files', 200, { method: 'POST', path: chat, as: ['pro-chatter', 'INFINITY'], body: { message: 'what is on the menu?', sessionOptions: { persist: true }, attachmentIds: [uploaded.attachment.attachmentId, noteId] } });
     assert.equal(withFiles.contextUsed.attachmentCount, 2);
@@ -452,7 +482,7 @@ test('(c) every route answers bodies that match its declared responses in mr-one
     await call('daily limit', 402, { method: 'POST', path: chat, as: ['quota-spent', 'MUST'], body: { message: 'hello' } });
     await call('session not in plan', 403, { method: 'POST', path: chat, app: 'proOnlySessions', as: ['p6', 'MUST'], body: { message: 'hello', sessionOptions: { persist: true } } });
     await call('files on the Free plan', 403, { method: 'POST', path: chat, as: ['p6', 'SUPER'], body: { message: 'hello', attachmentIds: [randomUUID()] } });
-    await call('history not allowed', 403, { method: 'POST', path: chat, as: ['p6', 'SUPER'], body: { message: 'hello', matchId: 'm-no-history', ephemeralMessageContext: excerpt } });
+    await call('history not allowed', 403, { method: 'POST', path: chat, as: ['p6', 'SUPER'], body: { message: 'hello', matchId: 'm-no-history', ephemeralMessageContext: excerpt('p6', 'm-no-history') } });
     await call('match not available', 404, { method: 'POST', path: chat, as: ['p7', 'SUPER'], body: { message: 'hello', matchId: 'm-gone' } });
     await call('unknown session', 404, { method: 'POST', path: chat, as: ['p7', 'SUPER'], body: { message: 'hello', sessionOptions: { sessionId: randomUUID() } } });
     await call('unknown attachment', 404, { method: 'POST', path: chat, as: ['p7', 'INFINITY'], body: { message: 'hello', attachmentIds: [randomUUID()] } });

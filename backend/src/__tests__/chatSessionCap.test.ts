@@ -185,8 +185,8 @@ test('a clarification (needsMoreContext) saves nothing and deletes nothing', asy
 });
 
 test('replaceLeastRecent is still accepted (deprecated) and must be a boolean', async () => {
-  assert.throws(() => parseContextualChatInput({ message: 'hi', sessionOptions: { persist: true, replaceLeastRecent: 'yes' } }, 2000, 20, 4000));
-  assert.doesNotThrow(() => parseContextualChatInput({ message: 'hi', sessionOptions: { persist: true, replaceLeastRecent: true } }, 2000, 20, 4000));
+  assert.throws(() => parseContextualChatInput({ message: 'hi', sessionOptions: { persist: true, replaceLeastRecent: 'yes' } }, 2000));
+  assert.doesNotThrow(() => parseContextualChatInput({ message: 'hi', sessionOptions: { persist: true, replaceLeastRecent: true } }, 2000));
   await withServer(async ({ send }) => {
     assert.equal((await send('MUST', { persist: true, replaceLeastRecent: true })).status, 200);
   });

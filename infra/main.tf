@@ -248,7 +248,7 @@ resource "azurerm_cognitive_deployment" "transcription" {
   }
 }
 
-# Azure AI Document Intelligence (PDF, Office and HEIC attachments). Entra auth only: local keys are
+# Azure AI Document Intelligence (PDF and Office attachments). Entra auth only: local keys are
 # disabled, which needs a custom subdomain. Its own region (var.document_intelligence_location): the
 # FormRecognizer kind is not offered in southindia (InvalidApiSetId on create).
 resource "azurerm_cognitive_account" "document_intelligence" {
@@ -317,6 +317,8 @@ resource "azurerm_linux_web_app" "app" {
     "CORS_ALLOWED_ORIGINS"                       = join(",", var.cors_allowed_origins)
     "ONEHOOK_DATA_API_URL"                       = var.onehook_data_api_url
     "ONEHOOK_MATCHING_API_URL"                   = var.onehook_matching_api_url
+    "ONEHOOK_CHAT_API_URL"                       = var.onehook_chat_api_url
+    "MESSAGE_CERTIFICATE_JWKS"                   = var.message_certificate_jwks
     "ONEHOOK_DATA_API_AWS_REGION"                = var.onehook_data_api_aws_region
     "ONEHOOK_DATA_API_AWS_ROLE_ARN"              = var.onehook_data_api_aws_role_arn
     "ONEHOOK_DATA_API_AWS_WEB_IDENTITY_AUDIENCE" = local.aws_web_identity_audience

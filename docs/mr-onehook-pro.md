@@ -122,14 +122,15 @@ Terraform variable validation.
 Upload `POST /api/member/product-connection-chat/attachments` with the raw file as the body, `Content-Type`,
 and `X-Attachment-Name` (percent-encoded). The answer is `202 PROCESSING`. Poll
 `GET .../attachments/:id`, which has its own limit of 60 per minute, until `READY`, then send the id in
-`attachmentIds`. Checks run cheapest first, before the body is read: token, rate limit, plan. Then the
-body (5 MiB cap, `413 ATTACHMENT_TOO_LARGE`), the type from the bytes (`415`), the match, and the
+`attachmentIds`. Checks run cheapest first, before the body is read: token, rate limit, plan, headers, and
+for a match-chat file its message certificate. Then the body (5 MiB cap, `413 ATTACHMENT_TOO_LARGE`), its
+SHA-256 against the certified one (match-chat files), the type from the bytes (`415`), the match, and the
 allowance.
 
 | Kind | Detected by | Read with |
 |---|---|---|
 | Image: png, jpeg, gif, webp | magic bytes | gpt-4o vision: a full description plus every visible text |
-| Image: heic | ISO BMFF brand | Document Intelligence (text only; the apps send JPEG where they can) |
+| Image: heic | ISO BMFF brand | converted to a JPEG of at most 2048 px on the server (`heic-decode` with `libheif-js`, LGPL-3.0, unmodified, libheif as WebAssembly, in a worker thread with a 30 s limit; at most 50 megapixels), then gpt-4o vision as above |
 | Document: pdf, docx, xlsx, pptx | `%PDF`, or a ZIP central directory (word/, xl/, ppt/) | Document Intelligence `prebuilt-read`, up to 50 pages |
 | Text: txt, md, csv, tsv, vtt, srt, json | valid UTF-8 without NUL | decoded |
 | Audio: mp3, m4a, wav, ogg, flac, webm | magic bytes | transcription deployment |
@@ -153,9 +154,25 @@ fails or is missing, the video is still read from its sound.
 **Files without text.** A turn may have an empty `message` when it has `attachmentIds`. It is then saved
 and shown as "Please look at the attached files." A turn with neither is still a 400.
 
-**Files from a match chat.** The app decrypts a selected file on the device and uploads it with
-`X-Attachment-Match-Id` and `X-Attachment-Sender` (`self` or `match`). The match is authorized. A file the
-other person sent needs `messageHistoryAllowed`, and the turn must have `includeMessageHistory`. The file
+**Files from a match chat.** Mr OneHook accepts only files the Chat service certified (message franking,
+OneHookBackend `docs/message-franking.md` §7). The app decrypts a selected file on the device, certifies its
+message with Chat (`CertifyMessages`, `purpose: mr_onehook`, one proof) and uploads the **original file
+bytes** with three headers:
+
+| Header | Value |
+|---|---|
+| `X-Attachment-Match-Id` | The match (1 to 256 characters) |
+| `X-Attachment-Message-Id` | The chat message that holds the file (1 to 256 characters) |
+| `X-Attachment-Certificate` | The certificate Chat returned for that one message |
+
+All three or none (`400 INVALID_ATTACHMENT_REQUEST`); there is no sender header. The certificate is
+verified like the chat route's (ES256 with Chat's key, `aud: mr-onehook`, `purpose: mr_onehook`, `sub` = the
+member, `matchId` = the header, not expired), and it must hold exactly the `X-Attachment-Message-Id` message,
+with an `attachment` that carries a `sha256`; otherwise `403 MESSAGE_CERTIFICATE_INVALID`. The unpadded
+base64url SHA-256 of the uploaded bytes must equal that `attachment.sha256`, else `400 ATTACHMENT_HASH_MISMATCH`
+(the app converted or changed the file). Who sent the file comes from the certificate (`sender` on the
+attachment). The match is authorized. A file the other person sent needs `messageHistoryAllowed`, and the
+turn must have `includeMessageHistory`. The file
 can be used for one turn of that connection chat, then it is deleted. The saved session names it but keeps
 neither an id nor any of its content. This keeps the rule that match content is never mirrored in Azure.
 
@@ -218,7 +235,11 @@ Still outside these repos: the Payments producer of `SubscriptionChanged`. It mu
   `notices`). Show `evictedSessionIds` instead of the old 409 "choose a session" dialog.
 - Free: let members select files, and turn "Ask Mr OneHook" into "Get Mr OneHook Pro". Pro: upload, poll,
   send. Show `429 ATTACHMENT_PROCESSING_UNAVAILABLE` as "Files can't be processed right now because of heavy
-  usage. You can keep chatting." Convert HEIC to JPEG before uploading where possible.
+  usage. You can keep chatting." Upload the original bytes (HEIC included): Mr OneHook converts HEIC itself,
+  and a match-chat file must hash to its certified `sha256`.
+- Certify match messages and match-chat files with the Chat service before sending them. On
+  `403 MESSAGE_CERTIFICATE_INVALID` certify again once, then show an error; on `400 ATTACHMENT_HASH_MISMATCH`
+  the bytes were not the original file (a bug).
 - In the cancel flow of a membership that includes Pro, offer "Keep Mr OneHook Pro after <endsAt>" with the
   first charge date, and show "Activating your membership" while State waits for the handover.
 - Membership members see "Included with Infinity" and no buy button.
@@ -227,7 +248,9 @@ Still outside these repos: the Payments producer of `SubscriptionChanged`. It mu
 ## Testing
 
 - `npm test` (backend) covers the money rules on a hand-moved clock (`proSubscription.test.ts`); file
-  types, the allowance, extraction, storage and the match-chat flow (`attachments.test.ts`); the handover
+  types, the allowance, extraction, HEIC conversion, storage and the match-chat flow with its certificates
+  and hashes (`attachments.test.ts`); certificate verification and excerpt trimming
+  (`messageCertificates.test.ts`); the handover
   worker; plan-based sessions; and the contract test, in which every declared response of every operation
   is produced and checked against the model.
 - `videoFrames.test.ts` runs the bundled ffmpeg on real mp4, mov and webm clips it makes itself, and checks

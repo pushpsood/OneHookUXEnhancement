@@ -34,6 +34,13 @@ aws_federation_enabled        = false
 # Empty until prod Matching is deployed and the prod AI-context role may invoke its suggestion route.
 onehook_matching_api_url = ""
 
+# Message certificates (message franking): Mr OneHook verifies Chat-certified messages with the Chat
+# service's JWKS. PLACEHOLDER: empty until the Chat GetMessageCertificateKeys route is deployed and the
+# OneHook-MrOneHook-<stage>-Role may invoke it; then set the Chat execute-api invoke URL with stage. Until
+# one of these is set, requests that carry message certificates (match messages, match-chat files) get 503.
+onehook_chat_api_url     = ""
+message_certificate_jwks = ""
+
 # PLACEHOLDER: empty keeps the account-erasure worker off. The prod queue exists only once prod is in
 # OneHookBackend infra/config/mr-onehook.ts; then set this to the prod Matching stack output
 # UxErasureQueueUrl (https://sqs.<region>.amazonaws.com/<prod account>/OneHook-Matching-prod-UxErasure), together
