@@ -47,6 +47,7 @@ export const API_OPERATIONS: readonly ApiOperation[] = [
   { operationId: "GetPreservationHold", method: "GET", path: "/identity/admin/users/{userId}/preservation-hold", service: "identity", auth: "iam" },
   { operationId: "SetPreservationHold", method: "PUT", path: "/identity/admin/users/{userId}/preservation-hold", service: "identity", auth: "iam" },
   { operationId: "RevokeUserAccess", method: "POST", path: "/identity/admin/users/{userId}/revoke-access", service: "identity", auth: "iam" },
+  { operationId: "AppleServerNotification", method: "POST", path: "/identity/auth/apple/notifications", service: "identity", auth: "none" },
   { operationId: "RegisterPhone", method: "POST", path: "/identity/auth/register/phone", service: "identity", auth: "none" },
   { operationId: "RequestPhoneOtp", method: "POST", path: "/identity/auth/register/phone/request-otp", service: "identity", auth: "none" },
   { operationId: "AuthSocial", method: "POST", path: "/identity/auth/social", service: "identity", auth: "none" },
