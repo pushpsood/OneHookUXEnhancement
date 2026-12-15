@@ -1,7 +1,8 @@
 # Mr OneHook Product, Connection Context, and Session Plan
 
-**Status:** Implemented across backend, Terraform, sibling iOS/Android clients, and the sibling web client; production activation remains pending
-**Approved boundary:** Match-to-match messages remain end-to-end encrypted on user devices and are never mirrored by UX Enhancement. Mr OneHook AI sessions may be application-readable in private Azure Storage according to verified Cognito tier policy.
+**Gamma status**  See the [journey review](#12-gamma-journey-review) for what has been exercised and which release gates remain. The earlier design sketches describe intent. The Smithy contracts and release tests define current behavior.
+
+**Approved boundary**   Match-to-match messages remain end-to-end encrypted on user devices and are never mirrored by UX Enhancement. Mr OneHook AI sessions may be application-readable in private Azure Storage according to verified Cognito tier policy.
 
 ## 1. Objectives
 
@@ -19,7 +20,7 @@
 | Data class | Source of truth | UX persistence | Azure OpenAI use |
 |---|---|---|---|
 | Product context | `codecontext/CRUX.md` | Static private Blob | Included for public and member product questions |
-| Identity and tier | Verified Cognito access token | Not stored as raw claims | Used for authorization and tier policy only |
+| Identity and tier | Verified Cognito ID token | Not stored as raw claims | Used for authorization and tier policy only |
 | Match/profile policy | Authoritative OneHook data API | Not persisted by UX | Included only after fresh authorization and allowlisting |
 | Match messages | End-to-end encrypted client store | **Never persisted by UX** | Client-selected excerpts used only in request memory |
 | Mr OneHook AI turns | UX session service | Application-readable JSON in private `aisessions` Blob container | Bounded prior turns included on continuation |
@@ -42,7 +43,7 @@ Azure Storage platform encryption still applies to all Blob data. “Application
 
 `POST /api/member/product-connection-chat`
 
-- Requires a valid user access token and `context.chat`.
+- Requires the signed-in member’s Cognito ID token. OneHook checks connection scope on each request.
 - Always has product context.
 - Omitting `matchId` creates product-only mode.
 - Supplying `matchId` triggers fresh active-match and profile/message-policy authorization.
@@ -262,9 +263,28 @@ Before activation:
 9. Roll out behind `CONTEXTUAL_AI_ENABLED` and `CHAT_SESSION_STORAGE_ENABLED` flags.
 10. Monitor context-request rate, rejected excerpt envelopes, model quality, latency, and session quota failures without logging private content.
 
-## 12. Remaining rollout dependencies
+## 12. Gamma journey review
 
-- Deploy and configure the authoritative OneHook match/profile policy service contract.
-- Configure Cognito access-token audience/scope and tier claims accepted by UX Enhancement.
-- Finalize product defaults for local window size, optional confirmation UX, and per-tier session policies.
-- Deploy the Azure backend and Terraform changes, then run end-to-end tests from each client against the target environment.
+A successful model response alone cannot establish that a user completed a task. Use the checks below for release decisions. The [agent guide](docs/agent.md) covers commands, consent and operating limits. GitHub main triggers Azure Pipelines for the assistant. Production stays disabled. Web and native release trains are separate.
+
+| Journey | What could go wrong | Observable outcome and test |
+| --- | --- | --- |
+| Product help | Confusing a pause with erasure or unhooking | Reviewed answers explain what will be lost before a member acts. Verify against the Settings confirmation and the product guide. Run the same questions against public and signed-in chat. |
+| Matching | A generic tip can hide a full slot, erasing profile, paused discovery or restrictive filters | Review the caller’s live State, preferences and saved suggestion. Test partial service failures. An unavailable read cannot justify a claim about a member. |
+| Discover change | A model can claim success without a write or lose a negative qualification | A direct request previews recognized interests. Reusing saved interests requires an explicit personal command. An unsupported request stays unchanged. Verify cancellation, a wrong owner, replay, one confirmed write, then read the actual candidate attribution. |
+| Connection | A returned like does not itself prove access to a conversation | Wait for both State projections, test common ground and a date based on shared interests, unhook, then require both endpoints to deny the old scope. [Disposable test](scripts/gamma-matchmaking.mjs) uses only two synthetic adults. |
+| Couples | A canned exercise can miss what the member just said | A weekly check-in asks about a specific moment, follows the reply and turns the next request into a draft. Exercise a topic change, a request for distance and the immediate safety path. No message is sent to the partner. |
+| Reflection and support | Advice can pressure someone into contact | In a saved chat, test listening, repair and boundaries. Do not reuse a request for space as a cue to initiate joint activities. Automated examples do not establish safety or quality across languages. Human review remains necessary. |
+| Date planning | An autocomplete result may fail to resolve. Old preferences can override new instructions. A stale forecast can read as live availability. | Try manual input, country-first provider labels, an ambiguous region, a revised activity, exclusions, mobility, price, changing city, invalid time, provider overload and an outage. Verify sources, local time and an honest fallback. |
+| Memory and consent | An inferred detail can become a durable profile fact or leak across scopes | Save an explicit interest, verify its use in personal chat and absence in a connection chat, then erase and recheck. Keep certified excerpts separate from the saved transcript. |
+| UX and recovery | Persistent shortcuts displace messages. A lost response can duplicate a write. | Tools open on demand. Test narrow widths and balanced composer spacing. Drop a saved-turn response, retry the same body and key once, and verify a single exchange and quota charge. |
+| Latency and availability | Fast loopback tests can mask upstream costs | Track client-to-reply times separately for local answers, authenticated reads, forecast cache hits, provider misses and model calls. Recheck the deployed revision and run pre-deploy and post-deploy suites. Keep prompts and member identifiers out of measurements. |
+
+### Release gates still open
+
+- Run full UI journeys on physical iOS and Android devices, including the keyboard, large text, screen readers, reconnection, and a mid-turn change of scope. Generated-client and simulator tests cover only part of that surface.
+- The disposable test starts from authenticated profiles. Verify signup, normal photo checks, signed-in navigation, joining from Likes and scheduled hard erasure separately. Never reuse a member account for this test. Do not give CI administrator credentials.
+- Monitor quality using reviewed multilingual cases, including unsupported interests and mixed-intent turns. Time parsing and activity selection have bounded vocabularies. Keep consequential writes behind the server confirmation boundary.
+- Enforce a shared provider request budget across scaled workers. Refresh and audit geographic data. Live venues, prices, events, hours and bookings require appropriate data providers and independent verification.
+- Measure load in a representative gamma environment with realistic signed-in workloads and latency percentiles. Loopback stress results are regression indicators only. Check alerting, error budgets and rollback on a failed health check before any production authorization.
+- Keep production identity permissions off. The existing production gate requires a separate manual release decision.

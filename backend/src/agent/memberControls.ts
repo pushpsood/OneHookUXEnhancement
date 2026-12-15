@@ -30,8 +30,15 @@ export async function memberControl(
   }
   if (input.matchId) return;
   if (memberToken && services.reviewDiscovery && reviewQuestion.test(message)) {
-    return services.reviewDiscovery({ userId: subject, idToken: memberToken }).catch(() =>
-      "I couldn’t verify your Discover settings right now. Check your current status in Discover. Nothing was changed.");
+    const details = await services.reviewDiscovery({ userId: subject, idToken: memberToken }).catch(() => undefined);
+    if (details) return details;
+    // A partial profile or unavailable member view must not invent capacity,
+    // filters or saved preferences. The signed State read can verify mode alone.
+    const mode = await services.suggestionRecorder?.mode?.(subject).catch(() => undefined);
+    if (mode?.status === 'OFF') return 'Matching is off. Existing hooks and chats stay available. You can review matching in Settings.';
+    if (mode?.status === 'ERASING') return 'Your matching profile is being removed. Wait for that to finish before setting up Discover again.';
+    if (mode?.status === 'ON') return 'Matching is on. I couldn’t verify your slots or filters. Review them in Discover. Nothing was changed.';
+    return 'I couldn’t verify your Discover settings right now. Check your current status in Discover. Nothing was changed.';
   }
   if (/^(?:what can you do|help|show me what you can do)[?.!]?$/i.test(message)) {
     return 'Try “Plan a date in Mumbai”, “Give me an icebreaker”, “Weekly check-in” or “Help me reflect”. Ask about OneHook or say “Is my matching on?” to check your account. Say “Memory help” to personalize suggestions. In a saved chat, say “Rate last reply helpful” or “Rate last reply unhelpful”.';

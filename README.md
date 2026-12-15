@@ -61,7 +61,7 @@ flowchart LR
       ContextRequest["Return bounded search terms<br/>date range + max messages"]
       PublicResult["Product reply + mood"]
       MemberResult["Member reply + mood<br/>contextUsed + optional session metadata"]
-      SuggestionGate{"Product chat with matchSuggestion<br/>and member matching ON?"}
+      SuggestionGate{"Confirmed personal preview<br/>and current matching generation?"}
       ErasureWorker["Account erasure worker<br/>long-polls UserDeleted"]
     end
 
@@ -118,7 +118,7 @@ flowchart LR
   style Azure fill:#eef6ff,stroke:#0078d4,stroke-width:2px
 ```
 
-The anonymous route answers product questions only. The member route always receives product context; `matchId` adds freshly authorized profile/match policy, and the app may attach a bounded `ephemeralMessageContext` selected after local decryption. UX Enhancement uses those excerpts only in memory for the current model request and never mirrors match messages in Azure. Separately, every signed-in member may opt into application-readable Mr OneHook AI sessions stored in a private Azure container, limited per plan (Free 1, Mr OneHook Pro 3); Azure platform encryption at rest still applies. [Mr OneHook Pro](docs/mr-onehook-pro.md) (a subscription of its own, included with Infinity) adds unlimited messages, three sessions and attachments.
+The anonymous route answers product questions only. The member route selects relevant product guidance when needed. See the [gamma journeys and data boundaries](docs/agent.md). A `matchId` adds freshly authorized profile/match policy, and the app may attach a bounded `ephemeralMessageContext` selected after local decryption. UX Enhancement uses those excerpts only in memory for the current model request and never mirrors match messages in Azure. Separately, every signed-in member may opt into application-readable Mr OneHook AI sessions stored in a private Azure container, limited per plan (Free 1, Mr OneHook Pro 3); Azure platform encryption at rest still applies. [Mr OneHook Pro](docs/mr-onehook-pro.md) (a subscription of its own, included with Infinity) adds unlimited messages, three sessions and attachments.
 
 ### How to read the arrows
 

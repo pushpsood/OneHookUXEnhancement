@@ -10,16 +10,17 @@ The existing `POST /api/member/product-connection-chat` endpoint handles both ge
 | Plan a virtual date | A virtual museum activity and its source |
 | What do we have in common? | Shared fields when the member includes an authorized match and both profiles permit them |
 | Give me an icebreaker | A draft based on an available shared interest, otherwise a general opener |
-| Weekly check-in | A short activity both partners can try |
-| Improve my matches | Questions to clarify preferences, with no change to Discover |
+| Weekly check-in | A question about one recent moment. In a saved conversation the next turns develop a request and an invitation |
+| Improve my matches | Review the signed-in account’s matching state, capacity and filters in gamma |
 | How do I tell them I need space? | A model-assisted draft that the member can edit |
 | Find me someone who enjoys hiking and books | If matching is enabled, preview an allowlisted preference and ask the member to confirm or cancel |
+| Preview my saved interests for Discover | Check stored interests, preview up to four supported topics and wait for explicit confirmation |
 | Is my matching on? | Read the current matching mode from OneHook State |
 | What is my plan? | Report the verified Mr OneHook entitlement |
 | Help me reflect | A short reflection prompt based on an explicit goal, if available |
 | I feel lonely | Supportive language and a small optional step |
 | They asked for space | Respect the boundary, including a request for no contact |
-| Help me apologize | Draft an apology that leaves room for the recipient to decide |
+| Help me apologize | Clarify what happened, then draft a specific apology. A recent request for space changes this to a private reflection |
 | Plan our anniversary | A shared activity with no booking |
 | Rate last reply helpful | Count a positive response for the latest saved exchange |
 | Rate last reply unhelpful | Count a negative response for the latest saved exchange |
@@ -78,9 +79,15 @@ Generate a fresh UUID `Idempotency-Key` for each new turn. After a transport fai
 
 ## Current public information
 
-In gamma, “Weather in London” and “Plan a date in Delhi now” use the current hourly forecast. The city must be explicit. Supported locations are Delhi, Bengaluru, Mumbai, Hyderabad, London, Chennai, Pune, Kolkata, Jaipur, New York, Singapore and Dubai. City centres are fixed. The request contains no profile, message, device location or member credential. The service coalesces concurrent requests per city, respects HTTP expiry, validates units and freshness and gives a local alternative during outages. It never treats forecasts as observed conditions or venue availability.
+In gamma, try “Plan a quiet date”, “Kyoto, Japan with art tomorrow afternoon”, then “Something cheaper” in one saved chat. A region can resolve an ambiguous name. New sessions do not inherit the previous city. A city is never inferred from a member's device or match. A place lookup sends the text of the dedicated search field to OneHook's authenticated profile service. Date details stay out of autocomplete. Manual entry still works when search fails.
 
-Forecasts are adapted from [MET Norway Locationforecast](https://api.met.no/weatherapi/locationforecast/2.0/documentation) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The displayed temperature is rounded. Each answer links to the underlying data. The [public adapter](../backend/src/knowledge/forecast.ts) is independent of the OneHook AWS client.
+[Date intent](../backend/src/knowledge/dateIntent.ts) uses up to ten recent messages in the same saved session. Only the member's contiguous planning turns can supply a location or constraints. [Geography](../backend/src/knowledge/geography.ts) resolves localized names, aliases and qualifiers from the [indexed release snapshot](../backend/data/README.md). The December release has 237,748 populated places and 138,261 candidate landmarks. It has coverage gaps. Missing or ambiguous destinations trigger clarification. Type a full city and region when a suggestion is incomplete.
+
+[Activity selection](../backend/src/knowledge/outings.ts) prioritizes explicit choices, allowed shared interests in connection chat and explicitly saved interests in personal chat. Exclusions, cost, accessibility, quiet settings, local hour and weather can change the result. Candidate landmarks are within roughly 8 km of the city centre. Their hours, accessibility, tickets and availability are unverified. A dated question can receive an attributed hourly forecast. The service does not book a venue or send an invitation.
+
+[The forecast client](../backend/src/knowledge/forecast.ts) requests [MET Norway Locationforecast](https://api.met.no/weatherapi/locationforecast/2.0/documentation) with rounded city-centre coordinates. No message, profile, device location or member credential goes to MET. It inspects the first 52 forecast samples, validates units, rejects stale data, coalesces reads, uses response expiry, backs off during outages and reports unavailable hours. Answers attribute [GeoNames](https://www.geonames.org/) and the forecast under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+The 512-entry cache and four new requests per second limit apply per Node process. Before scaling out, enforce one aggregate limit across workers and environments against [provider terms](https://api.met.no/doc/TermsOfService). Refresh the geography snapshot through a reviewed data release. No downloads during app startup.
 
 ## Progress in a client
 
@@ -102,9 +109,9 @@ Successful JSON responses expose `Server-Timing: turn;dur=…` in milliseconds f
 
 ## Chat shortcuts on web, iOS and Android
 
-The signed-in composer offers a city picker, a weekly check-in, an icebreaker, reflection and an apology draft. Personal chat can also check matching, review memory or preview a Discover interest. Connection chat offers common ground for the selected match. A draft, shared excerpt, attachment or in-flight turn takes precedence over shortcuts.
+The composer opens a tools menu on demand. The location field accepts a typed city or a search result. The web form also accepts plans and constraints. On iOS and Android the result becomes an editable draft. Only personal chats offer a Discover review, saved interests and preference changes. Shared interests require a currently authorized connection.
 
-All three clients use their existing member SDK. Selecting a city sends a question such as “Plan a date in Delhi now”. The city menu is local and requires no device location. Choosing an interest requests a preview. The buttons send “Confirm” or “Cancel” with the code from the latest personal assistant preview. The server validates ownership, session, lifetime and matching generation. A change to the preview copy must also update the three clients’ parsers and tests. The typed commands remain available.
+The only persistent action row is for a pending confirmation. The server validates owner, session, expiry and matching generation. The three clients parse the same confirmation text and send only the exact code from the latest personal preview. A copy change must update those parsers and tests together. Typed commands remain available. For an interrupted saved message the web client can replay the same body once under the original idempotency key.
 
 ## Disposable gamma matchmaking check
 
@@ -114,6 +121,6 @@ Prepare two dedicated gamma Cognito identities with usernames formed from `mr-on
 
 Supply a private file outside the checkout with mode 0600 containing a JSON array of two short-lived Cognito ID tokens in male, female order. Set `ONEHOOK_GAMMA_PAIR_FILE` to its path and run `node scripts/gamma-matchmaking.mjs` using Node 24. Never put token values in commands, source, build output or chat. Remove the file after use.
 
-The check waits for profile propagation and a shared State match ID, verifies cancellation, cross-account denial, retry behavior and Discover attribution, checks the received like, then confirms shared interests and denial after release. It refuses an unexpected discovery candidate and only targets the other fixture ID. A failed run requires checking that both profiles have matching off and that no test hook remains. Request account deletion for the pair even after a successful run.
+The check waits for profile propagation and a shared State match ID, checks the account review before and after opt-in, verifies cancellation, cross-account denial, retry behavior, Discover attribution and receipt of a like, then checks both the shared-interest plan and denial after release. It refuses an unexpected discovery candidate and only targets the other fixture ID. A failed run requires checking that both profiles have matching off and that no test hook remains. Request account deletion for the pair even after a successful run.
 
 Native client live tests run while a dedicated QA pair is connected. A separate private JSON file contains the fields `token` and `match` for one test member. Set `ONEHOOK_GAMMA_TEST_FILE` for the Android debug test or `TEST_RUNNER_ONEHOOK_GAMMA_TEST_FILE` for the iOS Gamma simulator test. Those tests use the app's generated client, verify both chat scopes and cancel a Discover preview. The ordinary local suites skip the live tests in the absence of those files.

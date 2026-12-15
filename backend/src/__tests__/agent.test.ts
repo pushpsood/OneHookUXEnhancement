@@ -241,3 +241,18 @@ test('one certificate with multiple verified messages cannot exceed a context re
     requestId: randomUUID(), retryable: true, input, plan: 'FREE' }), /ACTION_EXPIRED_OR_USED/);
   assert.deepEqual(counts, { quota: 0, calls: 0, writes: 0 });
 });
+
+test('when member details fail the review uses authoritative mode alone, then fails closed if both fail', async () => {
+  const { services, send, counts } = fixture();
+  services.reviewDiscovery = async () => { throw Error('member view unavailable'); };
+  const ask = () => send(randomUUID(), undefined, 'Review my matches', false);
+  services.suggestionRecorder!.mode = async () => ({ status: 'OFF', generation: 2 });
+  assert.match((await ask()).reply, /Matching is off/);
+  services.suggestionRecorder!.mode = async () => ({ status: 'ON', generation: 3 });
+  const partial = await ask();
+  assert.match(partial.reply, /Matching is on.*couldn’t verify/);
+  assert.doesNotMatch(partial.reply, /is saved|km|slot is occupied/);
+  services.suggestionRecorder!.mode = async () => { throw Error('unavailable'); };
+  assert.match((await ask()).reply, /couldn’t verify/);
+  assert.deepEqual(counts, { calls: 0, quota: 0, writes: 0 });
+});
