@@ -7,9 +7,11 @@ import { disabledSuggestionRecorder, type SuggestionRecorder } from '../matching
 import type { PlaintextChatSessionStore, ChatSession } from '../plaintextChatSessionStore';
 import type { MessageCertificateVerifier } from '../messageCertificates';
 import type { OneHookDataClient } from '../oneHookDataClient';
+import type { Progress } from './channel';
 import type { OneHookAgent } from './orchestrator';
 import { urgentSupport } from './support';
-import { memoryCommand, type MemberMemory } from './memory';
+import type { MemberMemory } from './memory';
+import { memberControl } from './memberControls';
 import { decision, type ActionStore } from './actions';
 import { applySuggestion, discoverRequest, outcomes } from './discover';
 import { type Claim, TurnConflict, type TurnJournal } from './turnJournal';
@@ -33,6 +35,7 @@ interface Turn {
   memberToken: string;
   requestId: string;
   retryable: boolean;
+  progress?: Progress;
   input: ContextualChatInput;
   plan: MrOneHookPlan;
 }
@@ -51,7 +54,7 @@ export async function runTurn(
   config: ContextualFeatureConfig,
   services: TurnServices,
   agent: Pick<OneHookAgent, 'run'>,
-  { input, plan, subject, requestId, memberToken, retryable }: Turn,
+  { input, plan, subject, requestId, memberToken, retryable, progress }: Turn,
 ): Promise<Answer> {
   const urgent = urgentSupport(input.message);
   if (urgent) {
@@ -67,6 +70,7 @@ export async function runTurn(
 
   const store = services.sessionStore;
   const lookupId = input.sessionId ?? (retryable && input.persistSession ? requestId : undefined);
+  if (input.matchId || lookupId) progress?.('context');
   const [match, session] = await Promise.all([
     input.matchId ? services.dataClient.getAiVisibleMatch(subject, input.matchId) : undefined,
     lookupId ? store.get(subject, lookupId) : undefined,
@@ -106,27 +110,13 @@ export async function runTurn(
     if ((input.contextRequestId || command) && !services.actions) throw new Refusal(503, 'ACTIONS_NOT_CONFIGURED');
     if (input.contextRequestId && !match?.messageHistoryAllowed) throw new Refusal(403, 'MESSAGE_CONTEXT_NOT_ALLOWED');
     const personal = !input.matchId && !input.contextRequestId && !input.attachmentIds.length;
-    const control = personal && memoryCommand(input.message);
-    const local = async (reply: string) => {
+    const reply = await memberControl(input, subject, plan, session, services);
+    if (reply) {
+      committed = true;
       const { answer, contextUsed } = localAnswer(reply);
       const result = { reply, mood: answer.mood, contextUsed, requestId, plan };
       await claim?.finish(result);
       return result;
-    };
-    if (control) {
-      if (!services.memory) throw new Refusal(503, 'MEMORY_NOT_CONFIGURED');
-      committed = true;
-      return await local(await services.memory.control(subject, control));
-    }
-    if (personal && /^(?:what(?: is|['’]s) my (?:mr\.? onehook )?plan|am i (?:on )?pro)[?.!]?$/i.test(input.message)) {
-      return await local('Your current Mr OneHook plan is ' + (plan === 'PRO' ? 'Pro.' : 'Free.'));
-    }
-    if (personal && /^(?:is (?:my )?matching (?:enabled|on|off)|why am i not getting (?:any )?matches|what is my matching status)[?.!]?$/i.test(input.message)) {
-      const mode = await services.suggestionRecorder?.mode?.(subject).catch(() => undefined);
-      return await local(!mode ? 'I can’t verify your matching status right now. Try again later.'
-        : mode.status === 'ON' ? 'Matching is on. I can’t see the exact reason for a delay. Check whether all your hook slots are occupied, then review your preferences.'
-        : mode.status === 'ERASING' ? 'Your matching profile is being removed. Discover updates are paused.'
-        : 'Matching is off. You can keep chatting or turn matching on to use Discover.');
     }
     const suggestion = discoverRequest(input);
     const memory = !command && !suggestion && personal ? services.memory?.read(subject).catch(() => undefined) : undefined;
@@ -141,7 +131,7 @@ export async function runTurn(
     const preferences = await memory;
     const { answer, contextUsed, calls } = command ? localAnswer('Cancelled. Discover is unchanged.')
       : suggestion ? localAnswer('') : await agent.run({
-      preferences,
+      preferences, progress,
       input, match, excerpts, attachments: promptAttachments,
       history: session && sessionPolicy ? session.messages.slice(-(sessionPolicy.maxMessages - sessionPolicy.maxMessages % 2)) : [],
       contextLimit: config.contextRequestMaxMessages,
@@ -186,6 +176,7 @@ export async function runTurn(
     }
     answer.reply = text.reply;
     console.info('Agent response', { calls, durationMs: Math.round(performance.now() - start), resumed: !!input.contextRequestId });
+    if (sessionPolicy && !needsMoreContext) progress?.('saving');
     const { storedSession, evictedSessionIds } = await saveTurn(store, services.attachments?.store,
       subject, requestId, input, sessionPolicy, answer, attachments);
     committed = true;

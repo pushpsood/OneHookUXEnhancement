@@ -2,6 +2,10 @@
 // availability and member-specific questions always use the full flow.
 const basics = [
   {
+    match: /^(?:how (?:do|can) i (?:join|sign up|register|get started)(?: (?:on |with )?onehook)?)[?.!]?$/i,
+    reply: 'Create your account in the OneHook mobile app using your phone number and a one-time code. Once you have an account, you can also sign in on the web.',
+  },
+  {
     match: /^(?:what(?: is|['’]s) onehook|tell me about onehook|how does onehook work)[?.!]?$/i,
     reply: 'OneHook is a dating and chat app that starts you with one active connection, called a hook. You can focus on getting to know each other in private chat or calls, and choose when to turn matching on.',
   },

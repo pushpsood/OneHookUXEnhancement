@@ -10,7 +10,8 @@ import type { ChatSessionDetail, MrOneHookPlan } from './generated/mrOneHookMode
 import { MatchContextAccessError, MatchContextUnavailableError } from './oneHookDataClient';
 import { createPrincipalRateLimiter, pathParam, idempotencyKeyOf, requestIdFor, resolveEntitlement } from './memberRouting';
 import { OneHookAgent } from './agent/orchestrator';
-import { AzureChatModel } from './agent/model';
+import { turnChannel } from './agent/channel';
+import { AzureChatModel, type ChatModel } from './agent/model';
 import { runTurn, type TurnServices } from './agent/runTurn';
 import { TurnConflict } from './agent/turnJournal';
 import { Refusal } from './agent/turnContext';
@@ -21,6 +22,7 @@ import { registerProRoutes, registerUnavailableProRoutes } from './proRoutes';
 
 export interface ContextualServices extends TurnServices {
   client: AzureOpenAI;
+  model?: ChatModel;
   deployment: string;
   productContextProvider: (query: string) => Promise<string>;
   pro?: ProSubscriptionService;
@@ -58,7 +60,7 @@ export function createContextualRouter(
   const planOf = (req: Request) => resolveEntitlement(config, services.pro, req.auth!.subject, req.auth!.membership);
   const policyOf = (plan: MrOneHookPlan): ChatSessionPlanPolicy | undefined => config.sessionPlanPolicies[plan];
 
-  const agent = new OneHookAgent(new AzureChatModel(services.client, services.deployment), services.productContextProvider);
+  const agent = new OneHookAgent(services.model ?? new AzureChatModel(services.client, services.deployment), services.productContextProvider);
 
   router.post(
     '/api/member/product-connection-chat',
@@ -77,68 +79,67 @@ export function createContextualRouter(
         res.status(400).json({ error: 'INVALID_CONTEXTUAL_CHAT_REQUEST', requestId });
         return;
       }
-      const start = performance.now();
+      const channel = turnChannel(req, res);
       try {
         const { plan } = await planOf(req);
         const result = await runTurn(config, services, agent, {
-          subject: req.auth!.subject, requestId, plan, input, retryable: !!idempotencyKeyOf(req),
+          progress: channel.progress, subject: req.auth!.subject, requestId, plan, input, retryable: !!idempotencyKeyOf(req),
           memberToken: (req.headers.authorization ?? '').slice('Bearer '.length).trim(),
         });
-        res.setHeader('Server-Timing', 'turn;dur=' + Math.round(performance.now() - start));
-        res.json(result);
+        channel.success(result);
       } catch (error: unknown) {
         if (error instanceof TurnConflict) {
-          res.status(409).json({ error: error.code, requestId });
+          channel.failure(409, { error: error.code, requestId });
           return;
         }
         if (error instanceof Refusal) {
-          res.status(error.status).json({ error: error.code, requestId, ...(error.status === 402 && { remainingMessages: 0 }) });
+          channel.failure(error.status, { error: error.code, requestId, ...(error.status === 402 && { remainingMessages: 0 }) });
           return;
         }
         if (error instanceof MessageCertificateError) {
           // The reason is safe to log (no certificate, text or member id); it helps tell clock skew from forgery.
           console.info('Message certificate refused', { requestId, reason: error.reason });
-          res.status(403).json({ error: 'MESSAGE_CERTIFICATE_INVALID', requestId });
+          channel.failure(403, { error: 'MESSAGE_CERTIFICATE_INVALID', requestId });
           return;
         }
         if (error instanceof MessageCertificateKeysUnavailableError) {
           console.error('Message certificate keys unavailable', { requestId });
-          res.status(503).json({ error: 'CONTEXT_TEMPORARILY_UNAVAILABLE', requestId });
+          channel.failure(503, { error: 'CONTEXT_TEMPORARILY_UNAVAILABLE', requestId });
           return;
         }
         if (error instanceof QuotaUnavailableError || error instanceof ProStoreUnavailableError) {
           console.error('Chat plan or quota store unavailable', { requestId, errorType: error.name });
-          res.status(503).json({ error: 'CHAT_TEMPORARILY_UNAVAILABLE', requestId });
+          channel.failure(503, { error: 'CHAT_TEMPORARILY_UNAVAILABLE', requestId });
           return;
         }
         if (error instanceof ChatSessionAccessError) {
-          res.status(404).json({ error: 'CHAT_SESSION_NOT_FOUND', requestId });
+          channel.failure(404, { error: 'CHAT_SESSION_NOT_FOUND', requestId });
           return;
         }
         if (error instanceof ChatSessionLimitError) {
-          res.status(409).json({ error: 'CHAT_SESSION_LIMIT_REACHED', requestId });
+          channel.failure(409, { error: 'CHAT_SESSION_LIMIT_REACHED', requestId });
           return;
         }
         if (error instanceof MatchContextAccessError) {
-          res.status(404).json({ error: 'MATCH_NOT_AVAILABLE', requestId });
+          channel.failure(404, { error: 'MATCH_NOT_AVAILABLE', requestId });
           return;
         }
         if (error instanceof MatchContextUnavailableError) {
-          res.status(503).json({ error: 'CONTEXT_TEMPORARILY_UNAVAILABLE', requestId });
+          channel.failure(503, { error: 'CONTEXT_TEMPORARILY_UNAVAILABLE', requestId });
           return;
         }
         const status = typeof error === 'object' && error !== null && 'status' in error
           ? Number((error as { status: unknown }).status)
           : 0;
         if (status === 429) {
-          res.status(429).json({ error: 'AI_RATE_LIMITED', requestId });
+          channel.failure(429, { error: 'AI_RATE_LIMITED', requestId });
           return;
         }
         console.error('Contextual chat request failed', {
           requestId,
           errorType: error instanceof Error ? error.name : 'UnknownError',
         });
-        res.status(503).json({ error: 'CONTEXT_TEMPORARILY_UNAVAILABLE', requestId });
+        channel.failure(503, { error: 'CONTEXT_TEMPORARILY_UNAVAILABLE', requestId });
       }
     },
   );

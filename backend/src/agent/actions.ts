@@ -55,6 +55,20 @@ export class ActionStore {
     }
   }
 
+  // A marker prevents duplicate feedback across workers. The metric contains
+  // one boolean, with no question, response, session ID, subject or match.
+  async rate(subject: string, exchangeId: string, helpful: boolean) {
+    const marker = this.blob(subject, 'rating-' + stableReference(exchangeId));
+    try {
+      await marker.uploadData(Buffer.from('{}'), { conditions: { ifNoneMatch: '*' } });
+    } catch (error) {
+      if ([409, 412].includes((error as {statusCode?: number}).statusCode ?? 0)) return false;
+      throw error;
+    }
+    console.info('Member reply feedback', { helpful });
+    return true;
+  }
+
   async propose(subject: string, sessionId: string | undefined, proposal: MatchSuggestion, generation: number) {
     const code = randomBytes(5).toString('hex').toUpperCase();
     await this.put(subject, 'discover', { kind: 'discover', session: stableReference(sessionId ?? ''), code: stableReference(code), proposal, generation });

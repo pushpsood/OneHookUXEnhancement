@@ -17,13 +17,14 @@ export interface Preferences {
 type Command =
   | { kind: 'add' | 'remove'; value: Interest }
   | { kind: 'style' | 'goal'; value: string }
-  | { kind: 'show' | 'clear' | 'enable' | 'disable' | 'help' };
+  | { kind: 'show' | 'clear' | 'enable' | 'disable' | 'help' | 'forgetGoal' | 'forgetStyle' };
 
 export function memoryCommand(message: string): Command | undefined {
   const text = message.toLowerCase().trim().replace(/[.!?]$/, '');
   if (/^(show my memory|what do you remember about me)$/.test(text)) return { kind: 'show' };
   if (/^(forget my memory|forget everything about me|clear my memory)$/.test(text)) return { kind: 'clear' };
   if (/^(enable|disable) weekly check-ins$/.test(text)) return { kind: text.startsWith('enable') ? 'enable' : 'disable' };
+  if (/^forget my (goal|style)$/.test(text)) return { kind: text.endsWith('goal') ? 'forgetGoal' : 'forgetStyle' };
   const item = /^(remember (?:that )?i (?:like|enjoy|love)|forget) (.+)$/.exec(text);
   if (item && interests.includes(item[2] as Interest)) {
     return { kind: item[1] === 'forget' ? 'remove' : 'add', value: item[2] as Interest };
@@ -35,7 +36,7 @@ export function memoryCommand(message: string): Command | undefined {
   if (/^(?:remember (?:that )?i |remember my |forget |memory help$)/.test(text)) return { kind: 'help' };
 }
 
-const help = 'I can remember selected preferences for up to 90 days between updates, only for your personal chat. Try “Remember I like music”, “Remember my goal is friendship”, or “Remember my style is gentle”. To review or remove them, say “Show my memory”, “Forget music” or “Forget my memory”. This is separate from saved chat history.';
+const help = 'I can remember selected preferences for up to 90 days between updates, only for your personal chat. Try “Remember I like music”, “Remember my goal is friendship”, or “Remember my style is gentle”. To review or remove them, say “Show my memory”, “Forget music” or “Forget my memory”. Say “Enable weekly check-ins” for an in-chat reminder. This is separate from saved chat history.';
 function summary(prefs?: Preferences) {
   if (!prefs) return 'I have no saved preferences. ' + help;
   const rows = [
@@ -103,6 +104,8 @@ export class MemberMemory {
         case 'remove': prefs.interests = (prefs.interests ?? []).filter(v => v !== command.value); break;
         case 'goal': prefs.goal = command.value; break;
         case 'style': prefs.style = command.value; break;
+        case 'forgetGoal': delete prefs.goal; break;
+        case 'forgetStyle': delete prefs.style; break;
         case 'enable': prefs.nextCheckIn ??= this.now() + week; break;
         case 'disable': delete prefs.nextCheckIn; break;
       }

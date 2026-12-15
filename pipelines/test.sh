@@ -29,6 +29,10 @@ suite() {
   node --test --test-reporter=spec --test-reporter-destination=stdout \
     --test-reporter=junit --test-reporter-destination="$TEST_RESULTS/$name.xml" "$@"
 }
-suite unit dist/__tests__/*.test.js
-node scripts/e2e.mjs
-suite stress dist/__tests__/stress/*.test.js
+# Collect all suite reports even when one fails. Never mask a failure.
+failed=0
+suite unit dist/__tests__/*.test.js || failed=1
+node scripts/e2e.mjs || failed=1
+suite stress dist/__tests__/stress/*.test.js || failed=1
+suite browser scripts/guide.test.mjs || failed=1
+exit "$failed"

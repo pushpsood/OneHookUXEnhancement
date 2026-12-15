@@ -5,10 +5,11 @@
   "main": "dist/index.js",
   "scripts": {
     "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
-    "build": "npm run clean && node node_modules/typescript/bin/tsc",
+    "build": "npm run clean && node node_modules/typescript/bin/tsc && node -e \"require('node:fs').cpSync('src/static','dist/static',{recursive:true})\"",
     "start": "node dist/index.js",
     "dev": "ts-node src/index.ts",
     "test": "npm run build && node --test dist/__tests__/*.test.js",
+    "test:browser": "npm run build && node --test scripts/guide.test.mjs",
     "test:stress": "npm run build && node --test dist/__tests__/stress/*.test.js",
     "test:e2e": "npm run build && node scripts/e2e.mjs"
   },
@@ -43,6 +44,7 @@
     "@types/express": "^5.0.6",
     "@types/node": "^26.1.2",
     "azurite": "3.38.0",
+    "playwright-core": "1.66.0",
     "ts-node": "^10.9.2",
     "typescript": "^7.0.2",
     "typescript-api": "npm:typescript@^5.8.3"

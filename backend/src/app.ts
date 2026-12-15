@@ -1,9 +1,11 @@
+import { join } from 'node:path';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import cors from 'cors';
 import type { AzureOpenAI } from 'openai';
 import type { ContextualFeatureConfig } from './contextConfig';
 import { createContextualRouter, type ContextualServices } from './contextRoutes';
 import { isAttachmentUpload, isChatTurn } from './attachmentRoutes';
+import { turnChannel } from './agent/channel';
 import { urgentSupport } from './agent/support';
 import { productAnswer } from './knowledge/product';
 import { parseContextualModelResponse } from './contextPrompt';
@@ -64,6 +66,16 @@ export function createApp(options: AppOptions): Express {
     return (isChatTurn(req) ? chatTurnBody : jsonBody)(req, res, next);
   });
 
+  if (contextualConfig.stage === 'gamma') {
+    app.use(express.static(join(__dirname, 'static'), {
+      setHeaders: res => {
+        res.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'");
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Referrer-Policy', 'no-referrer');
+      },
+    }));
+  }
+
   app.use(createContextualRouter(contextualConfig, contextualServices));
 
   // In-memory rate limiting for the public chat
@@ -119,6 +131,8 @@ export function createApp(options: AppOptions): Express {
   });
 
   app.post('/api/public/product-chat', rateLimiter, botDetector, async (req: Request<{}, {}, ChatRequestBody>, res: Response) => {
+    // Defer the first progress event until request validation has passed.
+    let channel: ReturnType<typeof turnChannel> | undefined;
     try {
       const { messages, userDemographics } = req.body ?? {};
 
@@ -136,17 +150,19 @@ export function createApp(options: AppOptions): Express {
         res.status(400).json({ error: 'Invalid messages array.' });
         return;
       }
+      channel = turnChannel(req, res);
       const question = messages.at(-1)!.content;
       const urgent = urgentSupport(question);
       if (urgent) {
-        res.json({ reply: urgent, mood: 'Neutral' });
+        channel.success({ reply: urgent, mood: 'Neutral' });
         return;
       }
       const direct = productAnswer(question);
       if (direct) {
-        res.json({ reply: direct, mood: 'Happy' });
+        channel.success({ reply: direct, mood: 'Happy' });
         return;
       }
+      channel.progress('context');
       const guide = await publicChat.productContextProvider(question);
       const optionalText = (value: unknown) => typeof value === 'string' ? value.trim().slice(0, 100) : undefined;
       const preferences = {
@@ -168,9 +184,10 @@ Ensure the output is strictly valid JSON.`;
 
       const apiMessages: ChatMessage[] = [
         { role: 'system', content: systemPrompt },
-        ...messages.slice(-12).map(({ role, content }) => ({ role, content }))
+        ...messages.slice(-12).filter(m => !urgentSupport(m.content)).map(({ role, content }) => ({ role, content }))
       ];
 
+      channel.progress('drafting');
       const result = await publicChat.client.chat.completions.create({
         messages: apiMessages,
         model: publicChat.deployment,
@@ -180,7 +197,7 @@ Ensure the output is strictly valid JSON.`;
       const responseText = result.choices[0]?.message?.content;
       if (responseText) {
           const { reply, mood } = parseContextualModelResponse(responseText);
-          res.json({ reply, mood });
+          channel.success({ reply, mood });
       } else {
           throw new Error("No response content");
       }
@@ -191,22 +208,26 @@ Ensure the output is strictly valid JSON.`;
         status: typeof error?.status === 'number' ? error.status : undefined,
       });
 
+      if (!channel) {
+        res.status(500).json({ error: 'Invalid request.' });
+        return;
+      }
       if (error.status) {
         if (error.status === 429) {
-          res.status(429).json({ error: 'The AI is currently handling too many requests. Please try again in a moment.' });
+          channel.failure(429, { error: 'The AI is currently handling too many requests. Please try again in a moment.' });
           return;
         }
         if (error.status === 400) {
-          res.status(400).json({ error: 'The request was rejected by the AI model. Please modify your message and try again.' });
+          channel.failure(400, { error: 'The request was rejected by the AI model. Please modify your message and try again.' });
           return;
         }
         // Any other model error (auth, not found, 5xx): the AI is unavailable to us right now. 503 is
         // the only status PublicProductChat declares for it (mr-onehook.smithy).
-        res.status(503).json({ error: 'The AI service is temporarily unavailable.' });
+        channel.failure(503, { error: 'The AI service is temporarily unavailable.' });
         return;
       }
 
-      res.status(500).json({ error: 'An internal error occurred while connecting to the AI.' });
+      channel.failure(500, { error: 'An internal error occurred while connecting to the AI.' });
     }
   });
 

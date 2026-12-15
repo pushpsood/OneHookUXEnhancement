@@ -1,3 +1,4 @@
+import { readChat } from '../backend/src/static/guide/stream.mjs';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -35,12 +36,19 @@ async function request(path, status, body, token, options = {}) {
   const r = await fetch(base + path, {
     signal: AbortSignal.timeout(16_000), redirect: 'error',
     method: options.method ?? (body ? 'POST' : 'GET'),
-    headers: { 'Cache-Control': 'no-cache', ...(options.key && { 'Idempotency-Key': options.key }), ...(body && { 'Content-Type': 'application/json' }),
+    headers: { 'Cache-Control': 'no-cache', ...(options.stream && { Accept: 'text/event-stream' }), ...(options.key && { 'Idempotency-Key': options.key }), ...(body && { 'Content-Type': 'application/json' }),
       ...(token && { Authorization: 'Bearer ' + token }) },
     ...(body && { body: JSON.stringify(body) }),
   });
   assert.equal(r.status, status, 'Unexpected response to ' + (options.method ?? (body ? 'POST' : 'GET')) + ' ' + path.split('/sessions/')[0]);
   assert.equal(r.headers.get('x-onehook-revision'), revision, 'Wrong release served');
+  if (options.stream) {
+    assert.match(r.headers.get('content-type'), /text\/event-stream/);
+    const phases = [];
+    const answer = await readChat(r, phase => phases.push(phase));
+    assert.ok(phases[0] === 'accepted' && phases.includes('saving'));
+    return answer;
+  }
   return status === 204 ? undefined : r.json();
 }
 
@@ -104,7 +112,7 @@ test('live release verification', { timeout: 300_000 }, async t => {
     const post = () => request(memberPath, 200, body, owner, { key });
     const path = memberPath + '/sessions/' + key;
     try {
-      const first = await post();
+      const first = await request(memberPath, 200, body, owner, { key, stream: true });
       assert.equal(first.session?.sessionId, key);
       assert.match(first.reply, /felt close/);
       assert.equal((await post()).reply, first.reply);

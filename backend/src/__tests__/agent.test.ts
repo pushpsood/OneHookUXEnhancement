@@ -196,3 +196,13 @@ test('an untrusted matching proposal cannot turn a connection request into a wri
   assert.equal(result.matchSuggestion, undefined);
   assert.equal(counts.writes, 0);
 });
+test('feedback applies once to the last owned saved reply, keeping the session and quota unchanged', async () => {
+  const { send, counts, sessionStore } = fixture();
+  const id = randomUUID();
+  await send(id, undefined, 'Weekly check-in');
+  assert.match((await send(randomUUID(), id, 'Rate last reply helpful')).reply, /Thank you/);
+  assert.match((await send(randomUUID(), id, 'Rate last reply unhelpful')).reply, /already/);
+  assert.match((await send(randomUUID(), undefined, 'Rate last reply helpful')).reply, /saved chat/);
+  assert.equal((await sessionStore.get('tester', id))?.messages.length, 2);
+  assert.deepEqual(counts, { quota: 1, calls: 0, writes: 0 });
+});

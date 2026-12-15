@@ -1,0 +1,48 @@
+* { box-sizing: border-box }
+:root { font: 16px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #142644; background: #f7f8fb }
+body { margin: 0; display: flex; flex-direction: column; min-height: 100vh; min-height: 100dvh; background: radial-gradient(ellipse 58% 60% at 50% 38%, #e2ebfa 0%, transparent 100%); background-attachment: fixed }
+header,.brand,button,form { display: flex; align-items: center }
+header { justify-content: space-between; padding: 20px clamp(16px,5vw,64px) }
+.brand { gap: 8px; font-size: 21px; font-weight: 640; letter-spacing: -.75px }
+.brand span,.eyebrow { letter-spacing: .14em; text-transform: uppercase; font-size: 11px; font-weight: 600; color: #526787 }
+.brand span { padding: 3px 7px; margin-left: 4px; border: 1px solid #cdd6e1; border-radius: 6px; font-size: 10px }
+main,footer { width: min(760px, 100%); margin: 0 auto; padding: 0 18px }
+main { flex: 1; display: flex; flex-direction: column }
+[hidden] { display: none !important }
+p { margin: 0; color: #4f617c }
+#intro { text-align: center; margin: auto 0; padding: 26px 0 }
+.orbit { margin: 10px auto 24px; width: 202px; height: 123px; position: relative; display: grid; place-items: center }
+.orbit::before,.orbit::after { content: ''; position: absolute; inset: 14px 0; border: 1px solid #afc3e2; border-radius: 100%; transform: rotate(-23deg) }
+.orbit::after { transform: rotate(26deg); border-color: #c5d5eb }
+.orbit img { position: relative; z-index: 1; filter: drop-shadow(0 10px 15px #2c568b28) }
+h1 { font-weight: 450; font-size: clamp(36px,5.1vw,58px); line-height: 1.1; margin: 12px auto 14px; letter-spacing: -.055em }
+em { font-family: Georgia,serif; letter-spacing: -.045em }
+.choices { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin: 34px 0 0 }
+button { gap: 9px; font: inherit; font-size: 14px; font-weight: 500; color: inherit; padding: 13px 17px; border: 1px solid #d7e0ee; border-radius: 24px; background: #ffffffcf; cursor: pointer }
+button:hover:enabled { border-color: #738aaf; background: white }
+button:disabled { cursor: default }
+button:focus-visible,form:focus-within { outline: 2px solid #5078ad; outline-offset: 3px }
+svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round }
+article { width: fit-content; max-width: 94%; padding: 16px 20px; margin: 16px 0; background: white; border-radius: 4px 22px 22px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65 }
+article strong { display: block; color: #49658d; font-size: 13px; margin-bottom: 4px }
+article.you { margin-left: auto; border-radius: 22px 4px 22px 22px; background: #193862; color: #fff }
+#progress { color: #536783; padding: 6px 0; font-size: 14px }
+footer { position: sticky; bottom: 0; text-align: center; background: linear-gradient(transparent,#f7f8fb 22%); padding-block: 20px }
+form { padding: 10px 10px 10px 22px; background: #fff; box-shadow: 0 9px 40px #1a416017; border: 1px solid #d2deed; border-radius: 32px; gap: 10px }
+footer p { margin-top: 14px; font-size: 12px }
+textarea { resize: none; color: inherit; background: transparent; font: inherit; width: 100%; max-height: 124px; padding: 0; outline: none; border: none }
+#send { background: #183962; color: #fff; padding: 12px; border: none }
+#send:disabled { background: #697f9b }
+#send:hover:enabled { background: #275488 }
+@media(max-width:550px) {
+  header { padding-block: 12px }
+  .orbit { height: 89px; width: 146px; margin: 0 auto 12px }
+  .orbit img { width: 74px; height: 74px }
+  h1 { max-width: 320px }
+  .choices { margin-top: 22px; justify-content: center; gap: 8px }
+  .choices button { min-height: 44px; font-size: 13px; padding: 10px 11px; gap: 6px }
+  #intro { padding-block: 14px }
+  footer { padding-block: 12px }
+  footer p { margin-top: 10px }
+  #clear { padding: 9px 12px }
+}

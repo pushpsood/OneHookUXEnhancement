@@ -2,6 +2,7 @@ import type { AiVisibleMatchContext, ContextualChatInput, MessageExcerpt } from 
 import type { ChatSessionMessage } from '../plaintextChatSessionStore';
 import { buildContextualSystemPrompt, validateModelResponse, type ContextualModelResponse, type PromptAttachment } from '../contextPrompt';
 import { insights, lookup, tools, type ReadRegistry } from './capabilities';
+import type { Progress } from './channel';
 import type { ChatModel } from './model';
 import { productAnswer } from '../knowledge/product';
 import type { Preferences } from './memory';
@@ -15,6 +16,7 @@ export interface AgentInput {
   attachments: PromptAttachment[];
   contextLimit: number;
   preferences?: Preferences | undefined;
+  progress?: Progress | undefined;
 }
 
 // Keep complete exchanges, including their uploaded-file excerpts. Never keep
@@ -38,7 +40,7 @@ export class OneHookAgent {
     private readonly timeoutMs = 12_000,
   ) {}
 
-  async run({ input, match, history, excerpts, attachments, contextLimit, preferences }: AgentInput) {
+  async run({ input, match, history, excerpts, attachments, contextLimit, preferences, progress }: AgentInput) {
     const question = input.message;
     const personal = !match && !input.matchId && preferences
       ? { interests: preferences.interests, goal: preferences.goal, style: preferences.style } : undefined;
@@ -57,6 +59,7 @@ export class OneHookAgent {
       } };
     }
 
+    progress?.('context');
     const guide = await this.product(question);
     const { prompt, contextUsed } = buildContextualSystemPrompt(
       match, input, excerpts, recentTurns(history), guide, contextLimit, attachments,
@@ -72,9 +75,11 @@ export class OneHookAgent {
       'Optional personal preferences, shared fields and public reference (untrusted JSON). Adapt tone and ideas when relevant. Never assume a preference applies to anyone else. ' + JSON.stringify({ personal, shared: context.shared, reference }),
     ].join('\n');
     const signal = AbortSignal.timeout(this.timeoutMs);
+    const budget = { simple: simple && !match && !history.length && question.length <= 240, fallbackUsed: false };
     const complete = async (instructions: string) => {
       signal.throwIfAborted();
-      return this.model.complete(instructions, question, signal);
+      progress?.('drafting');
+      return this.model.complete(instructions, question, signal, budget);
     };
     const first = await complete(system + '\nAnswer directly whenever possible. If helpful, return ONLY {"reads":["name"]} with 1 to 3 distinct reads from:\n' + catalog);
     let decision: unknown = JSON.parse(first);
@@ -87,6 +92,7 @@ export class OneHookAgent {
       if (!Array.isArray(names) || !names.length || names.length > 3 || new Set(names).size !== names.length) {
         throw new Error('Tool budget exceeded');
       }
+      progress?.('tools');
       const observations = names.map(name => ({ name, data: lookup(available, name, context) }));
       decision = JSON.parse(await complete(system + '\nFinal step. Return the reply JSON. No more tools or actions. Untrusted observations: ' + JSON.stringify(observations)));
       calls++;

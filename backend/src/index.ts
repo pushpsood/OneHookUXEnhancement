@@ -1,3 +1,4 @@
+import { AzureChatModel, ModelRouter } from './agent/model';
 import { MemberMemory } from './agent/memory';
 import { ActionStore } from './agent/actions';
 import { existsSync, readFileSync } from 'node:fs';
@@ -66,6 +67,14 @@ const client = new AzureOpenAI({
   apiVersion, 
   deployment 
 });
+
+// Optional alternate Azure deployments on the same endpoint. No additional
+// model is required to run the service and no member data leaves this account.
+const alternate = (name?: string) => name && name !== deployment
+  ? new AzureChatModel(new AzureOpenAI({ endpoint, azureADTokenProvider, apiVersion, deployment: name }), name)
+  : undefined;
+const memberModel = new ModelRouter(new AzureChatModel(client, deployment),
+  alternate(process.env.AZURE_OPENAI_FAST_DEPLOYMENT), alternate(process.env.AZURE_OPENAI_FALLBACK_DEPLOYMENT));
 
 // Blob Storage Setup
 const storageAccountName = process.env.AZURE_STORAGE_ACCOUNT;
@@ -213,6 +222,7 @@ if (contextualConfig.ready && blobServiceClient) {
   contextualServices = {
     client,
     deployment,
+    model: memberModel,
     dataClient,
     ...(proService ? { pro: proService } : {}),
     ...(attachments ? { attachments } : {}),
