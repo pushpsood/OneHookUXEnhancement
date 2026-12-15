@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { resolveCity } from '../knowledge/geography';
 import { CityForecast, requestCity } from '../knowledge/forecast';
 import { parseContextualChatInput } from '../contextTypes';
 import { OneHookAgent } from '../agent/orchestrator';
@@ -19,7 +20,7 @@ test('live date plans share a public city read, include local time and source, a
   let requests = 0;
   const forecast = new CityForecast(async city => {
     requests++;
-    assert.equal(city, 'Delhi');
+    assert.equal(city.name, 'New Delhi');
     return make(sample(start, 2));
   }, () => now);
   const agent = new OneHookAgent({ complete: async () => assert.fail() }, async () => assert.fail(), undefined, 12000, forecast);
@@ -32,28 +33,32 @@ test('live date plans share a public city read, include local time and source, a
     assert.match(answer.reply, /MET Norway/);
   }
   assert.equal(requests, 1);
-  await forecast.answer('Weather in Delhi');
+  await forecast.answer('Weather in New Delhi');
   assert.equal(requests, 1);
   now += 180000;
-  await forecast.answer('Weather in Delhi');
+  await forecast.answer('Weather in New Delhi');
   assert.equal(requests, 2);
 });
 
 test('private text, arbitrary places and multiple cities never become network arguments', async () => {
-  const forecast = new CityForecast(async () => assert.fail(), () => start);
-  for (const text of ['Delhi or Mumbai?', 'Plan a date in Delhi', 'Weather in London tomorrow', 'What is a hook?',
-    'Weather in Delhi and Mumbai', 'Weather in Delhi https://invalid.test', 'Plan a date in Paris now']) {
-    assert.equal(await forecast.answer(text), undefined);
+  let network = 0;
+  const forecast = new CityForecast(async () => { network++; return make(sample()); }, () => start);
+  for (const text of ['Delhi or Mumbai?', 'Plan a date in Delhi', 'What is a hook?',
+    'Weather in Delhi and Mumbai', 'Weather in Delhi https://invalid.test', 'Weather in Springfield']) {
+    await forecast.answer(text);
   }
+  assert.equal(network, 0);
   const seen: string[] = [];
-  const data = await requestCity('Mumbai', async (url, init) => {
+  const mumbai = resolveCity('Mumbai');
+  assert.ok('city' in mumbai);
+  const data = await requestCity(mumbai.city, async (url, init) => {
     assert.equal(init?.redirect, 'error');
     assert.ok(!new Headers(init?.headers).has('authorization'));
     seen.push(String(url));
     return make(sample());
   });
   assert.equal(data.status, 200);
-  assert.match(seen[0]!, /^https:\/\/api\.met\.no\/weatherapi\/locationforecast\/2\.0\/compact\?lat=19\.076&lon=72\.8777$/);
+  assert.match(seen[0]!, /^https:\/\/api\.met\.no\/weatherapi\/locationforecast\/2\.0\/compact\?lat=\d+\.\d{4}&lon=\d+\.\d{4}$/);
   assert.equal(scanSdkCalls([{ file: 'src/knowledge/forecast.ts', text: "fetch('https://other.example')" }]).problems.length, 1);
 });
 

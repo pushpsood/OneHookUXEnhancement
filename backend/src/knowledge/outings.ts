@@ -1,0 +1,74 @@
+import type { ToolContext } from '../agent/capabilities';
+import { localPlaces, type City } from './geography';
+import { dateReference } from './dates';
+
+type Activity = { topic: string; test: RegExp; kinds: string[]; idea: string; seated: string };
+const activities: Activity[] = [
+  { topic: 'reading', test: /\b(?:reading|books?|poetry|literature|novels?)\b/i, kinds: ['LIBR', 'GDN', 'PRK'],
+    idea: 'Choose a book for each other from the title alone. Find a spot to sit and explain the choice.',
+    seated: 'Bring a favourite paragraph each and read it aloud over tea. What made you save that passage?' },
+  { topic: 'art', test: /\b(?:art|painting|gallery|galleries|museums?|history)\b/i, kinds: ['MUS', 'GDN'],
+    idea: 'Choose one detail each that the other person might miss. Meet again in ten minutes and compare your finds.',
+    seated: 'Bring a postcard or a picture you love. Take turns sketching it from your partner’s description.' },
+  { topic: 'music', test: /\b(?:music|concerts?|jazz|singing|songs?|dancing)\b/i, kinds: ['THTR', 'OPRA', 'PRMN', 'PRK'],
+    idea: 'Each pick a song that reminds you of this city. Share the memory behind it before playing the song.',
+    seated: 'Swap a song from a meaningful year over a drink. Tell the story first and let the other person guess the song.' },
+  { topic: 'photography', test: /\b(?:photos?|photography|camera)\b/i, kinds: ['GDN', 'PRMN', 'PRK', 'BCH'],
+    idea: 'Pick one colour together. Each take three photos of it, then compare the details you noticed.',
+    seated: 'Each bring three photos of everyday places you love. Tell the story behind one you rarely share.' },
+  { topic: 'food', test: /\b(?:food|foodies?|dinner|cooking|baking|markets?|brunch)\b/i, kinds: ['MKT'],
+    idea: 'Choose one ingredient each within a shared spending limit. Invent a dish together before buying anything.',
+    seated: 'Meet somewhere with a menu you can check in advance. Each pick a dish and trade a memory it brings back.' },
+  { topic: 'the outdoors', test: /\b(?:hiking|trekking|cycling|outdoors?|gardening|nature|walking|running|gardens?|parks?|yoga)\b/i,
+    kinds: ['GDN', 'PRK', 'PRMN', 'BCH'], idea: 'Pick a short public route with a place to pause. Each find a detail you would come back to see in another season.',
+    seated: 'Bring a photo of a favourite outdoor place. Compare what you each like about it and sketch a short route for a future visit.' },
+  { topic: 'cinema', test: /\b(?:cinema|films?|movies?|theatre|theater)\b/i, kinds: ['THTR', 'MUS'],
+    idea: 'Imagine this as the opening scene of a film. Each invent an ending and see where your stories meet.',
+    seated: 'Trade two favourite film scenes and explain which character you related to most.' },
+  { topic: 'games', test: /\b(?:games?|puzzles?|chess)\b/i, kinds: ['PRK', 'GDN'],
+    idea: 'Bring a short card game you can teach in five minutes. Play a round each, then decide together whether to stay.',
+    seated: 'Bring a short two-player game to a quiet public table and trade who teaches the next round.' },
+];
+const insideTypes = new Set(['LIBR', 'MUS', 'THTR', 'OPRA']);
+const choose = (values: readonly string[] | undefined) =>
+  values?.map(name => activities.find(a => a.test.test(name))).find(Boolean);
+const generic: Activity = {
+  topic: '', test: /$^/, kinds: ['GDN', 'PRMN', 'MUS', 'PRK', 'LIBR'],
+  idea: 'Take turns choosing one thing you would show a friend visiting the city. Leave time to hear the story behind each choice.',
+  seated: 'Pick a quiet public table. Each bring one picture of a place that feels like home and tell the other person why.',
+};
+
+export function outing(city: City, details: string, context: ToolContext, shelter: boolean, night: boolean) {
+  const limited = /\b(?:no walking|cannot walk|can['’]?t walk|wheelchair|limited mobility|step[- ]free|seated|accessible)\b/i.test(details);
+  const lowCost = /\b(?:budget|free|cheap|cheaper|low[ -]cost|under|affordable)\b/i.test(details);
+  const quiet = /\b(?:quiet|calm|low[- ]key|not crowded)\b/i.test(details);
+  const indoor = shelter || limited || night || /\b(?:indoors?|inside|no outdoors?|avoid the sun)\b/i.test(details);
+  const anniversary = /\banniversary\b/i.test(details);
+  const explicit = activities.find(a => a.test.test(details) && !a.test.test(details.match(/\b(?:no|not|without|avoid|don't like|hate) [\p{L} ]{1,25}/iu)?.[0] ?? ''));
+  const shared = choose(context.shared?.interests);
+  const personal = choose(context.personal?.interests);
+  const activity = explicit ?? shared ?? personal ?? generic;
+  const reason = explicit ? 'You asked for ' + activity.topic : shared ? 'You both mentioned ' + activity.topic :
+    personal ? 'You saved ' + activity.topic + ' as an interest' : '';
+  const guide = city.country === 'IN' || city.country === 'GB' ? dateReference(city.name) : undefined;
+  const kindOrder = lowCost ? ['LIBR', 'PRK', 'PRMN', 'GDN'] : quiet ? ['LIBR', 'GDN', 'MUS', 'PRK'] : activity.kinds;
+  const alternatives = localPlaces(city).filter(p => kindOrder.includes(p.kind) && (!indoor || insideTypes.has(p.kind))
+    && (!quiet || !['MKT', 'THTR', 'OPRA'].includes(p.kind)) && (!lowCost || !['OPRA', 'THTR', 'AMUS'].includes(p.kind)));
+  alternatives.sort((a, b) => kindOrder.indexOf(a.kind) - kindOrder.indexOf(b.kind) || a.km - b.km);
+  const retry = /another (?:idea|option|one)|something else/i.test(details);
+  const spot = limited || night ? undefined : alternatives[retry ? 1 : 0];
+  const useGuide = guide && !retry && !indoor && !quiet && !lowCost && !activity.topic && !anniversary;
+  const where = useGuide ? guide.name : spot?.name;
+  const source = useGuide ? guide.url : spot ? 'https://www.geonames.org/' + spot.id : '';
+  const setting = (quiet ? 'quiet ' : '') + (indoor ? 'indoor ' : '') + 'public spot';
+  const plan = useGuide ? guide.idea : anniversary ? 'Each bring a photo from your first year together and one wish for the next. Trade stories before opening the wishes.'
+    : indoor || !spot ? activity.seated : activity.idea;
+  const pace = /\b(?:short|quick|first date|30 min)/i.test(details) ? '30 minutes' : '45 minutes';
+  const lead = (reason ? reason + '. ' : '') + (shelter ? 'I’d stay indoors given the forecast. ' : night ? 'It’s late locally, so I’d plan an indoor meeting. ' : '');
+  const destination = where ? 'Consider ' + where + ' for ' + pace + '. ' : 'Choose a ' + setting + ' in ' + city.name + ' for ' + pace + '. ';
+  const check = limited ? 'Confirm step-free access, seating and facilities directly before choosing a venue.'
+    : where ? 'Check public access, hours and admission before going.' : 'I don’t have a verified stop for these preferences.';
+  const cost = lowCost ? ' Agree on a spending cap first and check for any fees.' : '';
+  const invitation = '“Would you be up for ' + (where ? 'meeting at ' + where : 'a short date in ' + city.name) + '? We could keep it to ' + pace + '.”';
+  return [lead + destination + plan, check + cost + (source ? ' ' + source : ''), invitation].join('\n\n');
+}

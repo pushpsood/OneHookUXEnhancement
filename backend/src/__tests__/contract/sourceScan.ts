@@ -420,7 +420,7 @@ export function scanSdkCalls(files: SourceFile[]): { calls: FoundSdkCall[]; prob
         for (const m of lx.skel.matchAll(new RegExp(`(?<![\\w$.])${escapeRe(alias)}\\s*\\(|\\.${escapeRe(alias)}\\s*\\(`, 'g'))) {
           // Only the fixed public forecast request is allowed outside the Smithy transport.
           if (file === 'src/knowledge/forecast.ts' && alias === 'transport'
-            && text.startsWith('transport(endpoint + locations[city], {', m.index!)
+            && text.startsWith('transport(endpoint + coordinates(city), {', m.index!)
             && text.includes("const endpoint = 'https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=';")) continue;
           problems.push({ file, line: lineOf(text, m.index!), reason: `\`${alias}(...)\` outside ${SDK_TRANSPORT_FILE}: call the service through its generated client` });
         }

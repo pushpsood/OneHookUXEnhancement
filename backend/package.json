@@ -5,7 +5,7 @@
   "main": "dist/index.js",
   "scripts": {
     "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
-    "build": "npm run clean && node node_modules/typescript/bin/tsc && node -e \"require('node:fs').cpSync('src/static','dist/static',{recursive:true})\"",
+    "build": "npm run clean && node node_modules/typescript/bin/tsc && node -e \"require('node:fs').cpSync('src/static','dist/static',{recursive:true})\" && node scripts/index-geography.mjs",
     "start": "node dist/index.js",
     "dev": "ts-node src/index.ts",
     "test": "npm run build && node --test dist/__tests__/*.test.js",

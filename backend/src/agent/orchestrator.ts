@@ -6,6 +6,7 @@ import type { Progress } from './channel';
 import type { ChatModel } from './model';
 import { productAnswer } from '../knowledge/product';
 import type { Preferences } from './memory';
+import { conversationStep } from './conversation';
 import type { CityForecast } from '../knowledge/forecast';
 import { dateReference } from '../knowledge/dates';
 
@@ -39,7 +40,7 @@ export class OneHookAgent {
     private readonly product: (query: string) => Promise<string>,
     private readonly registry: ReadRegistry = tools,
     private readonly timeoutMs = 12_000,
-    private readonly forecast?: Pick<CityForecast, 'answer'>,
+    private readonly forecast?: Pick<CityForecast, 'plan'>,
   ) {}
 
   async run({ input, match, history, excerpts, attachments, contextLimit, preferences, progress }: AgentInput) {
@@ -52,23 +53,31 @@ export class OneHookAgent {
       .filter(([, tool]) => !tool.requiresPair || !!match));
     const basic = simple ? productAnswer(question) : undefined;
     const direct = simple && !basic ? Object.values(available).find(tool => tool.direct?.test(question)) : undefined;
-    const reply = basic ?? direct?.read(context) ?? (simple ? await this.forecast?.answer(question) : undefined);
+    const care = simple && !basic ? conversationStep(question, history, context) : undefined;
+    const planning = simple && !basic && (!direct || direct === available.datePlan || direct === available.celebration)
+      ? await this.forecast?.plan(context, history) : undefined;
+    const reply = basic ?? care?.reply ?? planning?.reply ?? (care?.instruction && direct === available.repair ? undefined : direct?.read(context));
     if (reply) {
-      const answer: ContextualModelResponse = { reply, mood: direct?.mood ?? 'Happy' };
+      const turns = planning?.turns ?? care?.turns ?? 0;
+      const usesProfile = Boolean(context.shared && (direct || planning));
+      const answer: ContextualModelResponse = { reply, mood: care?.reply ? 'Neutral' : direct?.mood ?? 'Happy' };
       return { answer, calls: 0, contextUsed: {
-        profile: !!direct && !!context.shared, match: !!direct && !!match, messageHistory: false, messageCount: 0,
-        chatSession: false, sessionMessageCount: 0,
+        profile: usesProfile, match: !!match && (!!direct || usesProfile), messageHistory: false, messageCount: 0,
+        chatSession: turns > 0, sessionMessageCount: turns,
       } };
     }
 
     progress?.('context');
-    const guide = await this.product(question);
+    const guided = care?.instruction && !/\b(?:OneHook|product|matching|settings|account|subscription|Discover)\b/i.test(question)
+      ? care.instruction : undefined;
+    const guide = guided ? '' : await this.product(question);
     const { prompt, contextUsed } = buildContextualSystemPrompt(
       match, input, excerpts, recentTurns(history), guide, contextLimit, attachments,
     );
     const reference = dateReference(question);
     const catalog = Object.entries(available).map(([name, tool]) => name + ' — ' + tool.description).join('\n');
     const system = prompt + '\n' + [
+      ...(guided ? ['Only if this is a continuation of the current topic, ' + guided + ' A new topic takes priority. Do not use profile details as evidence of feelings.'] : []),
       'Help with matchmaking preferences, first conversations, planning dates, respectful replies, shared goals and couples’ check-ins. Keep responses practical and succinct. Match the member’s language.',
       'Offer warm, non-clinical emotional support. Validate feelings without guessing motives. When there is immediate danger or self-harm risk, prioritize safety and local emergency help. Never encourage dependency, manipulation, pursuing someone who declined or couples exercises in an unsafe situation.',
       'Describe evidence and uncertainty. Never score a person, diagnose, infer consent, or imply you sent a message, booked anything, found actual candidates or updated Discover.',

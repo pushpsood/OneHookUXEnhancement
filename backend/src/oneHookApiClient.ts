@@ -15,7 +15,7 @@ import type { RequestSigner } from './oneHookDataClient';
  *    `timeoutMs`; tests inject a fake `fetchImpl`. One attempt only: the callers decide what a failure means.
  *
  * The contract test (`__tests__/apiContract.test.ts`) fails on any other outbound HTTP call, and on an SDK
- * operation this service calls that is not an `auth: iam` operation of the backend manifest.
+ * operation outside the IAM contract or the three member-authorized read operations in discoveryReview.
  */
 export interface OneHookApiOptions {
   /** The backend base URL (custom domain or execute-api URL including the stage). */
@@ -64,6 +64,7 @@ export function createOneHookApiClient({ baseUrl, signer, timeoutMs, fetchImpl =
       async handle(request: HttpRequest) {
         const response = await fetchImpl(urlOf(request).toString(), {
           method: request.method,
+          redirect: 'error',
           headers: request.headers,
           ...(request.body !== undefined && request.body !== null ? { body: request.body as string } : {}),
           signal: AbortSignal.timeout(timeoutMs),

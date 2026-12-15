@@ -118,6 +118,11 @@ test('live release verification', { timeout: 300_000 }, async t => {
       assert.equal((await post()).reply, first.reply);
       assert.equal((await request(path, 200, undefined, owner)).session.messageCount, 2);
       await request(path, 404, undefined, other);
+      const scoped = { sessionOptions: { persist: true, sessionId: key } };
+      const initial = await say('Plan a quiet date', scoped);
+      assert.match(initial.reply, /city or town/);
+      const follow = await say('Kyoto, Japan', scoped);
+      assert.ok(follow.contextUsed.chatSession && /Kyoto/.test(follow.reply) && /geonames.org/.test(follow.reply));
     } finally {
       await request(path, 204, undefined, owner, { method: 'DELETE' });
     }

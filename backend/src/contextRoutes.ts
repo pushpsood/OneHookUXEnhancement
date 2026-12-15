@@ -9,6 +9,7 @@ import { MessageCertificateError, MessageCertificateKeysUnavailableError } from 
 import type { ChatSessionDetail, MrOneHookPlan } from './generated/mrOneHookModels';
 import { MatchContextAccessError, MatchContextUnavailableError } from './oneHookDataClient';
 import { createPrincipalRateLimiter, pathParam, idempotencyKeyOf, requestIdFor, resolveEntitlement } from './memberRouting';
+import { gammaDiscoveryReview } from './agent/discoveryReview';
 import { CityForecast } from './knowledge/forecast';
 import { OneHookAgent } from './agent/orchestrator';
 import { turnChannel } from './agent/channel';
@@ -61,6 +62,8 @@ export function createContextualRouter(
   const planOf = (req: Request) => resolveEntitlement(config, services.pro, req.auth!.subject, req.auth!.membership);
   const policyOf = (plan: MrOneHookPlan): ChatSessionPlanPolicy | undefined => config.sessionPlanPolicies[plan];
 
+  const turnServices = config.stage === 'gamma' && config.authIssuer.includes('cognito-idp.')
+    ? { ...services, reviewDiscovery: services.reviewDiscovery ?? gammaDiscoveryReview() } : services;
   const agent = new OneHookAgent(services.model ?? new AzureChatModel(services.client, services.deployment), services.productContextProvider,
     undefined, 12_000, config.stage === 'gamma' ? new CityForecast() : undefined);
 
@@ -84,7 +87,7 @@ export function createContextualRouter(
       const channel = turnChannel(req, res);
       try {
         const { plan } = await planOf(req);
-        const result = await runTurn(config, services, agent, {
+        const result = await runTurn(config, turnServices, agent, {
           progress: channel.progress, subject: req.auth!.subject, requestId, plan, input, retryable: !!idempotencyKeyOf(req),
           memberToken: (req.headers.authorization ?? '').slice('Bearer '.length).trim(),
         });

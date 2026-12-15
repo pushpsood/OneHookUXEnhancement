@@ -78,7 +78,13 @@ export const tools = {
   preferences: {
     description: 'Help the member clarify what they want before changing Discover.',
     direct: /^(?:help me )?(?:refine my matches|improve my matches|define my dating preferences)[.!?]?$/i,
-    read: () => 'Think of a day you’d enjoy sharing. What would you do? How often would you like to talk? What are you looking for long term? Pick the one thing that matters most. To update Discover, ask me directly, for example “Find me someone who loves hiking and books.”',
+    read: ({ personal, shared }) => {
+      const topic = personal?.interests?.[0];
+      if (shared) return 'This is a connection chat. Use personal chat to review your own Discover settings.';
+      const prompt = topic ? 'You saved ' + topic + ' as a personal interest. If you also want that in Discover, type “Find me someone who enjoys ' + topic + '”.' :
+        'What would you enjoy doing together? Type “Find me someone who enjoys” followed by the interests you want to share.';
+      return prompt + ' I’ll show you a preview before changing Discover.';
+    },
   },
   repair: {
     direct: /^(?:help me apologi[sz]e|draft an apology|how do i say sorry)[.!?]?$/i,

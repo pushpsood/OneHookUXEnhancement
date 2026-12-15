@@ -1,6 +1,7 @@
 import type { ContextualChatInput } from '../contextTypes';
 import type { MrOneHookPlan } from '../generated/mrOneHookModels';
 import type { ChatSession } from '../plaintextChatSessionStore';
+import { reviewQuestion } from './discoveryReview';
 import { memoryCommand } from './memory';
 import type { TurnServices } from './runTurn';
 import { Refusal } from './turnContext';
@@ -9,7 +10,7 @@ import { Refusal } from './turnContext';
 // appending a session turn, evicting chat history or charging the daily quota.
 export async function memberControl(
   input: ContextualChatInput, subject: string, plan: MrOneHookPlan, session: ChatSession | undefined,
-  services: Pick<TurnServices, 'memory' | 'actions' | 'suggestionRecorder'>,
+  services: Pick<TurnServices, 'memory' | 'actions' | 'suggestionRecorder' | 'reviewDiscovery'>, memberToken?: string,
 ): Promise<string | undefined> {
   if (input.contextRequestId || input.attachmentIds.length) return;
   const message = input.message;
@@ -28,6 +29,10 @@ export async function memberControl(
     return services.memory.control(subject, command);
   }
   if (input.matchId) return;
+  if (memberToken && services.reviewDiscovery && reviewQuestion.test(message)) {
+    return services.reviewDiscovery({ userId: subject, idToken: memberToken }).catch(() =>
+      "I couldn’t verify your Discover settings right now. Check your current status in Discover. Nothing was changed.");
+  }
   if (/^(?:what can you do|help|show me what you can do)[?.!]?$/i.test(message)) {
     return 'Try “Plan a date in Mumbai”, “Give me an icebreaker”, “Weekly check-in” or “Help me reflect”. Ask about OneHook or say “Is my matching on?” to check your account. Say “Memory help” to personalize suggestions. In a saved chat, say “Rate last reply helpful” or “Rate last reply unhelpful”.';
   }

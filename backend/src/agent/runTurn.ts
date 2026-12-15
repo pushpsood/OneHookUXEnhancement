@@ -11,6 +11,7 @@ import type { Progress } from './channel';
 import type { OneHookAgent } from './orchestrator';
 import { urgentSupport } from './support';
 import type { MemberMemory } from './memory';
+import type { DiscoveryReview } from './discoveryReview';
 import { memberControl } from './memberControls';
 import { decision, type ActionStore } from './actions';
 import { applySuggestion, discoverRequest, outcomes } from './discover';
@@ -28,6 +29,7 @@ export interface TurnServices {
   journal?: TurnJournal;
   actions?: ActionStore;
   memory?: MemberMemory;
+  reviewDiscovery?: DiscoveryReview;
 }
 
 interface Turn {
@@ -110,7 +112,7 @@ export async function runTurn(
     if ((input.contextRequestId || command) && !services.actions) throw new Refusal(503, 'ACTIONS_NOT_CONFIGURED');
     if (input.contextRequestId && !match?.messageHistoryAllowed) throw new Refusal(403, 'MESSAGE_CONTEXT_NOT_ALLOWED');
     const personal = !input.matchId && !input.contextRequestId && !input.attachmentIds.length;
-    const reply = await memberControl(input, subject, plan, session, services);
+    const reply = await memberControl(input, subject, plan, session, services, memberToken);
     if (reply) {
       committed = true;
       const { answer, contextUsed } = localAnswer(reply);

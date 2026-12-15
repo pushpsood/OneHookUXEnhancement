@@ -1,24 +1,21 @@
-import { dateReference } from './dates';
+import type { ToolContext } from '../agent/capabilities';
+import type { ChatSessionMessage } from '../plaintextChatSessionStore';
+import { planningRequest } from './dateIntent';
+import { label, type City } from './geography';
+import { outing } from './outings';
 
-// The only keys that can cross the public data boundary. City centres are
-// constants. Never derive a request from device coordinates or profile fields.
-const locations = {
-  Delhi: '28.6139&lon=77.209', Mumbai: '19.076&lon=72.8777', Bengaluru: '12.9716&lon=77.5946',
-  Hyderabad: '17.385&lon=78.4867', London: '51.5072&lon=-0.1276', Chennai: '13.0827&lon=80.2707',
-  Pune: '18.5204&lon=73.8567', Kolkata: '22.5726&lon=88.3639', Jaipur: '26.9124&lon=75.7873',
-  'New York': '40.7128&lon=-74.006', Singapore: '1.3521&lon=103.8198', Dubai: '25.2048&lon=55.2708',
-};
-type City = keyof typeof locations;
-const zones: Partial<Record<City, string>> = {
-  London: 'Europe/London', 'New York': 'America/New_York', Dubai: 'Asia/Dubai', Singapore: 'Asia/Singapore',
-};
 const hour = 3600000;
 const endpoint = 'https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=';
 type Reader = (city: City) => Promise<Response>;
+function coordinates(city: City) {
+  if (!Number.isFinite(city.lat) || !Number.isFinite(city.lon) || Math.abs(city.lat) > 90 || Math.abs(city.lon) > 180) {
+    throw Error('Invalid city centre');
+  }
+  return city.lat.toFixed(4) + '&lon=' + city.lon.toFixed(4);
+}
 
 export async function requestCity(city: City, transport: typeof fetch = fetch) {
-  if (!Object.hasOwn(locations, city)) throw new Error('Unsupported city');
-  return transport(endpoint + locations[city], {
+  return transport(endpoint + coordinates(city), {
     headers: { 'User-Agent': 'MrOneHook/1.0 https://onehook.club/', Accept: 'application/json' },
     redirect: 'error', credentials: 'omit', signal: AbortSignal.timeout(2400),
   });
@@ -35,7 +32,7 @@ function parse(data: unknown, expires: number): Forecast {
     throw new Error('Invalid forecast');
   }
   const hours: Hour[] = [];
-  for (const item of timeseries.slice(0, 24)) {
+  for (const item of timeseries.slice(0, 52)) {
     const at = timestamp(fields(item).time);
     const row = fields(fields(item).data);
     const degrees = fields(fields(row.instant).details).air_temperature;
@@ -68,44 +65,97 @@ async function read(response: Response) {
   }
 }
 
+// Select hourly samples by local calendar, including half-hour zones and DST transitions.
+function target(details: string, zone: string, now: number) {
+  const parts = new Intl.DateTimeFormat('en-GB', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  const local = (epoch: number) => {
+    const values = Object.fromEntries(parts.formatToParts(epoch).map(p => [p.type, Number(p.value)]));
+    return Date.UTC(values.year!, values.month! - 1, values.day!, values.hour!, values.minute!);
+  };
+  const current = local(now);
+  const when = details.toLowerCase().match(/\b(?:today|tonight|tomorrow|now)\b/g)?.at(-1);
+  const at = [...details.matchAll(/\bat (\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/gi)].at(-1);
+  const period = details.toLowerCase().match(/\b(?:morning|afternoon|evening|night|tonight)\b/g)?.at(-1);
+  if (!at && !period && (!when || when === 'now' || when === 'today')) return { epoch: now, localHour: new Date(current).getUTCHours() };
+  const h = at ? Number(at[1]) : period === 'morning' ? 10 : period === 'afternoon' ? 15 : period ? 19 : 12;
+  const minutes = Number(at?.[2] ?? 0);
+  if (h > 23 || minutes > 59 || (at?.[3] && (h > 12 || h < 1))) return;
+  const localHour = at?.[3] ? h % 12 + (at[3].toLowerCase() === 'pm' ? 12 : 0) : h;
+  const day = 24 * hour;
+  const expected = current - (current % day) + (when === 'tomorrow' ? day : 0) + localHour * hour + minutes * 60000;
+  let epoch = now + expected - current;
+  epoch += expected - local(epoch);
+  if (local(epoch) !== expected || epoch < now - 60000) return;
+  return { epoch, localHour };
+}
+
 export class CityForecast {
-  private cache = new Map<City, { until: number; result: Promise<Forecast | undefined> }>();
+  private cache = new Map<string, { until: number; result: Promise<Forecast | undefined> }>();
+  private starts: number[] = [];
+  private backoff = 0;
   constructor(private readonly load: Reader = requestCity, private readonly now = Date.now) {}
 
   private current(city: City) {
-    const cached = this.cache.get(city);
-    if (cached && this.now() < cached.until) return cached.result;
-    const result = this.load(city).then(read).catch(() => undefined);
+    const key = coordinates(city);
+    const cached = this.cache.get(key);
+    const now = this.now();
+    if (cached && now < cached.until) return cached.result;
+    this.starts = this.starts.filter(value => value > now - 1000);
+    // Cap outbound traffic and memory per worker. A saturated provider degrades the forecast alone.
+    if (this.backoff > now || this.starts.length >= 4) return;
+    this.starts.push(now);
+    if (this.cache.size >= 512) this.cache.delete(this.cache.keys().next().value!);
+    const result = this.load(city).then(response => {
+      if (response.status === 429 || response.status === 503) {
+        const delay = response.headers.get('retry-after');
+        this.backoff = Math.max(this.backoff, this.now() + 60000,
+          (delay && /^\d+$/.test(delay) ? this.now() + +delay * 1000 : timestamp(delay)) || 0);
+      }
+      return read(response);
+    }).catch(() => undefined);
     const item = { until: Infinity, result };
-    this.cache.set(city, item);
-    void result.then(report => {
-      item.until = Math.max(this.now() + 60000, report?.expires || 0);
-    });
+    this.cache.set(key, item);
+    void result.then(report => { item.until = Math.max(this.now() + 60000, report?.expires || 0); });
     return result;
   }
 
-  async answer(question: string) {
-    const request = /^(?:(?:(?:what(?: is|['’]s) (?:the )?)?(?:weather|forecast)(?: like)? in (.+?)(?: (?:right )?now)?)|(?:plan (?:a |our )?date in (.+?) (?:right )?now))[.?!]?$/i.exec(question.trim());
+  async plan(context: ToolContext, history: ChatSessionMessage[]) {
+    const request = planningRequest(context.question, history);
     if (!request) return;
-    const target = (request[1] ?? request[2])!.toLowerCase().replace(/^new delhi$/, 'delhi').replace(/^bangalore$/, 'bengaluru');
-    const city = (Object.keys(locations) as City[]).find(key => key.toLowerCase() === target);
-    if (!city) return;
-    const report = await this.current(city);
-    const now = this.now();
-    const slot = report?.hours.find(h => h.at <= now && now < h.at + hour);
-    const inside = 'Try an indoor café date. Each pick a favourite song and share the story behind it.';
-    if (!slot || !report || !(report.updated <= now + 60000 && now - report.updated <= 9 * hour)) {
-      return 'I couldn’t verify the current forecast for ' + city + '. ' + (request[2] ? inside : 'Please check a local weather service.');
+    const { kind, turns, details } = request;
+    if (!request.city) {
+      const interest = context.shared?.interests[0] ?? context.personal?.interests?.[0];
+      const lead = kind === 'date' && interest ? 'Let’s build around ' + interest + '. ' : '';
+      return { turns, reply: lead + 'Which city or town should I use? You can include the region, time and anything you want to avoid.' };
     }
-    const time = new Intl.DateTimeFormat('en-GB', { timeZone: zones[city] ?? 'Asia/Kolkata',
+    if ('options' in request.city) {
+      const choices = request.city.options;
+      return { turns, reply: choices.length ? 'Which place did you mean? Reply with the city and region.\n\n' + choices.join('\n') :
+        'I couldn’t identify that location. Try a city or town with its region and country, or a nearby larger town. I haven’t checked a forecast.' };
+    }
+    const city = request.city.city;
+    const moment = target(details, city.zone, this.now());
+    if (!moment) return { turns, reply: 'What upcoming local time in ' + city.name + ' should I use? Try “tomorrow at 6 pm”.' };
+    const timed = kind === 'weather' || /\b(?:now|tonight|today|tomorrow|at \d|this evening|this morning|this afternoon)\b/i.test(details);
+    const report = timed ? await this.current(city) : undefined;
+    const slot = report?.hours.find(h => h.at <= moment.epoch && moment.epoch < h.at + hour);
+    const fresh = slot && report && report.updated <= this.now() + 60000 && this.now() - report.updated <= 9 * hour;
+    const time = new Intl.DateTimeFormat('en-GB', { timeZone: city.zone,
       day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
-    const reference = dateReference(city);
-    const idea = slot.rain >= 0.5 || slot.degrees >= 32 || slot.degrees < 8 ? inside
-      : reference ? reference.name + ' — ' + reference.idea + ' Check access and hours. ' + reference.url
-        : 'Consider a short walk in a public park and swap stories about your favourite places.';
-    return city + ' · Hourly forecast from ' + time.format(slot.at) + ' local time. ' + Math.round(slot.degrees)
+    const sky = fresh ? 'Hourly forecast from ' + time.format(slot.at) + ' local time. ' + Math.round(slot.degrees)
       + '°C and ' + slot.rain + ' mm of precipitation forecast over the hour.'
-      + (request[2] ? '\n\n' + idea : '') + '\n\nAdapted from MET Norway · updated ' + time.format(report.updated)
-      + ' local time\n' + endpoint + locations[city] + '\nCC BY 4.0 · https://creativecommons.org/licenses/by/4.0/';
+      : timed ? 'I couldn’t verify the forecast for that hour.' : '';
+    const night = timed && (moment.localHour >= 21 || moment.localHour < 6);
+    const shelter = !!fresh && (slot.rain >= 0.5 || slot.degrees >= 32 || slot.degrees < 8);
+    const plan = kind === 'date' ? outing(city, details, context, shelter, night) : '';
+    const credit = 'GeoNames · https://www.geonames.org/' + city.id +
+      (fresh ? '\nAdapted from MET Norway · updated ' + time.format(report.updated) + ' local time\n' + endpoint + coordinates(city) : '') +
+      '\nCC BY 4.0 · https://creativecommons.org/licenses/by/4.0/';
+    return { turns, reply: [[label(city), sky].filter(Boolean).join(' · '), plan, credit].filter(Boolean).join('\n\n') };
+  }
+
+  async answer(question: string) {
+    return (await this.plan({ question, shared: undefined }, []))?.reply;
   }
 }

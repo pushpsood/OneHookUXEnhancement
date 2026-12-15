@@ -74,7 +74,7 @@ test('(a) every registered Express route is a MrOneHookService operation, and ev
 
 // ── (b) Outbound calls ────────────────────────────────────────────────────────
 
-test('(b) every call to the OneHook backend goes through the generated client, and is an auth: iam operation', () => {
+test('(b) SDK calls use IAM except for the member’s three read-only Discover checks', () => {
   const { calls, problems } = scanSdkCalls(productionSources());
   assert.deepEqual(problems, [], 'outbound HTTP that is not a generated-client call');
   const notIam: string[] = [];
@@ -82,12 +82,18 @@ test('(b) every call to the OneHook backend goes through the generated client, a
   for (const call of calls) {
     const op = API_OPERATIONS.find((o) => o.operationId === call.operationId);
     if (!op) notIam.push(`${call.operationId} (${call.file}:${call.line}): not a OneHookService operation`);
+    else if (call.file === 'src/agent/discoveryReview.ts') {
+      assert.ok(['GetState', 'GetPreferences', 'GetSuggestions'].includes(op.operationId));
+      assert.equal(op.method, 'GET');
+      assert.equal(op.auth, 'cognito');
+      found.add(op.operationId);
+    }
     else if (op.auth !== 'iam') notIam.push(`${call.operationId} (${call.file}:${call.line}): auth: ${op.auth}`);
     else found.add(op.operationId);
   }
   assert.deepEqual(notIam, []);
   // The scan must still see the known calls; an empty result would pass the check above vacuously.
-  for (const operationId of ['GetAiContextMatch', 'GetInternalMatchingStatus', 'RecordSuggestionInternal',
+  for (const operationId of ['GetState', 'GetPreferences', 'GetSuggestions', 'GetAiContextMatch', 'GetInternalMatchingStatus', 'RecordSuggestionInternal',
     'GetInternalMembership', 'ConfirmMrOneHookProHandover', 'GetMessageCertificateKeys']) {
     assert.ok(found.has(operationId), `outbound call ${operationId} not found by the scan`);
   }
