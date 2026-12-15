@@ -76,6 +76,12 @@ Generate a fresh UUID `Idempotency-Key` for each new turn. After a transport fai
 | 409 `TURN_KEY_REUSED` | A different request used this key. Fix the client key mapping. |
 | 409 `TURN_ALREADY_COMPLETED` | The answer cannot be replayed, for example an unsaved or deleted turn. Refresh the session or Discover before taking further action. |
 
+## Current public information
+
+In gamma, “Weather in London” and “Plan a date in Delhi now” use the current hourly forecast. The city must be explicit. Supported locations are Delhi, Bengaluru, Mumbai, Hyderabad, London, Chennai, Pune, Kolkata, Jaipur, New York, Singapore and Dubai. City centres are fixed. The request contains no profile, message, device location or member credential. The service coalesces concurrent requests per city, respects HTTP expiry, validates units and freshness and gives a local alternative during outages. It never treats forecasts as observed conditions or venue availability.
+
+Forecasts are adapted from [MET Norway Locationforecast](https://api.met.no/weatherapi/locationforecast/2.0/documentation) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The displayed temperature is rounded. Each answer links to the underlying data. The [public adapter](../backend/src/knowledge/forecast.ts) is independent of the OneHook AWS client.
+
 ## Progress in a client
 
 The [gamma guide](https://chatbot.gamma.onehook.club/guide/) is the public product chat. It uses no member token. Its [browser reader](../backend/src/static/guide/stream.mjs) works with either chat POST. The host controls authentication and retries. For a signed-in request keep using the existing ID token, body and idempotency key.

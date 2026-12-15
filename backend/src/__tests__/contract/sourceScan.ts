@@ -375,7 +375,7 @@ function escapeRe(s: string): string {
 }
 
 /**
- * The one production file allowed to call `fetch`: the transport of the generated OneHook client. It sends
+ * The OneHook API transport allowed to call `fetch`: the transport of the generated OneHook client. It sends
  * the request the SDK serialized from the model; it never builds a URL or a body itself.
  */
 export const SDK_TRANSPORT_FILE = 'src/oneHookApiClient.ts';
@@ -418,6 +418,10 @@ export function scanSdkCalls(files: SourceFile[]): { calls: FoundSdkCall[]; prob
     if (file !== SDK_TRANSPORT_FILE) {
       for (const alias of aliases) {
         for (const m of lx.skel.matchAll(new RegExp(`(?<![\\w$.])${escapeRe(alias)}\\s*\\(|\\.${escapeRe(alias)}\\s*\\(`, 'g'))) {
+          // Only the fixed public forecast request is allowed outside the Smithy transport.
+          if (file === 'src/knowledge/forecast.ts' && alias === 'transport'
+            && text.startsWith('transport(endpoint + locations[city], {', m.index!)
+            && text.includes("const endpoint = 'https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=';")) continue;
           problems.push({ file, line: lineOf(text, m.index!), reason: `\`${alias}(...)\` outside ${SDK_TRANSPORT_FILE}: call the service through its generated client` });
         }
       }

@@ -9,6 +9,7 @@ import { MessageCertificateError, MessageCertificateKeysUnavailableError } from 
 import type { ChatSessionDetail, MrOneHookPlan } from './generated/mrOneHookModels';
 import { MatchContextAccessError, MatchContextUnavailableError } from './oneHookDataClient';
 import { createPrincipalRateLimiter, pathParam, idempotencyKeyOf, requestIdFor, resolveEntitlement } from './memberRouting';
+import { CityForecast } from './knowledge/forecast';
 import { OneHookAgent } from './agent/orchestrator';
 import { turnChannel } from './agent/channel';
 import { AzureChatModel, type ChatModel } from './agent/model';
@@ -60,7 +61,8 @@ export function createContextualRouter(
   const planOf = (req: Request) => resolveEntitlement(config, services.pro, req.auth!.subject, req.auth!.membership);
   const policyOf = (plan: MrOneHookPlan): ChatSessionPlanPolicy | undefined => config.sessionPlanPolicies[plan];
 
-  const agent = new OneHookAgent(services.model ?? new AzureChatModel(services.client, services.deployment), services.productContextProvider);
+  const agent = new OneHookAgent(services.model ?? new AzureChatModel(services.client, services.deployment), services.productContextProvider,
+    undefined, 12_000, config.stage === 'gamma' ? new CityForecast() : undefined);
 
   router.post(
     '/api/member/product-connection-chat',

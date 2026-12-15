@@ -6,6 +6,7 @@ import type { Progress } from './channel';
 import type { ChatModel } from './model';
 import { productAnswer } from '../knowledge/product';
 import type { Preferences } from './memory';
+import type { CityForecast } from '../knowledge/forecast';
 import { dateReference } from '../knowledge/dates';
 
 export interface AgentInput {
@@ -38,6 +39,7 @@ export class OneHookAgent {
     private readonly product: (query: string) => Promise<string>,
     private readonly registry: ReadRegistry = tools,
     private readonly timeoutMs = 12_000,
+    private readonly forecast?: Pick<CityForecast, 'answer'>,
   ) {}
 
   async run({ input, match, history, excerpts, attachments, contextLimit, preferences, progress }: AgentInput) {
@@ -50,7 +52,7 @@ export class OneHookAgent {
       .filter(([, tool]) => !tool.requiresPair || !!match));
     const basic = simple ? productAnswer(question) : undefined;
     const direct = simple && !basic ? Object.values(available).find(tool => tool.direct?.test(question)) : undefined;
-    const reply = basic ?? direct?.read(context);
+    const reply = basic ?? direct?.read(context) ?? (simple ? await this.forecast?.answer(question) : undefined);
     if (reply) {
       const answer: ContextualModelResponse = { reply, mood: direct?.mood ?? 'Happy' };
       return { answer, calls: 0, contextUsed: {

@@ -128,6 +128,16 @@ test('live release verification', { timeout: 300_000 }, async t => {
     const support = await say('I am afraid of my partner', { sessionOptions: { persist: true } });
     assert.ok(!support.session && !support.matchSuggestion && /safe right now/i.test(support.reply));
   });
+  await t.test('date weather is attributed with an explicit outage fallback', async () => {
+    const result = await say('Plan a date in Delhi now');
+    assert.ok(!result.session && !result.matchSuggestion);
+    if (result.reply.includes('couldn’t verify')) {
+      assert.doesNotMatch(result.reply, /°C|mm of precipitation/);
+      console.log('Forecast unavailable. Fallback verified.');
+    } else {
+      assert.match(result.reply, /Delhi.*°C.*MET Norway.*api\.met\.no/s);
+    }
+  });
   await t.test('AI drafts a reply for the test pair without writing a preference', async () => {
     const answer = await say('Draft one short, respectful invitation to coffee. Use only the details in this question.', { matchId: pair });
     assert.ok(answer.contextUsed.match && /coffee/i.test(answer.reply) && !answer.matchSuggestion && !answer.session);
