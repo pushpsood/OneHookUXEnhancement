@@ -4,6 +4,7 @@ import type { AzureOpenAI } from 'openai';
 import type { ContextualFeatureConfig } from './contextConfig';
 import { createContextualRouter, type ContextualServices } from './contextRoutes';
 import { isAttachmentUpload, isChatTurn } from './attachmentRoutes';
+import { productAnswer } from './knowledge/product';
 import { parseContextualModelResponse } from './contextPrompt';
 import type { PublicChatMessage, PublicProductChatRequestContent } from './generated/mrOneHookModels';
 
@@ -126,7 +127,13 @@ export function createApp(options: AppOptions): Express {
         res.status(400).json({ error: 'Invalid messages array.' });
         return;
       }
-      const guide = await publicChat.productContextProvider(messages.at(-1)!.content);
+      const question = messages.at(-1)!.content;
+      const direct = productAnswer(question);
+      if (direct) {
+        res.json({ reply: direct, mood: 'Happy' });
+        return;
+      }
+      const guide = await publicChat.productContextProvider(question);
       const optionalText = (value: unknown) => typeof value === 'string' ? value.trim().slice(0, 100) : undefined;
       const preferences = {
         gender: optionalText(userDemographics?.gender),

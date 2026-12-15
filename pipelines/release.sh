@@ -4,7 +4,11 @@ stage=${1:?stage required}
 artifact=${2:?release directory required}
 case "$stage" in
   gamma) group=onehook-chatbot-rg; expected=onehook-chatbot-api ;;
-  prod) group=onehook-chatbot-prod-rg; expected=onehook-chatbot-api-prod ;;
+  prod)
+    [[ "${BUILD_REASON:-}" = Manual ]] || { echo "Production requires an explicitly queued release"; exit 3; }
+    group=onehook-chatbot-prod-rg
+    expected=onehook-chatbot-api-prod
+    ;;
   *) exit 2 ;;
 esac
 [[ "${BUILD_SOURCEBRANCH:-}" = refs/heads/main && "${BUILD_REASON:-}" != PullRequest ]] || exit 3

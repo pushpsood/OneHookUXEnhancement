@@ -21,12 +21,10 @@ onehook_chat_api_url     = "https://jdzgd8wvc1.execute-api.ap-south-1.amazonaws.
 message_certificate_jwks = ""
 
 # AWS federation: the role is created by OneHookBackend CDK (Matching stack); the Entra audience app
-# registration is managed here, adopting the one that already existed.
-onehook_data_api_aws_role_arn      = "arn:aws:iam::627367419734:role/OneHook-MrOneHook-gamma-Role"
-aws_federation_enabled             = true
-aws_audience_display_name          = "onehook-aws-aicontext-audience"
-aws_audience_import_object_id      = "13d5115f-d20a-47c5-a730-94ffb54e2c2e"
-aws_audience_import_identifier_uri = "api://8a078d5e-ad9d-4156-b89d-419871233992"
+# registration is managed separately in infra/identity. Keep the URI in sync with its output.
+onehook_data_api_aws_role_arn = "arn:aws:iam::627367419734:role/OneHook-MrOneHook-gamma-Role"
+aws_federation_enabled        = true
+aws_web_identity_audience     = "api://8a078d5e-ad9d-4156-b89d-419871233992"
 
 # Account deletion: UserDeleted reaches this queue (created next to the role by the Matching stack) and
 # the backend erases the member's AI sessions and quota ledger. Same account and region as the role

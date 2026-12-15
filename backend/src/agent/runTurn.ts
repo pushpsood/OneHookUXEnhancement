@@ -110,8 +110,10 @@ export async function runTurn(
         { userId: subject, idToken: memberToken }, suggestion);
       answer.reply = text.reply = applied.reply;
       outcome = { matchSuggestion: applied.matchSuggestion };
-    } else if (proposed && !input.matchId) {
-      answer.reply = text.reply = 'I haven’t changed Discover. Tell me directly what you’d like, for example “Find me someone who enjoys hiking.”';
+    } else if (proposed) {
+      answer.reply = text.reply = input.matchId
+        ? 'I haven’t changed Discover. Ask me in a separate chat without a connection if you’d like to update your preferences.'
+        : 'I haven’t changed Discover. Tell me directly what you’d like, for example “Find me someone who enjoys hiking.”';
     }
     const { storedSession, evictedSessionIds } = await saveTurn(store, services.attachments?.store,
       subject, requestId, input, sessionPolicy, answer, attachments);

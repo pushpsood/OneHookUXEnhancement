@@ -10,10 +10,6 @@ terraform {
       source  = "hashicorp/random"
       version = "~> 3.0"
     }
-    azuread = {
-      source  = "hashicorp/azuread"
-      version = "~> 3.0"
-    }
     azapi = {
       source  = "Azure/azapi"
       version = "~> 2.0"
@@ -37,43 +33,12 @@ provider "azurerm" {
   storage_use_azuread = true
 }
 
-provider "azuread" {}
-
 provider "azapi" {}
 
-# ── AWS federation (Mr OneHook -> OneHook AWS) ─────────────────────────────────
-# The App Service's managed identity requests an Entra token for THIS app registration's identifier URI
-# and exchanges it in AWS (IAM OIDC provider + OneHook-MrOneHook-<stage>-Role, both in OneHookBackend CDK)
-# for short-lived credentials. The registration is managed here, not by hand; gamma's pre-existing one is
-# adopted with the import block below (aws_audience_import_object_id), never re-created.
-resource "azuread_application_registration" "aws_audience" {
-  for_each     = var.aws_federation_enabled ? toset(["main"]) : toset([])
-  display_name = var.aws_audience_display_name
-  # v1 tokens: issuer https://sts.windows.net/<tenant>/, which is what the AWS IAM OIDC provider trusts.
-  # v2 would change the issuer and break the federation.
-  requested_access_token_version = 1
-}
-
-resource "azuread_application_identifier_uri" "aws_audience" {
-  for_each       = azuread_application_registration.aws_audience
-  application_id = each.value.id
-  identifier_uri = "api://${each.value.client_id}"
-}
-
-import {
-  for_each = var.aws_audience_import_object_id == "" ? toset([]) : toset(["main"])
-  to       = azuread_application_registration.aws_audience[each.key]
-  id       = "/applications/${var.aws_audience_import_object_id}"
-}
-
-import {
-  for_each = var.aws_audience_import_object_id == "" ? toset([]) : toset(["main"])
-  to       = azuread_application_identifier_uri.aws_audience[each.key]
-  id       = "/applications/${var.aws_audience_import_object_id}/identifierUris/${base64encode(var.aws_audience_import_identifier_uri)}"
-}
-
+# The directory-level AWS audience registration lives in infra/identity.
+# Ordinary App Service releases consume its public URI without Microsoft Graph permissions.
 locals {
-  aws_web_identity_audience = var.aws_federation_enabled ? azuread_application_identifier_uri.aws_audience["main"].identifier_uri : ""
+  aws_web_identity_audience = var.aws_federation_enabled ? var.aws_web_identity_audience : ""
 }
 
 resource "azurerm_resource_group" "rg" {
@@ -191,13 +156,13 @@ resource "azurerm_storage_management_policy" "session_retention" {
 }
 
 locals {
-  # Pinned deployer principal (the GitHub Actions OIDC service principal) so a local operator run
+  # Keep the existing storage principal pinned so a local operator run
   # produces the same plan as CI instead of re-pointing this role at whoever ran terraform.
   deployer_principal_id = coalesce(var.deployer_principal_id, data.azurerm_client_config.current.object_id)
   custom_domain_enabled = var.custom_domain != "" && var.custom_domain_enabled
 }
 
-# Grant the deploying service principal (GitHub Action OIDC) contributor access
+# Existing storage assignment. Independent of pipeline authentication.
 resource "azurerm_role_assignment" "storage_contributor" {
   scope                = azurerm_storage_account.storage.id
   role_definition_name = "Storage Blob Data Contributor"
@@ -293,7 +258,7 @@ resource "azurerm_linux_web_app" "app" {
     application_stack {
       node_version = "24-lts"
     }
-    # Codified here because azure/webapps-deploy sets it; leaving it out makes every plan drift.
+    # Deployments provide a production-only ZIP with the compiled Node application.
     app_command_line                  = "npm start"
     minimum_tls_version               = "1.2"
     health_check_path                 = "/health"

@@ -4,7 +4,10 @@ This repository is the backend of **Mr OneHook**, the OneHook chat assistant. It
 service (`backend/`) on **Azure App Service** that answers with an **Azure OpenAI** chat deployment
 (Terraform deploys `gpt-4o` model version `2024-11-20`; the backend calls it with API version
 `2024-02-15-preview` and JSON response format). Infrastructure is **Terraform** (`infra/`), deployed per
-stage (gamma, prod) by **GitHub Actions** that log in to Azure with OIDC, so no deployment keys are stored.
+stage by **[Azure Pipelines](docs/azure-pipelines.md)** using workload identity federation.
+GitHub hosts the source. CI builds once and deploys only gamma. A production run must be explicitly requested and approved.
+
+[How the agent works](docs/agent.md) covers fast local answers, model-assisted turns, verified connection context and the separate Discover write path.
 
 The service's HTTP API is modelled in Smithy as `MrOneHookService` in this repo,
 `sdk/model/mr-onehook.smithy`, and published as the npm package **`onehook-mr-onehook-client`** (see
@@ -185,15 +188,6 @@ sequenceDiagram
     SessionBlob-->>MemberAPI: Bounded prior AI turns
     MemberAPI->>MemberAPI: Verify user and product/match scope binding
   end
-  opt Must tier (free)
-    MemberAPI->>MemberAPI: Take one of today's 10 messages (Table chatquota); 402 when none are left
-  end
-  alt Product context cache is valid
-    MemberAPI->>MemberAPI: Reuse cached CRUX.md
-  else Cache miss or expired
-    MemberAPI->>ProductBlob: Download CRUX.md
-    ProductBlob-->>MemberAPI: Static product context
-  end
   opt ephemeralMessageContext supplied
     opt Certificate keys not cached (10 minutes) or unknown kid
       MemberAPI->>Chat: SigV4 GET /chat/message-certificates/keys
@@ -201,8 +195,20 @@ sequenceDiagram
     end
     MemberAPI->>MemberAPI: Verify every certificate; build excerpts from certified items, only in memory
   end
-  MemberAPI->>AOAI: Send minimized prompt and request structured completion
-  AOAI-->>MemberAPI: Reply or bounded contextRequest
+  opt Must tier (free)
+    MemberAPI->>MemberAPI: Reserve a daily message after authorization and validation
+  end
+  alt Simple supported request
+    MemberAPI->>MemberAPI: Answer locally using a read tool
+  else Model needed
+    MemberAPI->>ProductBlob: Retrieve relevant guide sections on cache miss
+    MemberAPI->>AOAI: Send minimized prompt and request structured completion
+    opt Model selects one allowed read tool
+      MemberAPI->>MemberAPI: Run the read locally
+      MemberAPI->>AOAI: Supply observation and request a final response
+    end
+    AOAI-->>MemberAPI: Reply or bounded contextRequest
+  end
   alt More message context is required
     MemberAPI-->>App: needsMoreContext + requestId + search terms/date range/max messages
     App->>Local: Search locally using bounded contextRequest
@@ -238,13 +244,13 @@ Match-to-match messages never enter this lifecycle. They stay in the app's end-t
 
 ### What Terraform Provisions
 
-All of it is in `infra/main.tf`, one copy per stage (region `southindia` by default).
+The app stack lives in `infra/main.tf`, one copy per stage (region `southindia` by default). The Entra audience has its own Terraform root in `infra/identity`.
 
 | Resource | Purpose |
 |---|---|
 | Resource group | `onehook-chatbot-rg` (gamma) or `onehook-chatbot-prod-rg` (prod) |
 | App Service plan, Linux (`app_service_sku_name`, default `B1`) | Hosts the backend; also runs ffmpeg for video keyframes |
-| Linux web app, Node `20-lts`, system-assigned identity | Runs `npm start`; HTTPS only, TLS 1.2 minimum, health check `/health` (eviction after 5 minutes); app settings listed under [Environment variables](#environment-variables) |
+| Linux web app, Node `24-lts`, system-assigned identity | Runs `npm start`; HTTPS only, TLS 1.2 minimum, health check `/health` (eviction after 5 minutes); app settings listed under [Environment variables](#environment-variables) |
 | Azure OpenAI account (`S0`, local key auth disabled) | Only Entra ID tokens can call it |
 | Model deployment `gpt-4o` (`gpt-4o`, version `2024-11-20`, `Standard`, capacity 10) | Chat completions for both routes |
 | Storage account (`<storage_account_name><6 random chars>`, Standard LRS) | TLS 1.2 minimum, public nested items disabled, shared-key authentication disabled |
@@ -254,7 +260,7 @@ All of it is in `infra/main.tf`, one copy per stage (region `southindia` by defa
 | Table `mronehookpro` (ARM, `azapi`) | Mr OneHook Pro subscriptions, charge/refund ledger, notices and the attachment allowance |
 | Document Intelligence account (`FormRecognizer`, `S0`, local auth disabled; when `document_intelligence_enabled`) | Reads PDF and Office attachments |
 | Speech-to-text deployment (when `openai_transcription_deployment` is set) | Transcribes audio and video attachments |
-| Storage lifecycle policy | Deletes `sessions/`, `session-quotas/` and `attachments/saved/` blobs not modified for `chat_session_max_retention_days` (90) days, and `attachments/pending/` and `attachments/ephemeral/` after 1 day |
+| Storage lifecycle policy | Deletes `sessions/`, `session-quotas/` and `attachments/saved/` blobs not modified for `chat_session_max_retention_days` (90) days, and `turns/`, `attachments/pending/` and `attachments/ephemeral/` after 1 day |
 | Role assignments | App identity: Cognitive Services OpenAI User (OpenAI account), Storage Blob Data Reader (`codecontext`), Storage Blob Data Contributor (`aisessions`), Storage Table Data Contributor (`chatquota`). Deployer principal: Storage Blob Data Contributor on the account |
 | Entra app registration `aws_audience` (when `aws_federation_enabled`) | The audience of the managed-identity token that AWS trusts |
 | Custom hostname binding, App Service managed certificate, SNI binding (when `custom_domain_enabled`) | `chatbot.gamma.onehook.club` / `chatbot.onehook.club` |
@@ -267,8 +273,7 @@ Terraform outputs: `app_service_default_hostname`, `app_service_name`, `storage_
 
 - **No secrets in app settings.** The app reaches Azure OpenAI, Blob and Table Storage with its managed
   identity (`DefaultAzureCredential`); OpenAI key auth and storage shared keys are disabled. AWS credentials
-  are short-lived STS credentials obtained at runtime. GitHub holds only the deploy identity's
-  `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID`.
+  are short-lived STS credentials obtained at runtime. Azure Pipelines requests short-lived tokens from a stage-specific service connection.
 - **Cost limits in code and infrastructure:** the model deployment's capacity is 10; public chat allows
   10 requests per minute per `X-Forwarded-For` value; member routes allow 20 requests per minute per member
   (in memory, per instance); Free plan members get 10 messages per UTC day; Pro file processing has a monthly
@@ -307,10 +312,11 @@ unaffected. The rows hold no message content.
 
 ## Mr OneHook "find me ..." suggestions
 
-When a member asks Mr OneHook to find a kind of person, the model adds an optional `matchSuggestion`
-(`prompt`: a third-person description of who they want, with no physical or sensitive traits;
-`reasoning`: one sentence for the member). The backend records it with
-`POST {ONEHOOK_MATCHING_API_URL}/matching/internal/suggestions`, which needs two proofs:
+A direct request such as “Find me someone who likes hiking and books” can change Discover.
+The model can propose the action. The server derives a fresh preference from recognized topics in the
+current member command. Files, connection turns and context retries cannot trigger a write. Model prose
+never crosses into Matching. The backend calls
+`POST {ONEHOOK_MATCHING_API_URL}/matching/internal/suggestions` with two proofs.
 
 - **Service:** SigV4 with this service's federated AWS role, `OneHook-MrOneHook-<stage>-Role`. OneHookBackend
   CDK creates the role (Matching stack); the IAM OIDC provider for the Entra tenant comes from the
@@ -343,12 +349,12 @@ Matching's `403` body; any other failure, and a deployment without `ONEHOOK_MATC
 and the reasoning to 280. The prompt is never returned, logged or stored here. gamma sets
 `onehook_matching_api_url`; prod leaves it empty.
 
-**Federation is code.** The Entra app registration whose identifier URI is the AWS audience is managed by
-Terraform here (`azuread_application_registration.aws_audience`, v1 tokens because the AWS provider
-trusts the `sts.windows.net` issuer); gamma's pre-existing registration is adopted by an `import` block.
-`terraform output aws_federation` gives the tenant, audience and managed-identity principal id that
-OneHookBackend `infra/config/mr-onehook.ts` must hold. Applying it needs Entra permissions to manage app
-registrations (Application Administrator, or `Application.ReadWrite.OwnedBy` as an owner).
+**AWS federation** uses the Entra registration managed by [infra/identity](infra/identity/main.tf).
+The registration keeps v1 tokens because AWS trusts the `sts.windows.net` issuer. The application
+root consumes its public `identifier_uri` through `aws_web_identity_audience`. Run
+`terraform output aws_federation` in the application root to see the tenant, audience and managed
+identity principal for OneHookBackend `infra/config/mr-onehook.ts`. See the
+[identity lifecycle](docs/azure-pipelines.md#directory-resources).
 
 ## Account deletion (UserDeleted)
 
@@ -363,7 +369,7 @@ waits, AWS SDK v3 `@aws-sdk/client-sqs`) with the same federated role credential
 each message it:
 
 1. deletes every `aisessions` blob of the member: all of `sessions/<sha256(userId)>/`,
-   `session-quotas/<sha256(userId)>.json` and `attachments/{pending,ephemeral,saved}/<sha256(userId)>/`
+   `session-quotas/<sha256(userId)>.json`, `turns/<sha256(userId)>/` and `attachments/{pending,ephemeral,saved}/<sha256(userId)>/`
    (base64url hashes, the same `stableReference` the session store uses), re-listing until each prefix is empty;
 2. deletes the member's `chatquota` partition (`PartitionKey` = hex sha256 of the user id);
 3. deletes the member's Mr OneHook Pro rows (subscription, kept plan, notices, allowance) so nothing can
@@ -469,7 +475,7 @@ carry message certificates get `503`.
 
 ### Prerequisites
 
-- Node.js 20 (CI and App Service use Node 20)
+- Node.js 24 (matches the Azure build and App Service configuration)
 - Azure CLI (`az login`) when exercising real Azure integrations; the backend uses `DefaultAzureCredential`
 - Terraform 1.9+ for infrastructure validation
 
@@ -597,7 +603,7 @@ npm run manifest:sync        # refresh the committed copies after a model change
 `sdk/package.json` from what changed (`sdk/scripts/api-compat.mjs`: breaking = major, addition = minor, else patch; the 2.x line starts with this check), publishes the built package directory (`./build/package`, avoiding `EPRIVATE` errors) with npm OIDC
 trusted publishing, and tags `sdk-v<version>` (published as `onehook-mr-onehook-client@1.0.1`). One-time setup:
 register the repository and `sdk.yml` as a trusted publisher of `onehook-mr-onehook-client` on npmjs.com.
-`deploy.yml` also builds the SDK before the backend tests, so the server is always checked against the
+`azure-pipelines.yml` also builds the SDK before the backend tests, so the server is always checked against the
 model it publishes.
 
 Changing the API: edit `sdk/model/mr-onehook.smithy`, implement the route in `backend/`, run
@@ -664,9 +670,10 @@ enforced.
 ```
 
 This route has no authentication or session persistence and can use only static product context
-(`CRUX.md`). The backend prepends a system prompt for "the OneHook Alien Mascot", which answers only
+(`CRUX.md`). Simple product questions can use reviewed answers immediately. Otherwise the backend prepends a system prompt for "the OneHook Alien Mascot", which answers only
 business, onboarding and value-proposition questions and declines low-level technical questions, then
-sends the client's `messages` array as-is. A successful response is structured as:
+passes up to 12 text messages from the visitor and assistant. The last message must be from the user.
+Client-supplied system messages are rejected. A successful response is structured as:
 
 ```json
 {
@@ -756,7 +763,7 @@ for its length. Certificates and message texts are never logged; a refusal logs 
 **Match-chat files are bound at the chat turn.** The upload (`X-Attachment-Match-Id` and
 `X-Attachment-Message-Id`, both or neither; no certificate header, since a long caption pushed it past Node's
 16 KiB header limit) stores the bytes' SHA-256 and the message id on the attachment record, with no sender.
-The chat turn binds every match-chat id in `attachmentIds` (`contextRoutes.ts`): it needs a verified item for
+The chat turn binds every match-chat id in `attachmentIds` (`agent/turnContext.ts`): it needs a verified item for
 the recorded message from `attachmentCertificates` (1 to 3 certificates; needs `matchId` and `attachmentIds`)
 or `ephemeralMessageContext.certificates`, else `403 MESSAGE_CERTIFICATE_INVALID`; the item must be a file
 kind whose `attachment.sha256` equals the recorded hash, else `400 ATTACHMENT_HASH_MISMATCH`. The sender comes
@@ -850,7 +857,7 @@ The Terraform default `chat_session_plan_policies` (also what gamma uses):
 
 `CHAT_SESSION_PLAN_POLICIES` is that compact JSON; Terraform builds it from the `chat_session_plan_policies` map with snake-case limit fields. Keys that are not a plan, `enabled` other than `true`, and limits outside the backend safety bounds (1-100 sessions, 2-200 messages per session, 1 to `CHAT_SESSION_MAX_RETENTION_DAYS` days) are ignored. `maxMessages` is how many recent turns a session keeps and sends to the model (rounded down to an even number), not a sending limit.
 
-Persistence is opt-in per request. Set `sessionOptions.persist=true` without a `sessionId` to create a session; the response returns `session.sessionId`. Supply that UUID on a later request to continue it (a `sessionId` implies persistence). Send a stable UUID `Idempotency-Key` header when retrying a request: it becomes the `requestId` and exchange id, so the same exchange is not stored twice. Member requests without `sessionOptions` are not stored.
+Persistence is opt-in per request. Set `sessionOptions.persist=true` without a `sessionId` to create a session; the response returns `session.sessionId`. Supply that UUID on a later request to continue it (a `sessionId` implies persistence). Use a new UUID `Idempotency-Key` for each turn, including a context follow-up. Reuse it only for an identical transport retry. With session storage configured, the [turn journal](docs/agent.md#retries) records a digest and result metadata even for an unsaved turn. Conversation text is saved only with opt-in persistence.
 
 When a new session would exceed the plan's `maxSessions` (Free: a second session; Pro: a fourth), the least recently active session(s) are deleted right before the new one is saved, and the response lists them in `evictedSessionIds`. A failed model call or a `needsMoreContext` answer deletes nothing. A session the member deleted has already freed its slot. After a downgrade, older sessions can still be continued, and the next new session trims down to the cap. `sessionOptions.replaceLeastRecent` is accepted and ignored. `409 CHAT_SESSION_LIMIT_REACHED` is now only the rare case where concurrent requests keep filling the last slot; retry it.
 
@@ -903,7 +910,7 @@ UX Enhancement reauthorizes the match, verifies the certificates, uses the certi
 **prod** (`infra/stages/prod.tfvars`): only `/health` and the public chat. Member routes answer `404 ENDPOINT_NOT_FOUND` and session storage is off. To enable prod:
 
 1. Deploy the prod OneHook AWS backend (Cognito pool, State AI-context API, Matching).
-2. Add a `prod` entry to OneHookBackend `infra/config/mr-onehook.ts` with the `aws_federation` output of a prod apply that has `aws_federation_enabled = true`, then deploy the Matching stack so `OneHook-MrOneHook-prod-Role` and `OneHook-Matching-prod-UxErasure` exist.
+2. Add a `prod` entry to OneHookBackend `infra/config/mr-onehook.ts` with the `aws_federation` output of a separately authorized prod apply with the correct stage-specific `aws_web_identity_audience` and `aws_federation_enabled = true`, then deploy the Matching stack so `OneHook-MrOneHook-prod-Role` and `OneHook-Matching-prod-UxErasure` exist.
 3. Fill `auth_issuer`, `auth_audience`, `auth_jwks_uri`, `onehook_data_api_url` (State `execute-api` URL), `onehook_data_api_aws_role_arn`, `onehook_matching_api_url` and `ux_erasure_queue_url` in `prod.tfvars` from the `OneHook-*-prod` outputs. Never point prod at the gamma Cognito pool.
 4. Upload `CRUX.md` to the prod storage account's `codecontext` container (see [Cross-repo dependency](#cross-repo-dependency-onehookclient-context)).
 5. Set `contextual_ai_enabled = true`, and `chat_session_storage_enabled = true` when the plan policies are reviewed, then review the Terraform plan. Mr OneHook Pro (`mr_onehook_pro_enabled`, `chat_attachments_enabled`) needs a real payment provider before prod; the fake one is refused there.
@@ -912,117 +919,14 @@ UX Enhancement reauthorizes the match, verifies the certificates, uses the certi
 
 ## Deployment
 
-### First-Time Setup: OIDC Trust
+[Azure Pipelines](https://dev.azure.com/onehookclub/OneHook/_build?definitionId=1) reads
+[`azure-pipelines.yml`](azure-pipelines.yml) directly from GitHub. For backend, infrastructure, pipeline
+or SDK changes on `main` it tests the SDK and server, runs Azurite, validates Terraform, packages a Linux
+release and deploys gamma only. A separately requested production release requires manual approval in Azure DevOps.
+A pending approval does not prevent the next gamma run. The SDK publishing workflow remains on GitHub.
 
-We use **Azure OIDC** so GitHub Actions can deploy to Azure **without storing any secret keys**.
-
-#### Prerequisites
-1. **Azure CLI**: `az login`
-2. **GitHub CLI**: `gh auth login`
-
-#### Run the setup script (once)
-```bash
-chmod +x setup-oidc.sh
-./setup-oidc.sh
-```
-
-This script:
-- Fetches your **GitHub owner and repo numeric IDs** (required by GitHub's OIDC subject claim format)
-- Creates an **Azure AD Application** (Service Principal)
-- Grants **Contributor** + **User Access Administrator** roles on your subscription
-- Creates a **Federated Identity Credential** with the correct subject claim: `repo:pushpsood@<owner_id>/OneHookUxEnhancement@<repo_id>:ref:refs/heads/main`
-- Saves `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` to GitHub Secrets
-
-> **Note:** If the OIDC subject claim format changes in the future, you can update just the credential without re-creating the entire app. See [Troubleshooting](#troubleshooting).
-
-The script creates the app registration `OneHookGitHubActions`. With `aws_federation_enabled`, Terraform
-also manages an Entra app registration, so the deploying identity additionally needs permission to manage
-app registrations (see [Mr OneHook "find me ..." suggestions](#mr-onehook-find-me--suggestions)).
-
-### CI/CD Pipeline
-
-`.github/workflows/deploy.yml` runs on a push to `main` that touches `backend/**`, `infra/**`,
-`sdk/model/**` or either workflow file, and on `workflow_dispatch` with input `stage` = `all` (default),
-`gamma` or `prod`. Runs are serialized (concurrency group `deploy-ux-enhancement`, never cancelled). Its
-test job builds the SDK (Java 21) before the backend tests. The only pull-request workflow is `sdk.yml`
-(see [The Mr OneHook SDK](#the-mr-onehook-sdk-onehook-mr-onehook-client)).
-
-```
-test-backend: SDK build + manifest check, npm ci, npm test (tsc build + node --test), npm run test:e2e (Azurite)
-    │
-    ▼
-deploy-gamma ── deploy-stage.yml with stage=gamma   (skipped for stage=prod)
-    │
-    ▼
-approve-prod ── GitHub environment prod-approval (required reviewer)   (skipped for stage=gamma)
-    │
-    ▼
-deploy-prod ── deploy-stage.yml with stage=prod
-```
-
-`.github/workflows/deploy-stage.yml` (reusable, no GitHub environment so the Azure OIDC subject stays
-`ref:refs/heads/main`) does, for one stage:
-
-1. Azure login with OIDC (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`).
-2. `terraform init -backend-config=stages/<stage>.backend.hcl`, `terraform plan -var-file=stages/<stage>.tfvars -out=tfplan`, `terraform apply tfplan` (Terraform 1.9.x).
-3. `npm ci`, `npm run build`, delete `dist/__tests__`, `npm prune --omit=dev`.
-4. `azure/webapps-deploy@v3` of `./backend` to the app named by the `app_service_name` output, startup command `npm start`.
-5. Smoke test: `GET <chatbot_url>/health` must return 200 within 20 attempts, 15 s apart.
-
-### Local Validation (Safe, No Deployment)
-
-You can validate Terraform syntax locally before pushing to GitHub. This **will not deploy or modify** any resources:
-
-```bash
-cd infra
-terraform init -backend=false
-terraform validate
-```
-
-### Manual Deployment
-
-CI is the normal path. To do the same by hand for one stage (`gamma` or `prod`):
-
-```bash
-az login
-export ARM_SUBSCRIPTION_ID=<subscription id>
-
-# 1. Infrastructure
-cd infra
-terraform init -reconfigure -backend-config=stages/<stage>.backend.hcl -backend-config=use_oidc=false
-terraform plan -var-file=stages/<stage>.tfvars -out=tfplan
-terraform apply tfplan
-
-# 2. Backend package: built dist/, production dependencies only
-cd ../backend
-npm ci
-npm run build
-rm -rf dist/__tests__
-npm prune --omit=dev
-zip -qr ../backend.zip .
-
-# 3. Deploy (gamma: onehook-chatbot-rg / onehook-chatbot-api; prod: onehook-chatbot-prod-rg / onehook-chatbot-api-prod)
-az webapp deploy --resource-group <resource group> --name <app name> --src-path ../backend.zip --type zip
-```
-
-`npm start` runs `node dist/index.js`, so the package must contain the built `dist/` directory; App Service
-does not build it (`SCM_DO_BUILD_DURING_DEPLOYMENT=false`). Build the package on Linux x64 (as CI does):
-`npm ci` downloads the ffmpeg program for the machine it runs on, and a package built on a Mac would carry
-a macOS ffmpeg that cannot run on App Service (videos would then be read from their sound only).
-
-### While prod is not provisioned: deploy gamma only
-
-A push to `main` runs `stage=all`: gamma, then a run that waits at **Approve prod**. Runs are serialized, so
-a run left waiting there blocks every later deploy, including gamma. Until prod exists:
-
-1. Cancel any run waiting at **Approve prod** (GitHub Actions, the run, **Cancel workflow**). Its gamma
-   deploy is already done, and a newer run includes its commits.
-2. Deploy gamma by hand: GitHub Actions, **Deploy UX Enhancement (Infra + Backend)**, **Run workflow**,
-   stage `gamma` (or `gh workflow run deploy.yml --ref main -f stage=gamma`).
-3. A commit that should not start a deploy (for example a test-only change) can carry `[skip ci]` in its
-   message; then run step 2.
-
----
+See [deployment setup, validation and recovery](docs/azure-pipelines.md) for service connections,
+permissions, rollout controls and health checks.
 
 ## Cross-Repo Dependency: OneHookClient Context
 
@@ -1049,22 +953,9 @@ The workflow only targets the gamma resource group. Nothing uploads `CRUX.md` to
 
 ## Rollback
 
-```bash
-# Option 1: re-run a successful past run of "Deploy UX Enhancement (Infra + Backend)" in the Actions tab.
-# It checks out that run's commit, so it re-applies that commit's Terraform and redeploys its backend.
-
-# Option 2: build and deploy an older backend from the CLI (backend only)
-git checkout <previous-commit-sha>
-# then steps 2 and 3 of "Manual Deployment" above
-```
-
-To roll back **infrastructure changes**, revert the Terraform files and push:
-```bash
-git revert <commit-sha>
-git push origin main
-```
-
----
+Revert the affected change on GitHub and let the [Azure pipeline](docs/azure-pipelines.md) test and
+deploy the corrected revision. Review any Terraform differences separately. A replacement or delete
+requires operator review and is blocked by the deployment script.
 
 ## Monitoring & Logging
 
@@ -1103,26 +994,10 @@ Terraform creates no Application Insights, alerts or dashboards. Adding Applicat
 
 ## Troubleshooting
 
-### OIDC Login Fails (`AADSTS700213: No matching federated identity record`)
+### Workload identity login
 
-GitHub's OIDC subject claim includes numeric owner/repo IDs. If the format changes or credentials were created with an old format, update just the credential:
-
-```bash
-APP_ID=$(az ad app list --display-name OneHookGitHubActions --query '[0].appId' -o tsv)
-az ad app federated-credential delete --id $APP_ID --federated-credential-id github-actions-main
-
-OWNER_ID=$(gh api /users/pushpsood --jq '.id')
-REPO_ID=$(gh api /repos/pushpsood/OneHookUxEnhancement --jq '.id')
-
-az ad app federated-credential create --id $APP_ID --parameters "{
-  \"name\": \"github-actions-main\",
-  \"issuer\": \"https://token.actions.githubusercontent.com\",
-  \"subject\": \"repo:pushpsood@${OWNER_ID}/OneHookUxEnhancement@${REPO_ID}:ref:refs/heads/main\",
-  \"audiences\": [\"api://AzureADTokenExchange\"]
-}"
-```
-
----
+Compare the exact issuer and subject on the stage's Azure DevOps service connection with the federated
+credential on the corresponding Entra application. See the [runbook](docs/azure-pipelines.md).
 
 ## Terraform State
 
@@ -1154,8 +1029,11 @@ Terraform uses the AzureRM backend in `infra/main.tf`: resource group `onehook-t
 
 ```text
 OneHookUXEnhancement/
-├── .github/workflows/deploy.yml       # Tests → gamma → manual approval → prod
-├── .github/workflows/deploy-stage.yml # Reusable per-stage Terraform + App Service deploy + smoke test
+├── azure-pipelines.yml                # GitHub main → build → gamma. Production is opt-in.
+├── pipelines/                         # Release template, packaging and Terraform checks
+├── .github/workflows/sdk.yml          # Publish the generated client to npm
+├── docs/agent.md                      # Capability registry and retry semantics
+├── docs/azure-pipelines.md            # Connection and deployment runbook
 ├── backend/
 │   ├── src/
 │   │   ├── index.ts                   # Wires Azure/AWS clients, product-context cache, erasure worker; listens; SIGTERM shutdown
@@ -1166,6 +1044,8 @@ OneHookUXEnhancement/
 │   │   ├── contextTypes.ts            # Request parsing and validation
 │   │   ├── contextPrompt.ts           # Member system prompt and model-response parsing
 │   │   ├── chatQuota.ts               # Free plan daily counters (Table chatquota)
+│   │   ├── agent/                     # Turn lifecycle, model adapter, read tools and Discover policy
+│   │   ├── knowledge/                 # Product guide index and reviewed public references
 │   │   ├── memberRouting.ts           # Shared member-route helpers: rate limit, idempotency key, plan resolution
 │   │   ├── proSubscriptionService.ts  # Mr OneHook Pro: plan, purchase, renewals, refunds, handover, kept plan
 │   │   ├── proStore.ts                # Pro table (Table mronehookpro), ETag-conditional documents
@@ -1201,11 +1081,11 @@ OneHookUXEnhancement/
 ├── infra/
 │   ├── main.tf                        # Azure resources, RBAC, Entra audience registration, custom domain
 │   ├── variables.tf
+│   ├── identity/                      # Independent Entra application registration and state
 │   ├── outputs.tf
 │   └── stages/                        # <stage>.tfvars and <stage>.backend.hcl for gamma and prod
 ├── docs/mr-onehook-pro.md             # Mr OneHook Pro: plans, subscription rules, attachments, State contract
 ├── CONTEXTUAL_AI_IMPLEMENTATION_PLAN.md
-├── setup-oidc.sh
 └── README.md
 ```
 
@@ -1222,14 +1102,11 @@ The Terraform in `infra/` deploys two fully isolated stages, each with its own s
 ```sh
 cd infra
 terraform init -reconfigure -backend-config=stages/<stage>.backend.hcl
-terraform apply -var-file=stages/<stage>.tfvars
+terraform plan -var-file=stages/<stage>.tfvars
 ```
 
 Locally, sign in with `az login`, export `ARM_SUBSCRIPTION_ID`, and add `-backend-config=use_oidc=false`
-to `init` (CI uses GitHub OIDC). The deploy workflow runs gamma, then pauses for a manual approval
-(GitHub environment `prod-approval`, required reviewer) before deploying prod. Approve or reject it from
-the run page in GitHub Actions (**Review deployments**). Prod is not provisioned yet: deploy gamma only,
-as described in [While prod is not provisioned](#while-prod-is-not-provisioned-deploy-gamma-only).
+to `init`. Use `terraform plan` for inspection. Routine deployments use Azure Pipelines.
 
 DNS for both hostnames (CNAME to the Azure host plus the `asuid.` TXT ownership record) lives in Route53
 in the frontend AWS account and is owned by `OneHookClient/infra/stacks/chatbot-dns-stack.ts`

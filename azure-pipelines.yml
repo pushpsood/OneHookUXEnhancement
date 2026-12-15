@@ -17,7 +17,8 @@ parameters:
   - name: release
     displayName: Release target
     type: string
-    default: production
+    # Automated CI ends at gamma. Production also needs the external Azure approval.
+    default: gamma
     values: [validate, gamma, production]
 
 pool:
@@ -47,6 +48,8 @@ stages:
               terraform -chdir=infra fmt -recursive -check
               terraform -chdir=infra init -backend=false -input=false -lockfile=readonly
               terraform -chdir=infra validate
+              terraform -chdir=infra/identity init -backend=false -input=false -lockfile=readonly
+              terraform -chdir=infra/identity validate
             displayName: Validate infrastructure without Azure credentials
           - publish: $(Build.ArtifactStagingDirectory)
             artifact: release

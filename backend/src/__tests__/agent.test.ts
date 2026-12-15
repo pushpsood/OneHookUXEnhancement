@@ -34,7 +34,8 @@ test('date, check-in, preferences, opening and overlap requests need zero model 
   const agent = new OneHookAgent({ complete: async () => assert.fail() }, async () => assert.fail());
   for (const [message, expected] of [
     ['Plan a date in Mumbai', /Marine Drive.*poetry[\s\S]*maharashtratourism/],
-    ['weekly check-in', /felt close/], ['give me an icebreaker', /poetry/],
+    ['What is OneHook?', /one active connection/], ['What is a hook?', /discovery pauses/],
+    ['Is matching optional?', /just for chat/], ['weekly check-in', /felt close/], ['give me an icebreaker', /poetry/],
     ['what do we have in common?', /poetry[\s\S]*texting/], ['improve my matches', /Discover/],
   ] as const) {
     const result = await agent.run(turn(message, 'pair'));
@@ -68,9 +69,13 @@ test('a registered read feeds a second and final model step under the same deadl
 
 test('the member alone determines permitted matching preferences', () => {
   for (const text of ['do not find me someone into art', 'find me someone without pets', 'find me a date spot for hiking',
-    'what does “find me someone who hikes” do?', 'find me someone who hates reading', 'find me someone tall']) {
+    'what does “find me someone who hikes” do?', 'find me someone who hates reading', 'find me someone tall',
+    'find me someone allergic to dogs', 'find me someone who avoids hiking', 'find me someone who likes hiking or reading',
+    'find me someone who loves books but never change my preferences']) {
     assert.equal(discoverRequest(turn(text).input), undefined);
   }
+  const both = discoverRequest(turn('Find me someone who loves hiking and books.').input);
+  assert.equal(both?.reasoning, 'You mentioned hiking, reading.');
   const request = turn('find me someone who hikes').input;
   assert.match(discoverRequest(request)!.prompt, /hiking/);
   assert.equal(discoverRequest({ ...request, matchId: 'pair' }), undefined);
@@ -164,4 +169,26 @@ test('concurrent product reads share a download, rank sections, bound size and r
   assert.ok(a.length <= 9600);
   await guide('something else');
   assert.equal(reads, 1);
+});
+
+test('specific questions with constraints use the full model flow', async () => {
+  let calls = 0;
+  const agent = new OneHookAgent({ complete: async () => { calls++; return plain; } }, async () => 'guide');
+  for (const message of ['Plan a date for someone with limited mobility', 'What is OneHook pricing?', 'Plan a date in Mumbai with no walking']) {
+    const result = await agent.run(turn(message));
+    assert.equal(result.calls, 1);
+  }
+  assert.equal(calls, 3);
+});
+
+test('an untrusted matching proposal cannot turn a connection request into a write or claim success', async () => {
+  const { services, counts } = fixture();
+  const result = await runTurn(config, services,
+    new OneHookAgent({ complete: async () => propose }, async () => ''), {
+      subject: 'tester', memberToken: 'token', retryable: true, requestId: randomUUID(), plan: 'FREE',
+      input: turn('Find me someone who likes hiking', 'pair').input,
+    });
+  assert.match(result.reply, /haven’t changed Discover/);
+  assert.equal(result.matchSuggestion, undefined);
+  assert.equal(counts.writes, 0);
 });

@@ -22,7 +22,7 @@ variable "custom_domain_enabled" {
 }
 
 variable "deployer_principal_id" {
-  description = "Object id of the deploying principal (GitHub Actions OIDC SP) granted blob access to the context storage. Empty = whoever runs terraform."
+  description = "Object id of the existing principal granted blob access to the context storage. Empty = whoever runs terraform."
   type        = string
   default     = ""
 }
@@ -188,27 +188,23 @@ variable "ux_erasure_queue_url" {
 }
 
 variable "aws_federation_enabled" {
-  description = "Manage the Entra app registration whose identifier URI is the audience the AWS role trusts."
+  description = "Use the Entra application identifier URI trusted by the AWS role."
   type        = bool
   default     = false
 }
 
-variable "aws_audience_display_name" {
-  description = "Display name of the Entra app registration used as the AWS federation audience."
+variable "aws_web_identity_audience" {
+  description = "Public identifier_uri output of the separately managed infra/identity root."
   type        = string
   default     = ""
-}
 
-variable "aws_audience_import_object_id" {
-  description = "Object id of a pre-existing audience app registration to adopt into state (gamma). Empty creates a new one."
-  type        = string
-  default     = ""
-}
-
-variable "aws_audience_import_identifier_uri" {
-  description = "Identifier URI of the pre-existing registration being adopted (must be api://<its appId>)."
-  type        = string
-  default     = ""
+  validation {
+    condition = var.aws_federation_enabled ? can(regex(
+      "^api://[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+      var.aws_web_identity_audience
+    )) : var.aws_web_identity_audience == ""
+    error_message = "Provide a stage-specific api://<application-id> only when AWS federation is enabled."
+  }
 }
 
 variable "ephemeral_context_max_messages" {

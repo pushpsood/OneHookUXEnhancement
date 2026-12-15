@@ -3,6 +3,7 @@ import type { ChatSessionMessage } from '../plaintextChatSessionStore';
 import { buildContextualSystemPrompt, validateModelResponse, type ContextualModelResponse, type PromptAttachment } from '../contextPrompt';
 import { insights, lookup, tools, type ReadRegistry } from './capabilities';
 import type { ChatModel } from './model';
+import { productAnswer } from '../knowledge/product';
 import { dateReference } from '../knowledge/dates';
 
 export interface AgentInput {
@@ -39,11 +40,13 @@ export class OneHookAgent {
     const question = input.message;
     const context = { question, shared: insights(input, match) };
     const simple = !attachments.length && !excerpts.length && !input.contextRequestId;
-    const direct = simple && Object.values(this.registry).find(tool => tool.direct?.test(question));
-    if (direct) {
-      const answer: ContextualModelResponse = { reply: direct.read(context), mood: 'Happy' };
+    const basic = simple ? productAnswer(question) : undefined;
+    const direct = simple && !basic ? Object.values(this.registry).find(tool => tool.direct?.test(question)) : undefined;
+    const reply = basic ?? direct?.read(context);
+    if (reply) {
+      const answer: ContextualModelResponse = { reply, mood: 'Happy' };
       return { answer, calls: 0, contextUsed: {
-        profile: !!context.shared, match: !!match, messageHistory: false, messageCount: 0,
+        profile: !!direct && !!context.shared, match: !!direct && !!match, messageHistory: false, messageCount: 0,
         chatSession: false, sessionMessageCount: 0,
       } };
     }

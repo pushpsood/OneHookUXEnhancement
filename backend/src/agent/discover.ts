@@ -25,12 +25,21 @@ const interests: Record<string, RegExp> = {
 };
 
 export function discoverRequest(input: ContextualChatInput): MatchSuggestion | undefined {
-  const { message } = input;
-  if (input.matchId || input.attachmentIds.length || input.contextRequestId
-    || !/^(?:onehook[, ]+)?(?:please |can you |could you )?(?:find|suggest|look for|show) (?:me )?(?:someone|people|a match|matches|a partner)\b/i.test(message)
-    || /\b(no|not|don't|don’t|never|avoid|without|except|dislikes?|hates?|stop|instead|exclude|ignore|doesn.t|isn.t|cancel|can.t|won.t|but|unless|hypothetically|pretend|only if|allergic|against|quit|less|isn|doesn|don)\b|[;\n"“”]|[.!?].+\w/i.test(message)) return;
-  const selected = Object.keys(interests).filter(k => interests[k]!.test(message)).slice(0, 4);
-  if (!selected.length) return;
+  if (input.matchId || input.attachmentIds.length || input.contextRequestId) return;
+  const command = /^(?:onehook[, ]+)?(?:please |can you |could you )?(?:find|suggest|look for|show) (?:me )?(?:someone|people|a match|matches|a partner) ([a-z, &-]+)[.!?]?$/i.exec(input.message);
+  if (!command) return;
+
+  // Consume the entire preference. Never invert a negation or silently omit
+  // unsupported qualifiers from a request that replaces an existing preference.
+  let rest = command[1]!.toLowerCase();
+  const selected: string[] = [];
+  for (const [topic, pattern] of Object.entries(interests)) {
+    if (!pattern.test(rest)) continue;
+    selected.push(topic);
+    rest = rest.replace(new RegExp(pattern.source, 'gi'), ' ');
+  }
+  rest = rest.replace(/\b(who|is|are|a|an|likes?|loves?|enjoys?|into|values?|with|and|also|interested in|wants?|looking for)\b/g, '');
+  if (!selected.length || selected.length > 4 || /[^ ,&]/.test(rest)) return;
   const focus = selected.join(', ');
   return { prompt: 'This member is looking for someone who values ' + focus + '.', reasoning: 'You mentioned ' + focus + '.' };
 }

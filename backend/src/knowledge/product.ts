@@ -1,3 +1,24 @@
+// Approved product basics from OneHookClient/CRUX.md, section 1. Prices,
+// availability and member-specific questions always use the full flow.
+const basics = [
+  {
+    match: /^(?:what(?: is|['’]s) onehook|tell me about onehook|how does onehook work)[?.!]?$/i,
+    reply: 'OneHook is a dating and chat app that starts you with one active connection, called a hook. You can focus on getting to know each other in private chat or calls, and choose when to turn matching on.',
+  },
+  {
+    match: /^(?:can i (?:use onehook (?:for (?:chat|messaging) only|without matching)|just chat)|is matching optional)[?.!]?$/i,
+    reply: 'Yes. You can use OneHook just for chat. Turn matching on when you want to be discovered.',
+  },
+  {
+    match: /^what(?: is|['’]s) a hook(?: on onehook)?[?.!]?$/i,
+    reply: 'A hook is an active connection with another member. You start with one slot. When your slots are full, discovery pauses so you can focus on your current connections.',
+  },
+];
+
+export function productAnswer(question: string): string | undefined {
+  return basics.find(item => item.match.test(question.trim()))?.reply;
+}
+
 /** Select relevant sections locally. Only the public product guide is cached. */
 const terms = (text: string) => new Set((text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [])
   .filter(word => !['the','and','does','how','what','for','onehook','with','can','you','this','from','that'].includes(word)));
