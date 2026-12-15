@@ -1,3 +1,5 @@
+import { BlobTurnJournal } from './agent/turnJournal';
+import { productGuide } from './knowledge/product';
 import dotenv from 'dotenv';
 import { AzureOpenAI } from 'openai';
 import { DefaultAzureCredential, getBearerTokenProvider } from '@azure/identity';
@@ -43,10 +45,6 @@ const corsAllowedOrigins = (process.env.CORS_ALLOWED_ORIGINS ?? '')
   .map((origin) => origin.trim())
   .filter(Boolean);
 
-// In-memory cache for the product context
-let cachedGithubContext: string | null = null;
-let cachedGithubContextTimestamp = 0;
-
 // OpenAI Setup
 const endpoint = process.env.AZURE_OPENAI_ENDPOINT;
 const apiVersion = "2024-02-15-preview"; // adjust as needed
@@ -75,6 +73,13 @@ if (storageAccountName) {
     credential
   );
 }
+
+const productContext = productGuide(async () => {
+  if (!blobServiceClient) throw new Error('Storage unavailable');
+  const guide = blobServiceClient.getContainerClient(containerName).getBlobClient('CRUX.md');
+  const data = await guide.downloadToBuffer(0, undefined, { abortSignal: AbortSignal.timeout(1500) });
+  return data.toString('utf8');
+});
 
 // Authenticated product/connection context is isolated from anonymous chat and disabled by default.
 const contextualConfig = loadContextualFeatureConfig();
@@ -219,7 +224,8 @@ if (contextualConfig.ready && blobServiceClient) {
         }
       : {}),
     sessionStore,
-    productContextProvider: fetchGitHubContext,
+    journal: new BlobTurnJournal(sessionContainer),
+    productContextProvider: productContext,
     messageCertificates: certificates.verifier,
   };
 } else if (contextualConfig.enabled) {
@@ -231,7 +237,7 @@ const app = createApp({
   corsAllowedOrigins,
   contextualConfig,
   ...(contextualServices ? { contextualServices } : {}),
-  publicChat: { client, deployment, productContextProvider: fetchGitHubContext },
+  publicChat: { client, deployment, productContextProvider: productContext },
 });
 
 // Mr OneHook account deletion: consume UserDeleted from OneHook-Matching-<stage>-UxErasure and delete the member's
@@ -283,53 +289,6 @@ if (proService && contextualConfig.ready) {
     );
     handoverWorker.start();
   }
-}
-
-// Helper function for streams
-async function streamToString(readableStream: NodeJS.ReadableStream): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const chunks: string[] = [];
-    readableStream.on("data", (data) => {
-      chunks.push(data.toString());
-    });
-    readableStream.on("end", () => {
-      resolve(chunks.join(""));
-    });
-    readableStream.on("error", reject);
-  });
-}
-
-// Fetch context from Azure Blob Storage
-async function fetchGitHubContext(query: string): Promise<string> {
-  const cacheTtlMs = 10 * 60 * 1000; // 10 minutes
-  const now = Date.now();
-
-  if (cachedGithubContext && (now - cachedGithubContextTimestamp < cacheTtlMs)) {
-    return cachedGithubContext;
-  }
-  
-  try {
-    if (!blobServiceClient) throw new Error("Blob Service not configured");
-    
-    const containerClient = blobServiceClient.getContainerClient(containerName);
-    const blobClient = containerClient.getBlobClient('CRUX.md');
-    
-    const downloadResponse = await blobClient.download(0);
-    if (downloadResponse.readableStreamBody) {
-        cachedGithubContext = await streamToString(downloadResponse.readableStreamBody);
-        cachedGithubContextTimestamp = Date.now();
-    } else {
-        throw new Error("No readable stream body");
-    }
-  } catch (err: any) {
-    console.error('Error fetching context from Blob Storage:', err.message);
-    // Fallback if no context loaded yet
-    if (!cachedGithubContext) {
-      cachedGithubContext = `OneHook Platform Context: We provide seamless onboarding and lifecycle management for B2B applications.`;
-    }
-  }
-  
-  return cachedGithubContext!;
 }
 
 const PORT = process.env.PORT || 8080;

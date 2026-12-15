@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+dest=${1:?absolute artifact directory required}
+[[ "$dest" = /* && "$(uname -sm)" = "Linux x86_64" ]] || { echo "Use Linux x86_64 for the App Service ffmpeg binary"; exit 1; }
+mkdir -p "$dest"
+(
+  cd sdk
+  npm run build
+  npm test
+  npm run manifest:check-sync
+)
+(
+  cd backend
+  npm ci --no-audit
+  npm test
+  node scripts/e2e.mjs
+  npm prune --omit=dev --no-audit
+  rm -rf dist/__tests__
+  test -x node_modules/ffmpeg-static/ffmpeg
+  node -e "require('./dist/app')"
+  rm -f "$dest/app.zip"
+  zip -q -r "$dest/app.zip" dist node_modules package.json package-lock.json
+)
+(cd "$dest" && sha256sum app.zip > app.sha256)

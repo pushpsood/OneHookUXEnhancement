@@ -96,7 +96,7 @@ If a match question depends on missing earlier messages and the supplied excerpt
 If context is sufficient, answer normally. Do not shame, manipulate, impersonate, or encourage harassment.
 
 <CONTEXT_DATA>
-${JSON.stringify(context)}
+${JSON.stringify(context).replaceAll('<', '\\u003c')}
 </CONTEXT_DATA>
 
 Return strictly valid JSON with:
@@ -104,7 +104,7 @@ Return strictly valid JSON with:
 - "mood": one of "Happy", "Neutral", "Thinking", "Sad", "Excited"
 - "needsMoreContext": true only when a local message search is required
 - when needsMoreContext is true, "contextRequest" with 1-8 short searchTerms, optional ISO dateRange, and maxMessages no greater than ${contextRequestMaxMessages}
-- "matchSuggestion": include ONLY when the member explicitly asks OneHook to find, suggest, or look for a kind of person. Then give {"prompt": a 1-3 sentence third-person description of the person they are looking for, covering personality, interests, lifestyle and relationship intent they stated (never physical traits, race, religion, caste, politics, health, or any protected or sensitive attribute, and never a specific named person), "reasoning": one short sentence addressed to the member explaining why these people will be suggested, e.g. "You asked for someone outdoorsy who loves books"}. OneHook uses it to add matching people to the member's Discover feed; say so briefly in "reply". Omit matchSuggestion for every other message.`,
+- "matchSuggestion": include ONLY when the member explicitly asks OneHook to find, suggest, or look for a kind of person. Then give {"prompt": a 1-3 sentence third-person description of the person they are looking for, covering personality, interests, lifestyle and relationship intent they stated (never physical traits, race, religion, caste, politics, health, or any protected or sensitive attribute, and never a specific named person), "reasoning": one short sentence addressed to the member explaining why these people will be suggested, e.g. "You asked for someone outdoorsy who loves books"}. Only propose the action. The server checks permission and reports the actual outcome. Omit matchSuggestion for every other message.`,
     contextUsed: {
       profile: profileEnabled,
       match: Boolean(match),
@@ -130,7 +130,10 @@ export function parseContextualModelResponse(
   value: string,
   maxContextRequestMessages = 8,
 ): ContextualModelResponse {
-  const parsed: unknown = JSON.parse(value);
+  return validateModelResponse(JSON.parse(value), maxContextRequestMessages);
+}
+
+export function validateModelResponse(parsed: unknown, maxContextRequestMessages: number): ContextualModelResponse {
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
     throw new Error('Invalid model response');
   }

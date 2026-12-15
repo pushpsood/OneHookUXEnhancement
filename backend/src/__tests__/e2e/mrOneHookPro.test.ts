@@ -7,6 +7,7 @@ import { BlobServiceClient } from '@azure/storage-blob';
 import { TableClient } from '@azure/data-tables';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { SubscriptionTier } from 'onehook-api-client';
+import { BlobTurnJournal } from '../../agent/turnJournal';
 import { createApp } from '../../app';
 import { loadContextualFeatureConfig } from '../../contextConfig';
 import { TableChatQuota, FREE_DAILY_MESSAGES } from '../../chatQuota';
@@ -110,7 +111,7 @@ test('Mr OneHook Pro: Free -> Pro -> membership -> keep Pro, on real storage', {
     corsAllowedOrigins: ['https://app.test'], contextualConfig: config,
     publicChat: { client: model as never, deployment: 'd', productContextProvider: async () => 'product' },
     contextualServices: {
-      client: model as never, deployment: 'd', dataClient: {} as never, sessionStore, chatQuota,
+      client: model as never, deployment: 'd', dataClient: {} as never, sessionStore, chatQuota, journal: new BlobTurnJournal(container),
       productContextProvider: async () => 'product', pro, attachments: { store: attachmentStore, processor, usage, queue },
     },
   }).listen(0, '127.0.0.1');
@@ -167,6 +168,33 @@ test('Mr OneHook Pro: Free -> Pro -> membership -> keep Pro, on real storage', {
   const member = (name: string) => `${name}-${run}`;
 
   try {
+    // A real HTTP round trip with token verification, plan lookup, conditional
+    // claims, session storage and quota. Exercise both cold and warm paths.
+    const startCalls = prompts.length;
+    const timed: number[] = [];
+    for (let i = 0; i < 16; i++) {
+      const who = member('date-' + Math.floor(i / 8));
+      const key = randomUUID();
+      const ask = (message: string) => api(who, 'POST', '/api/member/product-connection-chat',
+        { message, sessionOptions: { persist: true } }, { 'Idempotency-Key': key });
+      const start = performance.now();
+      const date = await ask('Plan a date in Delhi');
+      if (i > 0) timed.push(performance.now() - start);
+      assert.equal(date.status, 200, JSON.stringify(date.body));
+      assert.match(date.body.reply, /Lodhi Garden/);
+      assert.equal(date.body.remainingMessages, 9 - i % 8);
+      assert.match(date.headers.get('server-timing') ?? '', /^turn;dur=/);
+      if (i === 0) {
+        assert.deepEqual((await ask('Plan a date in Delhi')).body, date.body);
+        assert.equal((await ask('another question')).body.error, 'TURN_KEY_REUSED');
+      }
+    }
+    assert.equal(prompts.length, startCalls);
+    timed.sort((a, b) => a - b);
+    console.info('Local HTTP + Azurite saved date turn (ms)', {
+      samples: timed.length, median: Math.round(timed[7]!), max: Math.round(timed.at(-1)!), modelCalls: 0,
+    });
+
     // ── 1. Ravi, a Super member, is on the Free plan ──────────────────────────
     const ravi = member('ravi');
     const first = await chat(ravi, { message: 'hi', sessionOptions: { persist: true } });

@@ -449,10 +449,11 @@ test('a match-chat file is uploaded unbound and bound by the chat turn\'s certif
     assert.deepEqual([viaContext.body.contextUsed.attachmentCount, viaContext.body.contextUsed.messageCount], [1, 2]);
     assert.match(prompts.at(-1)!, /"sharedBy":"your match"/);
     // Identical in both lists, 30 unique messages in total: fine.
+    const sameItem = fileItem('msg-d2', png, 'self'); // same sentAt, even across a clock tick
     const both = await send({
       message: 'and this one?', matchId: 'm-ok', attachmentIds: [dan2],
-      ephemeralMessageContext: { certificates: [certify('dan', 'm-ok', ...many, fileItem('msg-d2', png, 'self'))] },
-      attachmentCertificates: [certify('dan', 'm-ok', fileItem('msg-d2', png, 'self'))],
+      ephemeralMessageContext: { certificates: [certify('dan', 'm-ok', ...many, sameItem)] },
+      attachmentCertificates: [certify('dan', 'm-ok', sameItem)],
     }, 'dan');
     assert.equal(both.status, 200, JSON.stringify(both.body));
     assert.deepEqual([both.body.contextUsed.attachmentCount, both.body.contextUsed.messageCount], [1, 30]);

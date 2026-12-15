@@ -372,11 +372,13 @@ export class PlaintextChatSessionStore {
    */
   async eraseUser(subject: string): Promise<number> {
     const userRef = stableReference(subject);
-    const prefix = `sessions/${userRef}/`;
+    const prefixes = [`sessions/${userRef}/`, `turns/${userRef}/`];
     let removed = 0;
     const list = async (): Promise<string[]> => {
       const names: string[] = [];
-      for await (const blobItem of this.container.listBlobsFlat({ prefix })) names.push(blobItem.name);
+      for (const prefix of prefixes) {
+        for await (const blobItem of this.container.listBlobsFlat({ prefix })) names.push(blobItem.name);
+      }
       return names;
     };
     for (let pass = 0; pass < 3; pass += 1) {

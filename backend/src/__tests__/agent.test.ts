@@ -1,0 +1,167 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { OneHookAgent } from '../agent/orchestrator';
+import { BlobTurnJournal } from '../agent/turnJournal';
+import { runTurn, type TurnServices } from '../agent/runTurn';
+import { discoverRequest } from '../agent/discover';
+import { productGuide } from '../knowledge/product';
+import { loadContextualFeatureConfig } from '../contextConfig';
+import { parseContextualChatInput, type AiVisibleMatchContext } from '../contextTypes';
+import { PlaintextChatSessionStore } from '../plaintextChatSessionStore';
+import { MemoryContainer } from './helpers/memoryContainer';
+
+const config = loadContextualFeatureConfig({
+  CONTEXTUAL_AI_ENABLED: 'true', AUTH_ISSUER: 'https://issuer.test', AUTH_AUDIENCE: 'aud',
+  AUTH_JWKS_URI: 'https://issuer.test/keys', CORS_ALLOWED_ORIGINS: 'https://client.test',
+  ONEHOOK_DATA_API_URL: 'https://data.test', ONEHOOK_DATA_API_AWS_REGION: 'ap-south-1',
+  AZURE_STORAGE_ACCOUNT: 'local', AZURE_SESSION_CONTAINER: 'sessions', CHAT_SESSION_STORAGE_ENABLED: 'true',
+  CHAT_SESSION_PLAN_POLICIES: JSON.stringify({ free: { enabled: true, maxSessions: 1, maxMessages: 10, retentionDays: 3 } }),
+});
+const pair: AiVisibleMatchContext = {
+  matchId: 'pair', status: 'active', profileAllowed: true, messageHistoryAllowed: true, policyVersion: '1',
+  requestingUser: { interests: ['Poetry', 'Photography'], communicationPreferences: ['Texting'] },
+  matchedUser: { interests: ['poetry', 'Running'], communicationPreferences: ['Texting'] },
+};
+const turn = (message: string, matchId?: string) => ({
+  input: parseContextualChatInput({ message, matchId }, 4000), match: matchId ? pair : undefined,
+  history: [], attachments: [], excerpts: [], contextLimit: 4,
+});
+const plain = JSON.stringify({ reply: 'Try a walk', mood: 'Happy' });
+const propose = JSON.stringify({ reply: 'Done!', mood: 'Happy', matchSuggestion: { prompt: 'irrelevant model text', reasoning: 'invented' } });
+
+test('date, check-in, preferences, opening and overlap requests need zero model calls and zero product reads', async () => {
+  const agent = new OneHookAgent({ complete: async () => assert.fail() }, async () => assert.fail());
+  for (const [message, expected] of [
+    ['Plan a date in Mumbai', /Marine Drive.*poetry[\s\S]*maharashtratourism/],
+    ['weekly check-in', /felt close/], ['give me an icebreaker', /poetry/],
+    ['what do we have in common?', /poetry[\s\S]*texting/], ['improve my matches', /Discover/],
+  ] as const) {
+    const result = await agent.run(turn(message, 'pair'));
+    assert.equal(result.calls, 0);
+    assert.match(result.answer.reply, expected);
+    assert.doesNotMatch(result.answer.reply, /running|photography/i);
+  }
+  const request = turn('what do we have in common?', 'pair');
+  request.input.includeProfile = false;
+  assert.doesNotMatch((await agent.run(request)).answer.reply, /poetry/);
+  assert.doesNotMatch((await agent.run({ ...request, match: { ...pair, profileAllowed: false } })).answer.reply, /texting/);
+});
+
+test('a registered read feeds a second and final model step under the same deadline', async () => {
+  const calls: AbortSignal[] = [];
+  const agent = new OneHookAgent({ complete: async (system, _, signal) => {
+    calls.push(signal);
+    if (calls.length === 1) return '{"read":"repair"}';
+    assert.match(system, /Offer a pause/);
+    return plain;
+  } }, async () => '');
+  assert.equal((await agent.run(turn('how can we reconnect?'))).calls, 2);
+  assert.equal(calls[0], calls[1]);
+  for (const read of ['repair', 'constructor', 'recordSuggestion', 'sendMessage']) {
+    let count = 0;
+    const unsafe = new OneHookAgent({ complete: async () => { count++; return JSON.stringify({ read }); } }, async () => '');
+    await assert.rejects(unsafe.run(turn('question')), /budget|Unknown/);
+    assert.equal(count, read === 'repair' ? 2 : 1);
+  }
+});
+
+test('the member alone determines permitted matching preferences', () => {
+  for (const text of ['do not find me someone into art', 'find me someone without pets', 'find me a date spot for hiking',
+    'what does “find me someone who hikes” do?', 'find me someone who hates reading', 'find me someone tall']) {
+    assert.equal(discoverRequest(turn(text).input), undefined);
+  }
+  const request = turn('find me someone who hikes').input;
+  assert.match(discoverRequest(request)!.prompt, /hiking/);
+  assert.equal(discoverRequest({ ...request, matchId: 'pair' }), undefined);
+  assert.equal(discoverRequest({ ...request, attachmentIds: ['doc'] }), undefined);
+});
+
+test('a client context retry cannot trigger a second search or bypass the history policy', async () => {
+  const agent = new OneHookAgent({ complete: async () => JSON.stringify({
+    reply: 'More?', mood: 'Thinking', needsMoreContext: true, contextRequest: { searchTerms: ['coffee'], maxMessages: 2 },
+  }) }, async () => '');
+  const req = turn('what did we discuss?', 'pair');
+  assert.ok((await agent.run(req)).answer.contextRequest);
+  req.input.contextRequestId = randomUUID();
+  assert.equal((await agent.run(req)).answer.contextRequest, undefined);
+  assert.equal((await agent.run({ ...turn('question', 'pair'), match: { ...pair, messageHistoryAllowed: false } })).answer.contextRequest, undefined);
+});
+
+function fixture() {
+  const container = new MemoryContainer();
+  const sessionStore = new PlaintextChatSessionStore(container.asContainer());
+  const counts = { quota: 0, calls: 0, writes: 0 };
+  const services: TurnServices = {
+    journal: new BlobTurnJournal(container.asContainer()), sessionStore,
+    dataClient: { getAiVisibleMatch: async () => pair },
+    chatQuota: {
+      consume: async () => ({ allowed: true, remaining: 10 - ++counts.quota }),
+      release: async () => { counts.quota--; },
+    },
+    suggestionRecorder: { record: async (_, suggestion) => {
+      counts.writes++;
+      assert.doesNotMatch(suggestion.prompt, /irrelevant/);
+      return 'MATCHING_OFF';
+    } },
+  };
+  const agent = new OneHookAgent({ complete: async () => { counts.calls++; return propose; } }, async () => '');
+  const send = (requestId: string, sessionId?: string, message = 'Find me someone who hikes', persist = true) =>
+    runTurn(config, services, agent, { subject: 'tester', memberToken: 'token', retryable: true, requestId, plan: 'FREE',
+      input: parseContextualChatInput({ message, sessionOptions: { persist, sessionId } }, 4000) });
+  return { counts, send, sessionStore, container, services };
+}
+
+test('lost responses cannot double-charge, evict subsequent turns or repeat a Discover attempt', async () => {
+  const { send, counts, sessionStore, container } = fixture();
+  const first = randomUUID(), next = randomUUID();
+  const created = await send(first);
+  assert.match(created.reply, /didn’t update/);
+  const continued = await send(next, first);
+  assert.deepEqual(await send(next, first), continued);
+  const retried = await send(first);
+  assert.equal(retried.reply, created.reply);
+  assert.equal(retried.session!.messageCount, 4);
+  assert.deepEqual(counts, { quota: 2, calls: 2, writes: 2 });
+  await assert.rejects(send(first, undefined, 'another message'), /TURN_KEY_REUSED/);
+  assert.equal(container.names('turns/').length, 2);
+  for (const name of container.names('turns/')) assert.doesNotMatch(container.blobs.get(name)!.toString(), /tester|token|hikes|hiking|Discover/);
+  await sessionStore.delete('tester', first);
+  await assert.rejects(send(first), /TURN_ALREADY_COMPLETED/);
+  await sessionStore.eraseUser('tester');
+  assert.deepEqual(container.names(), []);
+});
+
+test('concurrent duplicates claim a turn once, including non-persisted answers', async () => {
+  const { counts, send } = fixture();
+  const id = randomUUID();
+  const results = await Promise.allSettled([send(id), send(id)]);
+  assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
+  assert.deepEqual(counts, { quota: 1, calls: 1, writes: 1 });
+  const unsaved = randomUUID();
+  await send(unsaved, undefined, 'other', false);
+  await assert.rejects(send(unsaved, undefined, 'other', false), /TURN_ALREADY_COMPLETED/);
+  assert.deepEqual(counts, { quota: 2, calls: 2, writes: 1 });
+});
+
+test('a quota refusal cancels the claim so the same key is retryable', async () => {
+  const { send, services, counts } = fixture();
+  const id = randomUUID();
+  const quota = services.chatQuota!;
+  services.chatQuota = { consume: async () => ({ allowed: false, remaining: 0 }), release: async () => {} };
+  await assert.rejects(send(id), /MESSAGE_LIMIT_REACHED/);
+  services.chatQuota = quota;
+  await send(id);
+  assert.equal(counts.calls, 1);
+});
+
+test('concurrent product reads share a download, rank sections, bound size and reuse the warm index', async () => {
+  let reads = 0;
+  const guide = productGuide(async () => { reads++; return '# General\n' + 'word '.repeat(3000) + '\n# Peaches\nA fruit'; });
+  const [a, b] = await Promise.all([guide('peaches'), guide('peaches')]);
+  assert.equal(a, b);
+  assert.match(a, /^# Peaches/);
+  assert.ok(a.length <= 9600);
+  await guide('something else');
+  assert.equal(reads, 1);
+});

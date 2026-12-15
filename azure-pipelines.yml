@@ -1,0 +1,66 @@
+# Build once on Linux. Only trusted main builds can deploy.
+trigger:
+  # A run waiting for production approval must not hold up the next gamma build.
+  batch: false
+  branches:
+    include: [main]
+  paths:
+    include:
+      - backend/**
+      - sdk/**
+      - infra/**
+      - pipelines/**
+      - azure-pipelines.yml
+pr: none
+
+parameters:
+  - name: release
+    displayName: Release target
+    type: string
+    default: production
+    values: [validate, gamma, production]
+
+pool:
+  vmImage: ubuntu-24.04
+
+stages:
+  - stage: Build
+    jobs:
+      - job: TestAndPackage
+        steps:
+          - checkout: self
+            persistCredentials: false
+          - task: NodeTool@0
+            inputs:
+              versionSpec: '24.x'
+          - bash: |
+              set -euo pipefail
+              export JAVA_HOME="$JAVA_HOME_21_X64"
+              export PATH="$JAVA_HOME/bin:$PATH"
+              corepack enable
+              corepack prepare yarn@1.22.22 --activate
+              bash pipelines/build.sh "$(Build.ArtifactStagingDirectory)"
+            displayName: Verify contracts, run backend and storage tests, package app
+          - bash: |
+              set -euo pipefail
+              bash pipelines/terraform.sh
+              terraform -chdir=infra fmt -recursive -check
+              terraform -chdir=infra init -backend=false -input=false -lockfile=readonly
+              terraform -chdir=infra validate
+            displayName: Validate infrastructure without Azure credentials
+          - publish: $(Build.ArtifactStagingDirectory)
+            artifact: release
+  - ${{ if ne(parameters.release, 'validate') }}:
+      - template: pipelines/stage.yml
+        parameters:
+          stage: gamma
+          dependsOn: Build
+          connection: mr-onehook-gamma
+  - ${{ if eq(parameters.release, 'production') }}:
+      # The prod service connection requires owner approval in Azure DevOps.
+      # This check is outside the GitHub repository and consumes no build agent.
+      - template: pipelines/stage.yml
+        parameters:
+          stage: prod
+          dependsOn: gamma
+          connection: mr-onehook-prod

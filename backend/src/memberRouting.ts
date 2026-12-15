@@ -53,7 +53,7 @@ export function createPrincipalRateLimiter(
 /** A UUID `Idempotency-Key`, else undefined. */
 export function idempotencyKeyOf(req: Request): string | undefined {
   const key = req.get('idempotency-key');
-  return key && isUuid(key) ? key : undefined;
+  return key && isUuid(key) ? key.toLowerCase() : undefined;
 }
 
 export function requestIdFor(req: Request): string {

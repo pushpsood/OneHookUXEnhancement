@@ -158,6 +158,7 @@ resource "azurerm_storage_management_policy" "session_retention" {
 
     filters {
       prefix_match = [
+        "${azurerm_storage_container.session_container.name}/turns/",
         "${azurerm_storage_container.session_container.name}/attachments/pending/",
         "${azurerm_storage_container.session_container.name}/attachments/ephemeral/",
       ]
@@ -290,7 +291,7 @@ resource "azurerm_linux_web_app" "app" {
 
   site_config {
     application_stack {
-      node_version = "20-lts"
+      node_version = "24-lts"
     }
     # Codified here because azure/webapps-deploy sets it; leaving it out makes every plan drift.
     app_command_line                  = "npm start"

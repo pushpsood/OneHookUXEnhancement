@@ -1,0 +1,38 @@
+parameters:
+  - name: stage
+    type: string
+    values: [gamma, prod]
+  - name: dependsOn
+    type: string
+  - name: connection
+    type: string
+
+stages:
+  - stage: ${{ parameters.stage }}
+    dependsOn: ${{ parameters.dependsOn }}
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'), ne(variables['Build.Reason'], 'PullRequest'))
+    lockBehavior: runLatest
+    jobs:
+      - deployment: Release
+        environment: mr-onehook-${{ parameters.stage }}
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                  persistCredentials: false
+                - download: none
+                - download: current
+                  artifact: release
+                - bash: bash pipelines/terraform.sh
+                  displayName: Install verified Terraform
+                - task: AzureCLI@2
+                  displayName: Apply saved plan, deploy package and check health
+                  inputs:
+                    azureSubscription: ${{ parameters.connection }}
+                    addSpnToEnvironment: true
+                    scriptType: bash
+                    scriptLocation: scriptPath
+                    scriptPath: pipelines/release.sh
+                    arguments: '${{ parameters.stage }} "$(Pipeline.Workspace)/release"'
+                    visibleAzLogin: false
