@@ -1,0 +1,180 @@
+// Run once on two fresh, disposable gamma QA profiles. No AWS admin API or production endpoint.
+import { randomUUID } from 'node:crypto';
+import { readFile, stat } from 'node:fs/promises';
+import { setTimeout as wait } from 'node:timers/promises';
+
+const chatPath = '/api/member/product-connection-chat';
+const location = { lat: -54.901, lon: -127.355 };
+const check = (ok, label) => { if (!ok) throw new Error(label); };
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const both = fn => Promise.all([0, 1].map(fn));
+
+async function poll(read, ready, label) {
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const value = await read();
+    if (ready(value)) return value;
+    await wait(Math.min(300 * (attempt + 1), 2000));
+  }
+  throw new Error(label + ' did not converge');
+}
+
+async function fixture() {
+  const path = process.env.ONEHOOK_GAMMA_PAIR_FILE;
+  check(path && ((await stat(path)).mode & 0o077) === 0, 'Expected a private gamma QA pair file');
+  const tokens = JSON.parse(await readFile(path, 'utf8'));
+  check(Array.isArray(tokens) && tokens.length === 2, 'Expected exactly two tokens');
+  return tokens.map(token => {
+    // These local checks prevent accidental use of a normal account. Both services verify the JWT.
+    const c = JSON.parse(Buffer.from(token.split('.')[1], 'base64url'));
+    check(/^mr-onehook-qa-[a-f0-9]{26}$/.test(c['cognito:username']) && uuid.test(c.sub)
+      && c.token_use === 'id' && c.exp * 1000 > Date.now() + 300000, 'Fresh disposable QA identities required');
+    return { token, id: c.sub };
+  });
+}
+
+async function run() {
+  const users = await fixture();
+  check(users[0].id !== users[1].id, 'Expected two distinct members');
+  async function request(i, path, body, method = body ? 'POST' : 'GET', expected = 200, key) {
+    const assistant = path.startsWith(chatPath);
+    const { token, id } = users[i];
+    const start = performance.now();
+    const response = await fetch((assistant ? 'https://chatbot.gamma.onehook.club' : 'https://api.gamma.onehook.club') + path, {
+      method, redirect: 'error', signal: AbortSignal.timeout(20000),
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json',
+        ...(!assistant && { 'X-User-Id': id }), ...(key && { 'Idempotency-Key': key }) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const label = method + ' ' + path.split('?')[0].replace(/[0-9a-f-]{32,}/ig, '<id>');
+    if (expected === 'activation' && response.status === 403) {
+      const pending = await response.json();
+      if (pending.code === 'MATCHING_OFF') return null;
+    }
+    if (expected === 'ready' && response.status === 400) {
+      const pending = await response.json();
+      if (pending.error === 'Matching membership has changed' || pending.error === 'Introductions are unavailable right now') return null;
+    }
+    check(response.status === (typeof expected === 'string' ? 200 : expected), label + ' returned HTTP ' + response.status);
+    console.log(label, response.status, Math.round(performance.now() - start) + 'ms');
+    return response.status === 204 ? {} : response.json();
+  }
+  const state = i => request(i, '/state/' + users[i].id);
+  const states = () => both(state);
+  const available = s => s.state === 'AVAILABLE' && s.matchIds.length === 0;
+  const chat = (i, message, extra = {}, expected = 200, key = randomUUID()) =>
+    request(i, chatPath, { message, ...extra }, 'POST', expected, key);
+  const suggestion = async () => (await request(0, '/matching/suggestions')).oneHook;
+  const enabled = new Set();
+  const recordedSessions = new Set();
+  const pairId = ([a, b]) => a.matchIds.length === 1 && b.matchIds.length === 1 &&
+    a.matchIds[0] === b.matchIds[0] && uuid.test(a.matchIds[0]) ? a.matchIds[0] : undefined;
+  let attemptedPair = false;
+  async function release() {
+    const pair = await poll(states, s => !!pairId(s), 'Mutual hook');
+    const matchId = pairId(pair);
+    await request(0, '/state/unhook', { matchId, reason: 'mutual_decision' });
+    attemptedPair = false;
+    await poll(states, s => s.every(available), 'Hook release');
+    const denied = await chat(1, 'What do we have in common?', { matchId }, 404);
+    check(denied.error === 'MATCH_NOT_AVAILABLE', 'Former connection still readable');
+  }
+
+  const initial = await states();
+  check(initial.every((s, i) => s.userId === users[i].id && available(s) && s.matching.status === 'OFF'
+    && !s.activeConnections), 'Only fresh, chat-only QA profiles are supported');
+  let originalFailure;
+  try {
+    for (const i of [0, 1]) {
+      const ack = await request(i, '/state/matching/enable', {});
+      enabled.add(i);
+      check(ack.status === 'ON', 'Matching activation failed');
+      // State publishes asynchronously. Wait for Matching to observe the new generation.
+      await poll(() => request(i, '/matching/suggestions', null, 'GET', 'activation'), x => x !== null, 'Matching activation');
+      const prefs = '/matching/' + users[i].id + '/preferences';
+      await request(i, prefs, { minAge: 30, maxAge: 40, maxDistanceKm: 3,
+        interestedInGenders: [i === 0 ? 'FEMALE' : 'MALE'] }, 'PUT');
+      await request(i, '/matching/location', location);
+      // The profile projection may follow the opt-in event several seconds later.
+      await poll(() => request(i, prefs, { readyForIntroductions: true }, 'PUT', 'ready'),
+        result => Boolean(result?.readyUntil), 'Profile readiness');
+    }
+    const preview = async () => {
+      const reply = await chat(0, 'Find me someone who enjoys hiking', {
+        sessionOptions: { persist: true, sessionId: [...recordedSessions][0] },
+      });
+      const id = reply.session?.sessionId;
+      check(uuid.test(id), 'Missing persistent session');
+      recordedSessions.add(id);
+      const code = /Confirm ([0-9A-F]{10})” or “Cancel \1”/.exec(reply.reply)?.[1];
+      check(code && !await suggestion(), 'Expected review before any change');
+      return code;
+    };
+    const first = await preview();
+    const scope = { sessionOptions: { persist: true, sessionId: [...recordedSessions][0] } };
+    await chat(1, 'Confirm ' + first, {}, 409);
+    await chat(0, 'Cancel ' + first, scope);
+    check(!await suggestion(), 'Cancellation changed Discover');
+    const command = 'Confirm ' + await preview();
+    const key = randomUUID();
+    const confirm = () => chat(0, command, scope, 200, key);
+    const saved = await confirm();
+    check(saved.matchSuggestion?.status === 'RECORDED', 'Preference was not recorded');
+    const replay = await confirm();
+    check(replay.requestId === saved.requestId, 'Retry did not replay the original response');
+    const record = await suggestion();
+    check(record?.reasoning.includes('hiking'), 'Missing saved reason');
+    await chat(0, command, scope, 409);
+    check((await suggestion()).suggestionId === record.suggestionId, 'Duplicate write');
+
+    const pages = await poll(() => both(i => request(i, '/matching/discover?' + new URLSearchParams(location))),
+      pages => pages.every((page, i) => {
+        check(page.candidates.every(c => c.userId === users[1 - i].id), 'Unexpected member in QA discovery');
+        return page.candidates.length === 1 && page.viewPass && (i || (page.candidates[0].matchFinder === 'MR_ONEHOOK'
+          && page.candidates[0].suggestionId === record.suggestionId));
+      }), 'Discover attribution');
+    const like = i => request(i, '/matching/swipe', {
+      targetId: users[1 - i].id, direction: 'RIGHT', viewPass: pages[i].viewPass, likeKind: 'LIKE',
+      comment: 'We both enjoy hiking and music. Which trail would you try first?', likeTargetType: 'BIO',
+    });
+    check((await like(0)).status === 'SWIPE_RECORDED', 'First like was not recorded');
+    const likes = await request(1, '/matching/likes');
+    check(likes.likes.length === 1 && likes.likes[0].fromUserId === users[0].id, 'Expected a received like');
+    attemptedPair = true;
+    const reciprocal = await like(1);
+    check(reciprocal.status === 'MUTUAL_MATCH', 'Expected a reciprocal match');
+    const paired = await poll(states, s => !!pairId(s), 'Active connection');
+    // The swipe returns a provisional choice. Only State can authorize a conversation.
+    const matchId = pairId(paired);
+    check(paired.every(s => s.state === 'HOOKED'), 'Expected two active memberships');
+    for (const i of [0, 1]) {
+      const result = await chat(i, 'What do we have in common?', { matchId });
+      check(result.reply.includes('hiking') && result.reply.includes('music'), 'Missing shared interests');
+    }
+    await release();
+  } catch (error) {
+    originalFailure = error;
+    throw error;
+  } finally {
+    // Do not abandon cleanup for the other account when one operation fails.
+    const failures = [];
+    async function clean(fn) { try { await fn(); } catch (e) { failures.push(e); } }
+    if (attemptedPair) await clean(release);
+    for (const id of recordedSessions) await clean(() => request(0, chatPath + '/sessions/' + id, null, 'DELETE', 204));
+    for (const i of enabled) {
+      if (i === 0) await clean(async () => {
+        if (await suggestion()) await request(0, '/matching/suggestions/onehook', null, 'DELETE', 204);
+      });
+      await clean(() => request(i, '/matching/location', location, 'DELETE'));
+      await clean(() => request(i, '/state/matching/disable', { confirm: 'ERASE_MATCHING' }, 'POST', 202));
+    }
+    if (failures.length) {
+      console.error('Cleanup incomplete, verify the two disposable accounts.');
+      if (!originalFailure) throw failures[0];
+    }
+  }
+  console.log('Gamma matchmaking passed, both matching erasures requested.');
+}
+run().catch(error => {
+  console.error(error instanceof SyntaxError ? 'Invalid fixture or response' : error.message);
+  process.exitCode = 1;
+});

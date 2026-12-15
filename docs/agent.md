@@ -99,3 +99,21 @@ Implement a small `ReadTool` and register it with a description in `capabilities
 The default route uses the existing Azure deployment. `AZURE_OPENAI_FAST_DEPLOYMENT` optionally selects a second deployment on that account for short first-turn personal prompts. `AZURE_OPENAI_FALLBACK_DEPLOYMENT` permits at most one fallback for selected transient provider responses across an entire turn. Both are optional and unset by default. Expired deadlines and policy or authentication failures are terminal. Use distinct deployment names. Model telemetry includes route, duration and aggregate token counts when available.
 
 Successful JSON responses expose `Server-Timing: turn;dur=…` in milliseconds from plan resolution through turn completion. The browser also incurs network and authentication time. The Azurite test measures local saved date turns separately. Run `npm test`, `npm run test:e2e`, `npm run test:stress` and `npm run test:browser` under `backend/`. Compare direct and model-assisted requests separately using synthetic data. Never log prompts, certificates, tokens or profile values.
+
+## Chat shortcuts on web, iOS and Android
+
+The signed-in composer offers a city picker, a weekly check-in, an icebreaker, reflection and an apology draft. Personal chat can also check matching, review memory or preview a Discover interest. Connection chat offers common ground for the selected match. A draft, shared excerpt, attachment or in-flight turn takes precedence over shortcuts.
+
+All three clients use their existing member SDK. Selecting a city sends a question such as “Plan a date in Delhi now”. The city menu is local and requires no device location. Choosing an interest requests a preview. The buttons send “Confirm” or “Cancel” with the code from the latest personal assistant preview. The server validates ownership, session, lifetime and matching generation. A change to the preview copy must also update the three clients’ parsers and tests. The typed commands remain available.
+
+## Disposable gamma matchmaking check
+
+[The lifecycle check](../scripts/gamma-matchmaking.mjs) uses the real gamma State, Matching and Mr OneHook services. It modifies both test accounts. Run it only with a fresh pair, separate from Azure’s saved regression members. Its members opt in, receive a location and preferences, like each other, unhook and request erasure of matching data. A released pair has history, so always use a fresh pair for the next successful run.
+
+Prepare two dedicated gamma Cognito identities with usernames formed from `mr-onehook-qa-` and 26 random lowercase hexadecimal characters. Each needs an eligible plan, an available chat-only account, no active connections and a ready matching draft. Use synthetic adults aged 30–40 with mutually compatible male and female preferences, hiking and music in both profiles, and three non-personal QA images per draft. The script deliberately has no AWS administrator credentials. Account setup and final account deletion belong to the fixture owner.
+
+Supply a private file outside the checkout with mode 0600 containing a JSON array of two short-lived Cognito ID tokens in male, female order. Set `ONEHOOK_GAMMA_PAIR_FILE` to its path and run `node scripts/gamma-matchmaking.mjs` using Node 24. Never put token values in commands, source, build output or chat. Remove the file after use.
+
+The check waits for profile propagation and a shared State match ID, verifies cancellation, cross-account denial, retry behavior and Discover attribution, checks the received like, then confirms shared interests and denial after release. It refuses an unexpected discovery candidate and only targets the other fixture ID. A failed run requires checking that both profiles have matching off and that no test hook remains. Request account deletion for the pair even after a successful run.
+
+Native client live tests run while a dedicated QA pair is connected. A separate private JSON file contains the fields `token` and `match` for one test member. Set `ONEHOOK_GAMMA_TEST_FILE` for the Android debug test or `TEST_RUNNER_ONEHOOK_GAMMA_TEST_FILE` for the iOS Gamma simulator test. Those tests use the app's generated client, verify both chat scopes and cancel a Discover preview. The ordinary local suites skip the live tests in the absence of those files.
