@@ -48,13 +48,19 @@ export function planningRequest(raw: string, history: ChatSessionMessage[]): Dat
     if (!plan) return direct;
     const text = next.trim().replace(/[?.!]+$/, '');
     const city = text.replace(/^(?:what about |how about |try |instead )/i, '').replace(cityPart, '').split(detail, 1)[0]!;
-    const resolved = resolveCity(city);
+    const pending: string[] = plan.city && 'options' in plan.city ? plan.city.options : [];
+    // If we asked for a region, try it against those cities before looking for a
+    // new town. Some region names are also aliases of unrelated localities.
+    const names = [...new Set(pending.map(choice => choice.split(',')[0]))];
+    const regional = names.length === 1 && !city.includes(',') ? resolveCity(names[0] + ', ' + city) : undefined;
+    const resolved = regional && 'city' in regional ? regional : resolveCity(city);
     const canChangeCity: boolean = !plan.city || 'options' in plan.city || cityPart.test(text) || /^(?:what about |how about |try )/i.test(text);
-    const changed: boolean = canChangeCity && ('city' in resolved || (!plan.city && resolved.options.length > 0));
+    const changed: boolean = canChangeCity && ('city' in resolved || (!plan.city && resolved.options.length > 0)
+      || /^(?:(?:what about |how about |try |instead )?(?:in|near|around|at) )\p{L}/iu.test(text));
     if (!changed && !adjustment.test(text) && !standalone(text)) return direct;
     const previous: DateRequest = plan;
     plan = { kind: standalone(text)?.kind ?? previous.kind, turns: previous.turns + 1,
-      details: previous.details + ' ' + (changed ? text.replace(city, '') : text),
+      details: previous.details + '\n' + (changed ? text.replace(city, '') : text),
       ...(changed ? { city: resolved } : previous.city && { city: previous.city }) };
   }
   return plan;

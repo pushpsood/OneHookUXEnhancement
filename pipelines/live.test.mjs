@@ -99,8 +99,8 @@ test('live release verification', { timeout: 300_000 }, async t => {
       assert.equal(connected.contextUsed.match, true);
       assert.doesNotMatch(connected.reply, /gardening/);
       await request(memberPath, 404, { message: 'Weekly check-in', matchId: randomUUID() }, owner);
-      assert.match((await say('Is my matching on?')).reply, /Matching is off/);
-      assert.equal((await say('Find me someone who enjoys hiking')).matchSuggestion?.status, 'MATCHING_OFF');
+      assert.match((await say('Review my matches')).reply, /Matching is off/);
+      assert.equal((await say('Preview my saved interests for Discover')).matchSuggestion?.status, 'MATCHING_OFF');
     } finally {
       await say('Forget my memory');
     }
@@ -121,7 +121,7 @@ test('live release verification', { timeout: 300_000 }, async t => {
       const scoped = { sessionOptions: { persist: true, sessionId: key } };
       const initial = await say('Plan a quiet date', scoped);
       assert.match(initial.reply, /city or town/);
-      const follow = await say('Kyoto, Japan', scoped);
+      const follow = await say('JapanKyoto', scoped);
       assert.ok(follow.contextUsed.chatSession && /Kyoto/.test(follow.reply) && /geonames.org/.test(follow.reply));
     } finally {
       await request(path, 204, undefined, owner, { method: 'DELETE' });

@@ -1,9 +1,9 @@
 {
   "rows": {
-    "region": 3865,
-    "country": 252,
     "city": 237748,
-    "place": 138261
+    "region": 3865,
+    "place": 138261,
+    "country": 252
   },
   "sha256": {
     "admin1CodesASCII.txt": "2e4867f5397acb056ea26377601b57af37cb4c81399770225018e9e439e91ad3",
@@ -11,5 +11,5 @@
     "cities500.zip": "3deeaa333571cf386de4969af7b0456c7d4f7d708410bbfbd7e50f12974efa0c",
     "allCountries.zip": "2bbd4e6dd38f0db4cd506c9a2003740773ffb47640b4a9206eed8d6ec942f39e"
   },
-  "snapshot": "7e28723b130d0def7b19a6e274af8c31c11cc8ba1b9d00b097d1e1f780e41632"
+  "snapshot": "2ace81f823c99bd5170f883fbd6b365e2e50134da793a1745f4d35f797092b96"
 }

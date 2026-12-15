@@ -14,7 +14,7 @@ import type { MemberMemory } from './memory';
 import type { DiscoveryReview } from './discoveryReview';
 import { memberControl } from './memberControls';
 import { decision, type ActionStore } from './actions';
-import { applySuggestion, discoverRequest, outcomes } from './discover';
+import { applySuggestion, discoverRequest, interestPreview, outcomes } from './discover';
 import { type Claim, TurnConflict, type TurnJournal } from './turnJournal';
 import { Refusal, turnContext, type AttachmentServices } from './turnContext';
 import { saveTurn } from './turnStorage';
@@ -120,8 +120,8 @@ export async function runTurn(
       await claim?.finish(result);
       return result;
     }
-    const suggestion = discoverRequest(input);
-    const memory = !command && !suggestion && personal ? services.memory?.read(subject).catch(() => undefined) : undefined;
+    const requested = discoverRequest(input);
+    const memory = !command && !requested && personal ? services.memory?.read(subject).catch(() => undefined) : undefined;
     if (!command && plan === 'FREE') {
       const decision = await quota.consume(subject);
       if (!decision.allowed) throw new Refusal(402, 'MESSAGE_LIMIT_REACHED');
@@ -131,8 +131,10 @@ export async function runTurn(
     if (input.contextRequestId) await services.actions!.resume(subject, input, verifiedMessageCount);
     const start = performance.now();
     const preferences = await memory;
+    const preview = personal && !requested && !command ? interestPreview(input, preferences?.interests) : {};
+    const suggestion = requested ?? preview.suggestion;
     const { answer, contextUsed, calls } = command ? localAnswer('Cancelled. Discover is unchanged.')
-      : suggestion ? localAnswer('') : await agent.run({
+      : preview.guidance ? localAnswer(preview.guidance) : suggestion ? localAnswer('') : await agent.run({
       preferences, progress,
       input, match, excerpts, attachments: promptAttachments,
       history: session && sessionPolicy ? session.messages.slice(-(sessionPolicy.maxMessages - sessionPolicy.maxMessages % 2)) : [],

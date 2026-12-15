@@ -2,6 +2,14 @@
 // availability and member-specific questions always use the full flow.
 const basics = [
   {
+    match: /^(?:(?:how|what|can|could|will|if|does|do|is|where|when|would|should|please)\b|pause\b|disable\b|turn\b)(?=.{0,155}$)(?=.*\b(?:discover(?:y)?|matching)\b)(?=.*\b(?:paus(?:e|ing)|turn(?:ing)? (?:off|(?:my )?(?:matching|discover(?:y)?) off)|disabl(?:e|ing)|switch(?:ing)? off|stop(?:ping) matching)\b)/i,
+    reply: 'Discovery pauses automatically when your hook slots are full. In Settings, turning matching off starts a different process. It will erase your matching profile, photos, likes, roses and discovery data. Existing hooks and chats stay. If you only want a break, leave matching enabled and skip Discover. You may still appear to others while you have a free slot.',
+  },
+  {
+    match: /^(?:what (?:happens (?:when|if) (?:i|we|they) unhook|does unhook(?:ing)? (?:mean|do))|does unhooking (?:delete|erase) (?:my |our )?(?:chat|messages|history))[?.!]?$/i,
+    reply: 'Unhooking ends the connection and deletes its messages, media and call history. Turning matching off keeps existing hooks and chats, but erases matching data.',
+  },
+  {
     match: /^(?:how (?:do|can) i (?:join|sign up|register|get started)(?: (?:on |with )?onehook)?)[?.!]?$/i,
     reply: 'Create your account in the OneHook mobile app using your phone number and a one-time code. Once you have an account, you can also sign in on the web.',
   },

@@ -76,12 +76,14 @@ async function run() {
     attemptedPair = false;
     await poll(states, s => s.every(available), 'Hook release');
     const denied = await chat(1, 'What do we have in common?', { matchId }, 404);
+    await chat(1, 'Plan a date in Kyoto, Japan now', { matchId }, 404);
     check(denied.error === 'MATCH_NOT_AVAILABLE', 'Former connection still readable');
   }
 
   const initial = await states();
   check(initial.every((s, i) => s.userId === users[i].id && available(s) && s.matching.status === 'OFF'
     && !s.activeConnections), 'Only fresh, chat-only QA profiles are supported');
+  check(/Matching is off/i.test((await chat(0, 'Review my matches')).reply), 'Unexpected matching status');
   let originalFailure;
   try {
     for (const i of [0, 1]) {
@@ -126,6 +128,9 @@ async function run() {
     await chat(0, command, scope, 409);
     check((await suggestion()).suggestionId === record.suggestionId, 'Duplicate write');
 
+    const review = await chat(0, 'Review my matches');
+    check(/preference is saved.*3 km/s.test(review.reply), 'Review failed to verify preference and radius');
+
     const pages = await poll(() => both(i => request(i, '/matching/discover?' + new URLSearchParams(location))),
       pages => pages.every((page, i) => {
         check(page.candidates.every(c => c.userId === users[1 - i].id), 'Unexpected member in QA discovery');
@@ -150,6 +155,12 @@ async function run() {
       const result = await chat(i, 'What do we have in common?', { matchId });
       check(result.reply.includes('hiking') && result.reply.includes('music'), 'Missing shared interests');
     }
+    const status = await chat(0, 'Review my matches');
+    check(status.reply.includes('Matching is on.') && (paired[0].effectiveCapacity !== 1 ||
+      status.reply.includes('slot is occupied')), 'Review missed connection capacity');
+    const date = await chat(1, 'Plan a date in Kyoto, Japan now', { matchId });
+    check(date.contextUsed.match && /both mentioned (the outdoors|music)/i.test(date.reply)
+      && date.reply.includes('Kyoto'), 'Plan missed shared context');
     await release();
   } catch (error) {
     originalFailure = error;

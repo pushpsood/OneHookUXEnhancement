@@ -30,8 +30,34 @@ const activities: Activity[] = [
     seated: 'Bring a short two-player game to a quiet public table and trade who teaches the next round.' },
 ];
 const insideTypes = new Set(['LIBR', 'MUS', 'THTR', 'OPRA']);
-const choose = (values: readonly string[] | undefined) =>
-  values?.map(name => activities.find(a => a.test.test(name))).find(Boolean);
+function activityFor(details: string, context: ToolContext) {
+  const excluded = new Set<Activity>();
+  let explicit: Activity | undefined;
+  // A later preference takes priority. A negative phrase removes the activity from
+  // both the current request and profile fallback, including multiple exclusions.
+  for (const line of details.split('\n')) {
+    for (const fragment of line.split(/\b(?:but|however|with|instead,)\b/iu)) {
+      const negatives = fragment.split(/\b(?:no|not|instead of|rather than|without|avoid|don['’]?t (?:like|want)|hate)\b/iu);
+      const positive = negatives.shift()!;
+      for (const activity of activities) {
+        if (activity.test.test(positive)) { excluded.delete(activity); explicit = activity; }
+        if (negatives.some(part => activity.test.test(part))) {
+          excluded.add(activity);
+          if (explicit === activity) explicit = undefined;
+        }
+      }
+    }
+  }
+  if (explicit) return { activity: explicit, reason: 'You asked for ' + explicit.topic };
+  for (const scope of ['shared', 'personal'] as const) {
+    for (const text of context[scope]?.interests ?? []) {
+      const activity = activities.find(a => a.test.test(text) && !excluded.has(a));
+      if (activity) return { activity, reason: scope === 'shared' ? 'You both mentioned ' + activity.topic :
+        'You saved ' + activity.topic + ' as an interest' };
+    }
+  }
+  return { activity: generic, reason: '' };
+}
 const generic: Activity = {
   topic: '', test: /$^/, kinds: ['GDN', 'PRMN', 'MUS', 'PRK', 'LIBR'],
   idea: 'Take turns choosing one thing you would show a friend visiting the city. Leave time to hear the story behind each choice.',
@@ -44,28 +70,25 @@ export function outing(city: City, details: string, context: ToolContext, shelte
   const quiet = /\b(?:quiet|calm|low[- ]key|not crowded)\b/i.test(details);
   const indoor = shelter || limited || night || /\b(?:indoors?|inside|no outdoors?|avoid the sun)\b/i.test(details);
   const anniversary = /\banniversary\b/i.test(details);
-  const explicit = activities.find(a => a.test.test(details) && !a.test.test(details.match(/\b(?:no|not|without|avoid|don't like|hate) [\p{L} ]{1,25}/iu)?.[0] ?? ''));
-  const shared = choose(context.shared?.interests);
-  const personal = choose(context.personal?.interests);
-  const activity = explicit ?? shared ?? personal ?? generic;
-  const reason = explicit ? 'You asked for ' + activity.topic : shared ? 'You both mentioned ' + activity.topic :
-    personal ? 'You saved ' + activity.topic + ' as an interest' : '';
+  const { activity, reason } = activityFor(details, context);
   const guide = city.country === 'IN' || city.country === 'GB' ? dateReference(city.name) : undefined;
   const kindOrder = lowCost ? ['LIBR', 'PRK', 'PRMN', 'GDN'] : quiet ? ['LIBR', 'GDN', 'MUS', 'PRK'] : activity.kinds;
   const alternatives = localPlaces(city).filter(p => kindOrder.includes(p.kind) && (!indoor || insideTypes.has(p.kind))
     && (!quiet || !['MKT', 'THTR', 'OPRA'].includes(p.kind)) && (!lowCost || !['OPRA', 'THTR', 'AMUS'].includes(p.kind)));
   alternatives.sort((a, b) => kindOrder.indexOf(a.kind) - kindOrder.indexOf(b.kind) || a.km - b.km);
-  const retry = /another (?:idea|option|one)|something else/i.test(details);
-  const spot = limited || night ? undefined : alternatives[retry ? 1 : 0];
+  const attempt = details.match(/another (?:idea|option|one)|something else/gi)?.length ?? 0;
+  const retry = attempt > 0;
+  const spot = limited || night ? undefined : alternatives[attempt];
   const useGuide = guide && !retry && !indoor && !quiet && !lowCost && !activity.topic && !anniversary;
   const where = useGuide ? guide.name : spot?.name;
   const source = useGuide ? guide.url : spot ? 'https://www.geonames.org/' + spot.id : '';
   const setting = (quiet ? 'quiet ' : '') + (indoor ? 'indoor ' : '') + 'public spot';
   const plan = useGuide ? guide.idea : anniversary ? 'Each bring a photo from your first year together and one wish for the next. Trade stories before opening the wishes.'
+    : retry && !spot ? 'Try a different format. Each pick a ' + (activity.topic || city.name) + ' memory and bring one clue. Take turns telling the story behind it.'
     : indoor || !spot ? activity.seated : activity.idea;
   const pace = /\b(?:short|quick|first date|30 min)/i.test(details) ? '30 minutes' : '45 minutes';
   const lead = (reason ? reason + '. ' : '') + (shelter ? 'I’d stay indoors given the forecast. ' : night ? 'It’s late locally, so I’d plan an indoor meeting. ' : '');
-  const destination = where ? 'Consider ' + where + ' for ' + pace + '. ' : 'Choose a ' + setting + ' in ' + city.name + ' for ' + pace + '. ';
+  const destination = where ? 'Consider ' + where + ' for ' + pace + '. ' : ('Choose ' + (indoor && !quiet ? 'an ' : 'a ')) + setting + ' in ' + city.name + ' for ' + pace + '. ';
   const check = limited ? 'Confirm step-free access, seating and facilities directly before choosing a venue.'
     : where ? 'Check public access, hours and admission before going.' : 'I don’t have a verified stop for these preferences.';
   const cost = lowCost ? ' Agree on a spending cap first and check for any fees.' : '';

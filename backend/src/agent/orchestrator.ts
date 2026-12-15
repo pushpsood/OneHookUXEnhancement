@@ -54,12 +54,12 @@ export class OneHookAgent {
     const basic = simple ? productAnswer(question) : undefined;
     const direct = simple && !basic ? Object.values(available).find(tool => tool.direct?.test(question)) : undefined;
     const care = simple && !basic ? conversationStep(question, history, context) : undefined;
-    const planning = simple && !basic && (!direct || direct === available.datePlan || direct === available.celebration)
+    const planning = simple && !basic && !care?.reply && (!direct || direct === available.datePlan || direct === available.celebration)
       ? await this.forecast?.plan(context, history) : undefined;
     const reply = basic ?? care?.reply ?? planning?.reply ?? (care?.instruction && direct === available.repair ? undefined : direct?.read(context));
     if (reply) {
       const turns = planning?.turns ?? care?.turns ?? 0;
-      const usesProfile = Boolean(context.shared && (direct || planning));
+      const usesProfile = Boolean(context.shared && ((direct && !care?.turns) || planning));
       const answer: ContextualModelResponse = { reply, mood: care?.reply ? 'Neutral' : direct?.mood ?? 'Happy' };
       return { answer, calls: 0, contextUsed: {
         profile: usesProfile, match: !!match && (!!direct || usesProfile), messageHistory: false, messageCount: 0,
@@ -78,6 +78,7 @@ export class OneHookAgent {
     const catalog = Object.entries(available).map(([name, tool]) => name + ' — ' + tool.description).join('\n');
     const system = prompt + '\n' + [
       ...(guided ? ['Only if this is a continuation of the current topic, ' + guided + ' A new topic takes priority. Do not use profile details as evidence of feelings.'] : []),
+      'For product questions, use only verified product guidance. Never infer a button, setting, path, policy or capability. State what you cannot verify. Discovery pauses automatically at capacity. Turning matching off erases matching data while keeping current hooks and chats. Unhooking deletes the conversation.',
       'Help with matchmaking preferences, first conversations, planning dates, respectful replies, shared goals and couples’ check-ins. Keep responses practical and succinct. Match the member’s language.',
       'Offer warm, non-clinical emotional support. Validate feelings without guessing motives. When there is immediate danger or self-harm risk, prioritize safety and local emergency help. Never encourage dependency, manipulation, pursuing someone who declined or couples exercises in an unsafe situation.',
       'Describe evidence and uncertainty. Never score a person, diagnose, infer consent, or imply you sent a message, booked anything, found actual candidates or updated Discover.',

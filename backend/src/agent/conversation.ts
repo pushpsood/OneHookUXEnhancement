@@ -38,9 +38,14 @@ const journeys = {
 export function conversationStep(question: string, history: ChatSessionMessage[], ctx: ToolContext) {
   const previous = history.slice(-6).filter(m => m.role === 'user').map(m => m.content);
   const last = previous.at(-1);
-  if (last && /^(?:help me apologi[sz]e|draft an apology|give me an icebreaker|what (?:do i|should i) say|write (?:it|a reply))[.!?]?$/i.test(question)
-    && /\b(?:no contact|leave (?:me|them|him|her) alone|don['’]?t (?:call|contact|message|text)|(?:asked for|needs?|wants?) (?:some )?space)\b/i.test(last)) {
-    return { reply: 'Respect their request for space. You can write down what you regret and what you would change, and keep that note private.', turns: 1 };
+  const outreach = /^(?:please )?(?:help me apologi[sz]e|draft an apology|give me an icebreaker|what (?:do i|should i) say|write (?:it|a reply)|(?:plan|suggest) (?:a |our )?(?:first )?date|(?:weekly |couples? |relationship )?check[- ]?in|(?:text|message|call) (?:her|him|them))\b/i;
+  const space = /\b(?:no contact|leave (?:me|them|him|her) alone|don['’]?t (?:call|contact|message|text)|(?:asked for|needs?|wants?) (?:some )?space)\b/i;
+  if (outreach.test(question)) {
+    const recent = [...previous, question].reverse();
+    const boundary = recent.findIndex(line => space.test(line));
+    if (boundary >= 0 && !recent.slice(0, boundary).some(line => /\b(?:they|he|she) (?:reached out|asked to (?:meet|talk)|invited me)\b/i.test(line))) {
+      return { reply: 'Respect their request for space. You can write down what you feel and what you would change, and keep that note private.', turns: boundary };
+    }
   }
   const topic = ctx.shared?.interests[0] ?? ctx.personal?.interests?.[0];
   for (const [name, journey] of Object.entries(journeys)) {

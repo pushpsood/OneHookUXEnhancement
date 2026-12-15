@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { OneHookAgent } from '../agent/orchestrator';
+import { MemberMemory } from '../agent/memory';
 import { ActionStore } from '../agent/actions';
 import { BlobTurnJournal } from '../agent/turnJournal';
 import { runTurn, type TurnServices } from '../agent/runTurn';
@@ -118,6 +119,27 @@ function fixture() {
       input: parseContextualChatInput({ message, sessionOptions: { persist, sessionId } }, 4000) });
   return { counts, send, sessionStore, container, services };
 }
+
+test('personal interest reuse needs an explicit review, never overwrites on unsupported or negative requests', async () => {
+  const { send, counts, services, container } = fixture();
+  services.memory = new MemberMemory(container.asContainer());
+  const say = (text: string) => send(randomUUID(), undefined, text, false);
+  const use = 'Preview my saved interests for Discover';
+  assert.match((await say(use)).reply, /couldn’t find/);
+  await say('Remember I like hiking');
+  await say('Remember I like photography');
+  for (const request of ['Find me someone who enjoys hiking but not photography', 'Find me someone who enjoys hiking and unknown']) {
+    assert.match((await say(request)).reply, /unchanged/);
+  }
+  const preview = await say(use);
+  const code = /hiking, photography.*Confirm ([A-F0-9]{10})/s.exec(preview.reply)?.[1];
+  assert.ok(code);
+  assert.deepEqual([counts.calls, counts.writes], [0, 0]);
+  await say('Cancel ' + code);
+  assert.equal(counts.writes, 0);
+  await say('Forget my memory');
+  assert.match((await say(use)).reply, /couldn’t find/);
+});
 
 test('lost responses cannot double-charge, evict subsequent turns or repeat a Discover attempt', async () => {
   const { send, counts, sessionStore, container } = fixture();

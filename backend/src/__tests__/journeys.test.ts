@@ -104,3 +104,46 @@ test('distinct city misses respect the provider ceiling and do not block unrelat
   assert.equal(requests, 4);
   assert.match((await service.answer('Plan a date in Paris with art'))!, /Paris/);
 });
+
+test('labels from the same place service used by the three clients resolve without discarding qualifiers', () => {
+  for (const [query, code] of [['JapanKyoto', 'JP'], ['JapanKochishi', 'JP'], ['São Paulo, SP, Brasil', 'BR'],
+    ['Springfield, MO, United States', 'US'], ['Paris, Île-de-France, France', 'FR'], ['Kochi, Kerala, India', 'IN']] as const) {
+    const result = resolveCity(query);
+    assert.ok('city' in result, query);
+    assert.equal(result.city.country, code);
+  }
+  assert.deepEqual(resolveCity('Kyoto, Brazil'), { options: [] });
+});
+
+test('later choices override earlier preferences and explicit exclusions outrank inferred context', async () => {
+  const no = await agent.run({ ...turn('Plan a date in Kyoto with no art or music'),
+    preferences: { interests: ['art', 'music', 'reading'], expires: 100 } });
+  assert.match(no.answer.reply, /saved reading/);
+  assert.doesNotMatch(no.answer.reply, /asked for (art|music)/);
+  const switchTopic = await agent.run(turn('How about music instead?', 'Plan a date in Kyoto with art'));
+  assert.match(switchTopic.answer.reply, /asked for music/);
+  const different = await agent.run(turn('Another idea', 'Plan a date in Kyoto with music'));
+  const original = await agent.run(turn('Plan a date in Kyoto with music'));
+  assert.notEqual(different.answer.reply, original.answer.reply);
+  const ambiguous = await agent.run(turn('Illinois', 'Plan a date in Springfield with art'));
+  assert.match(ambiguous.answer.reply, /Springfield, Illinois.*asked for art/s);
+  const wrong = await agent.run(turn('How about in Nowherezz?', 'Plan a date in Kyoto'));
+  assert.match(wrong.answer.reply, /identify that location/);
+});
+
+test('privacy-sensitive product guidance distinguishes automatic pause, erasure and releasing a hook', async () => {
+  for (const prompt of ['How do I pause Discover without losing my chat?', 'Can I turn matching off?', 'What if I disable matching?']) {
+    const result = await agent.run(turn(prompt));
+    assert.match(result.answer.reply, /automatically.*erase.*chats/s);
+  }
+  const end = await agent.run(turn('What happens when I unhook?'));
+  assert.match(end.answer.reply, /deletes.*messages.*media.*call history/);
+});
+
+test('a request for distance survives a short discussion and suppresses joint activities', async () => {
+  for (const q of ['Plan a date in Kyoto', 'Write a reply', 'Weekly check-in']) {
+    const result = await agent.run(turn(q, 'She asked for space', 'I feel bad about the argument'));
+    assert.match(result.answer.reply, /keep.*private/);
+    assert.doesNotMatch(result.answer.reply, /Kyoto|invite/i);
+  }
+});

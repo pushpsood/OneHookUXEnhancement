@@ -23,6 +23,9 @@ function open() {
   const db = new DatabaseSync(existsSync(file) ? file : join(__dirname, '../../dist/data/geography.db'), { readOnly: true });
   db.exec('PRAGMA query_only=ON; PRAGMA cache_size=-4096;');
   return {
+    countryNames: (db.prepare("SELECT code, name FROM divisions WHERE instr(code, '.')=0").all() as { code: string; name: string }[])
+      .filter(row => row.name.length > 3).sort((a, b) => b.name.length - a.name.length),
+    qualifier: db.prepare('SELECT 1 FROM qualifiers WHERE code IN (?,?) AND term=? LIMIT 1'),
     find: db.prepare(fields + 'WHERE n.name=? ORDER BY n.canonical DESC, c.pop DESC, c.id LIMIT 256'),
     prefix: db.prepare(fields + 'WHERE n.name>=? AND n.name<? AND n.canonical=1 LIMIT 40'),
     places: db.prepare('SELECT id,name,kind,lat,lon FROM places WHERE country=? AND lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?'),
@@ -36,7 +39,8 @@ const countryAliases: Record<string, string> = {
 };
 function qualifies(c: City, qualifiers: string[]) {
   const keys = [c.country, c.nation, c.iso, c.division, c.region].map(normalizeName);
-  return qualifiers.every(entry => keys.includes(entry) || keys.includes(countryAliases[entry] ?? '!'));
+  return qualifiers.every(entry => keys.includes(entry) || keys.includes(countryAliases[entry] ?? '!') ||
+    !!db().qualifier.get(c.country, c.country + '.' + c.region, entry));
 }
 
 export function resolveCity(input: string): Resolution {
@@ -44,7 +48,17 @@ export function resolveCity(input: string): Resolution {
   if (input.length > 165 || !/^[\p{L}\p{M}\p{N} ,.ʻʼ'’()-]+$/u.test(input)) return none;
   const [name, ...qualifiers] = input.split(',').map(normalizeName);
   if (!name || !/\p{L}/u.test(name) || qualifiers.length > 3 || qualifiers.includes('')) return none;
-  const rows = db().find.all(name) as City[];
+  let rows = db().find.all(name) as City[];
+  // Some location providers concatenate country and locality in country-first locales.
+  // Require a full country name, word boundary in the original label and a matching city.
+  if (!rows.length && !qualifiers.length) {
+    for (const { name: nation, code } of db().countryNames) {
+      if (!input.startsWith(nation) || !/^[\p{Lu}\p{Lo}]/u.test(input.slice(nation.length))) continue;
+      const candidate = normalizeName(input.slice(nation.length));
+      const exact = (db().find.all(candidate) as City[]).filter(c => c.country === code);
+      if (exact.length) { rows = exact; break; }
+    }
+  }
   const matches = rows.filter(row => qualifies(row, qualifiers));
   const choices = (list: City[]) => ({ options: [...new Set(list.map(label))].slice(0, 4) });
   if (!matches.length) {

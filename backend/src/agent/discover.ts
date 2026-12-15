@@ -36,6 +36,25 @@ const interests: Record<string, RegExp> = {
   'a long-term relationship': /\blong[- ]term relationship\b/i,
 };
 
+export const reuseInterests = /^preview my saved interests for discover[.!?]?$/i;
+
+/** Only a direct, personal request can turn validated interests into a proposed
+ * replacement. Never use general memory, model text or prior turns as write input. */
+export function interestPreview(input: ContextualChatInput, saved?: readonly string[]) {
+  if (reuseInterests.test(input.message)) {
+    const list = saved?.join(', ');
+    if (!list) return { guidance: 'I couldn’t find saved interests to preview. Discover is unchanged. Type “Find me someone who enjoys” and add the interests you want to share.' };
+    const suggestion = discoverRequest({ ...input, message: 'Find me someone who enjoys ' + list });
+    if (suggestion) return { suggestion };
+    return { guidance: 'Choose up to four interests to preview. Your saved interests are ' + list + '. Discover is unchanged.' };
+  }
+  if (/^(?:please )?find me someone who enjoys\b/i.test(input.message)) {
+    return { guidance: 'Discover is unchanged. I couldn’t safely include everything you asked for. Try one to four positive interests, such as ' +
+      (saved?.slice(0, 3).join(', ') || 'photography, reading or hiking') + '. You can also set your filters directly in Discover.' };
+  }
+  return {};
+}
+
 export function discoverRequest(input: ContextualChatInput): MatchSuggestion | undefined {
   if (input.matchId || input.attachmentIds.length || input.contextRequestId) return;
   const command = /^(?:onehook[, ]+)?(?:please |can you |could you )?(?:find|suggest|look for|show) (?:me )?(?:someone|people|a match|matches|a partner) ([a-z, &-]+)[.!?]?$/i.exec(input.message);

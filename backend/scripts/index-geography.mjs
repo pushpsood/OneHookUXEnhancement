@@ -17,9 +17,11 @@ db.exec('PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; BEGIN;' +
   'CREATE TABLE cities(id INTEGER PRIMARY KEY, name TEXT, country TEXT, region TEXT, lat REAL, lon REAL, pop INTEGER, zone TEXT);' +
   'CREATE TABLE names(name TEXT, id INTEGER, canonical INTEGER, PRIMARY KEY(name,id)) WITHOUT ROWID;' +
   'CREATE TABLE places(id INTEGER PRIMARY KEY, name TEXT, kind TEXT, country TEXT, lat REAL, lon REAL);' +
+  'CREATE TABLE qualifiers(code TEXT, term TEXT, PRIMARY KEY(code,term)) WITHOUT ROWID;' +
   'CREATE TABLE divisions(code TEXT PRIMARY KEY, name TEXT, alias TEXT) WITHOUT ROWID;');
 const insert = table => db.prepare('INSERT INTO ' + table);
 const division = insert('divisions VALUES (?,?,?)');
+const qualifier = db.prepare('INSERT OR IGNORE INTO qualifiers VALUES (?,?)');
 const city = insert('cities VALUES (?,?,?,?,?,?,?,?)');
 const alias = db.prepare('INSERT OR IGNORE INTO names VALUES (?,?,?)');
 const place = insert('places VALUES (?,?,?,?,?,?)');
@@ -42,7 +44,13 @@ for await (const line of lines) {
   } else if (type === 'place') {
     const [kind, code, lat, lon] = rest;
     place.run(+id, name, kind, code, +lat, +lon);
-  } else division.run(id, name, rest[0]);
+  } else {
+    division.run(id, name, rest[0]);
+    for (const word of (rest[1] || '').split(',')) {
+      const key = normalizeName(word);
+      if (key.length >= 2 && key.length <= 90) qualifier.run(id, key);
+    }
+  }
 }
 if (JSON.stringify(counts) !== JSON.stringify(manifest.rows)) throw Error('Incomplete GeoNames snapshot');
 db.exec('CREATE INDEX nearby ON places(country,lat,lon); COMMIT; PRAGMA optimize;');
