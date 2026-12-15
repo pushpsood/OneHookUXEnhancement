@@ -111,6 +111,17 @@ async function run() {
       check(code && !await suggestion(), 'Expected review before any change');
       return code;
     };
+    // Reuse needs a deliberate personal request. A preview alone must never write.
+    try {
+      await chat(1, 'Remember I like hiking');
+      const reuse = await chat(1, 'Preview my saved interests for Discover');
+      const code = /Confirm ([0-9A-F]{10})/.exec(reuse.reply)?.[1];
+      check(code && reuse.reply.includes('hiking'), 'Missing saved-interest preview');
+      await chat(1, 'Cancel ' + code);
+      check(!(await request(1, '/matching/suggestions')).oneHook, 'Saved-interest preview changed Discover');
+    } finally {
+      await chat(1, 'Forget my memory');
+    }
     const first = await preview();
     const scope = { sessionOptions: { persist: true, sessionId: [...recordedSessions][0] } };
     await chat(1, 'Confirm ' + first, {}, 409);
