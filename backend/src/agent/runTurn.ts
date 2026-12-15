@@ -105,7 +105,7 @@ export async function runTurn(
     if (session && (!input.sessionId || session.messages.some(m => m.exchangeId === requestId))) {
       throw new TurnConflict('TURN_ALREADY_COMPLETED');
     }
-    const { attachments, excerpts, promptAttachments } = await turnContext(subject, input, match, config, services);
+    const { attachments, excerpts, promptAttachments, verifiedMessageCount } = await turnContext(subject, input, match, config, services);
     const command = decision(input);
     if ((input.contextRequestId || command) && !services.actions) throw new Refusal(503, 'ACTIONS_NOT_CONFIGURED');
     if (input.contextRequestId && !match?.messageHistoryAllowed) throw new Refusal(403, 'MESSAGE_CONTEXT_NOT_ALLOWED');
@@ -126,7 +126,7 @@ export async function runTurn(
       remainingMessages = decision.remaining;
     }
 
-    if (input.contextRequestId) await services.actions!.resume(subject, input, input.ephemeralMessageContext?.certificates.length ?? 0);
+    if (input.contextRequestId) await services.actions!.resume(subject, input, verifiedMessageCount);
     const start = performance.now();
     const preferences = await memory;
     const { answer, contextUsed, calls } = command ? localAnswer('Cancelled. Discover is unchanged.')

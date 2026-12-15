@@ -206,3 +206,16 @@ test('feedback applies once to the last owned saved reply, keeping the session a
   assert.equal((await sessionStore.get('tester', id))?.messages.length, 2);
   assert.deepEqual(counts, { quota: 1, calls: 0, writes: 0 });
 });
+test('one certificate with multiple verified messages cannot exceed a context request', async () => {
+  const { services, counts } = fixture();
+  const contextRequestId = randomUUID();
+  const input = parseContextualChatInput({ message: 'When are we meeting?', matchId: 'pair', contextRequestId,
+    ephemeralMessageContext: { certificates: ['a.b.c'] } }, 4000);
+  await services.actions!.pause('tester', contextRequestId, input, 1);
+  services.messageCertificates = { verify: async () => ['first', 'second'].map(text =>
+    ({ messageId: randomUUID(), text, sentAt: Date.now(), sender: 'self' as const, kind: 'text' as const })) };
+  const agent = new OneHookAgent({ complete: async () => { counts.calls++; return plain; } }, async () => '');
+  await assert.rejects(runTurn(config, services, agent, { subject: 'tester', memberToken: 'token',
+    requestId: randomUUID(), retryable: true, input, plan: 'FREE' }), /ACTION_EXPIRED_OR_USED/);
+  assert.deepEqual(counts, { quota: 0, calls: 0, writes: 0 });
+});

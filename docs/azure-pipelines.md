@@ -23,6 +23,29 @@ A push to `main` that changes the backend, SDK, infrastructure or pipeline start
 
 **Production access is intentionally off.** Its Azure DevOps connection and approval check exist. The pipeline has no authorization to use that connection. The production identity has no federated credential or Azure roles. Keep it disabled until the owner authorizes access. Approval alone cannot activate the identity. Production member features also have separate [activation requirements](../README.md#activation-status).
 
+## Test coverage
+
+[The test runner](../pipelines/test.sh) executes the backend suites on the Linux build agent and again after deployment. On the second pass it verifies the ZIP digest, replaces the locally compiled application with the exact shipped JavaScript and static files, and restores the test code separately. Both phases publish JUnit reports to the **Tests** tab. The backend suite runner collects results even if an earlier backend suite fails. The [report validator](../pipelines/test_reports.py) wraps every case in a named JUnit suite, including standalone Node tests. It rejects missing, empty, malformed, failed or skipped reports. The Azure totals count individual cases, excluding parent groups. A failed release check or missing test publication fails the job. A failure after a rollout requires remediation. It does not roll back automatically.
+
+| Check | Before deployment | After deployment |
+| --- | --- | --- |
+| SDK and contracts | Generate and test the client, compare manifests and OpenAPI | Recheck backend requests and responses against the build's OpenAPI |
+| Unit and behavior | Policy, fallback, consent, safety, privacy, memory and replay | Repeat on the packaged application |
+| Integration | HTTP with signed test identities, Azurite Tables and Blobs, controlled service responses | Repeat in a fresh emulator against the package |
+| Stress | 480 loopback HTTP requests from 40 concurrent visitors, 2,000 parallel member reads and competing storage claims | Repeat on the release agent without directing stress traffic at shared services |
+| Browser | Locally served mobile and desktop product guide in Chrome | Visit the live gamma guide, check the revision, stream a reply, send a second question and reset |
+| Live service | None | Check the running SHA, 12 health reads in batches of three, public FAQ and authentication boundaries. Gamma also exercises Azure AI and the private test pair |
+
+The [live tests](../pipelines/live.test.mjs) require `X-OneHook-Revision` to equal the GitHub source SHA baked into the package. They wait for App Service to finish switching versions. The stress guard fails above a two-second local HTTP p95. The [Chrome suite](../backend/scripts/guide.test.mjs) fails if the quick reply takes five seconds or longer. These are regression limits. They do not describe typical production latency.
+
+### Gamma test accounts
+
+The private Azure Pipelines variable group `mr-onehook-gamma-members` has a main-branch check and grants access to the Mr OneHook pipeline only. It is referenced in the gamma stage only. Its variables include `GAMMA_LOGIN_CLIENT`, the masked `GAMMA_PAIR_ID` and the masked username and password pairs `GAMMA_MEMBER_0_USERNAME`, `GAMMA_MEMBER_0_PASSWORD`, `GAMMA_MEMBER_1_USERNAME` and `GAMMA_MEMBER_1_PASSWORD`. Only the live test step receives the secrets in its environment. Missing credentials or a failed login fail the suite.
+
+The two synthetic Cognito members represent Infinity with Pro and Must with Free. They use no personal phone or email delivery, have no public matching profile and share a dedicated synthetic State match. The match is a seeded fixture for trusted connection reads. The tests do not perform onboarding, verify someone's likeness, send invitations, enable public discovery or write to real candidate feeds. Only the isolated suite exercises a successful confirmed preference write with a controlled Matching response. The live tests verify that matching is off and a preference update is refused.
+
+Sign-in happens on each run using the gamma application client. The pipeline stores no AWS administrator credential. Tests use synthetic content and remove the test memory and session. Do not reuse these accounts for manual conversations. To rotate a test credential, change that synthetic user's password in gamma Cognito and the corresponding secret in the private variable group together. To retire the suite, remove its test dependencies, revoke the group authorization, and remove the dedicated fixture and accounts using the gamma administration workflow.
+
 ## Trust and state
 
 | Stage | Connection and environment | Resource group | Blob in `onehooktfstate4x/tfstate` |
@@ -52,11 +75,12 @@ For gamma the import blocks refer to the original registration and URI. The migr
 
 ## Verification and recovery
 
-Run these checks locally from the repository root with Java 21, Maven, Yarn Classic, Node 24 and Terraform.
+Run these checks locally from the repository root with Java 21, Maven, Yarn Classic, Node 24, Chrome and Terraform.
 
 ```sh
 (cd sdk && npm run build && npm test && npm run manifest:check-sync)
-(cd backend && npm ci && npm test && node scripts/e2e.mjs)
+(cd backend && npm ci)
+TEST_RESULTS="$(mktemp -d)" bash pipelines/test.sh
 terraform -chdir=infra fmt -recursive -check
 terraform -chdir=infra init -backend=false -lockfile=readonly
 terraform -chdir=infra validate

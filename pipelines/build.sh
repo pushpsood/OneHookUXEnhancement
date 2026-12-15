@@ -2,11 +2,12 @@
 set -euo pipefail
 dest=${1:?absolute artifact directory required}
 [[ "$dest" = /* && "$(uname -sm)" = "Linux x86_64" ]] || { echo "Use Linux x86_64 for the App Service ffmpeg binary"; exit 1; }
-mkdir -p "$dest"
+mkdir -p "$dest" "${TEST_RESULTS:?test directory required}"
 (
   cd sdk
   npm run build
-  npm test
+  node --test --test-reporter=spec --test-reporter-destination=stdout \
+    --test-reporter=junit --test-reporter-destination="$TEST_RESULTS/sdk.xml" test/*.test.mjs
   npm run manifest:check-sync
 )
 (

@@ -2,11 +2,24 @@ parameters:
   - name: phase
     type: string
 steps:
+  - bash: |
+      set -euo pipefail
+      python3 -B pipelines/test_reports_test.py
+      python3 -B pipelines/test_reports.py "$REPORT_STAGE" "$TEST_RESULTS"
+    displayName: Validate and prepare all test suites for Azure
+    condition: succeededOrFailed()
+    env:
+      TEST_RESULTS: $(Agent.TempDirectory)/onehook-tests
+      ${{ if eq(parameters.phase, 'Before deployment') }}:
+        REPORT_STAGE: build
+      ${{ else }}:
+        REPORT_STAGE: release
   - task: PublishTestResults@2
     displayName: Publish ${{ parameters.phase }} test results
     condition: succeededOrFailed()
     inputs:
       testResultsFormat: JUnit
+      mergeTestResults: true
       searchFolder: $(Agent.TempDirectory)/onehook-tests
       testResultsFiles: '*.xml'
       testRunTitle: 'Mr OneHook ${{ parameters.phase }} $(Build.BuildNumber)'

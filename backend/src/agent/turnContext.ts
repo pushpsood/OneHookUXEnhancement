@@ -97,5 +97,6 @@ export async function turnContext(
       truncated: Boolean(record.extracted?.truncated) || full.length > allowed,
     };
   });
-  return { attachments, excerpts, promptAttachments };
+  // One certificate may cover many messages. Count before excerpt trimming.
+  return { attachments, excerpts, promptAttachments, verifiedMessageCount: contextItems.length };
 }
