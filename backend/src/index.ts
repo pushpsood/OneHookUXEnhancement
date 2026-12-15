@@ -1,3 +1,5 @@
+import { MemberMemory } from './agent/memory';
+import { ActionStore } from './agent/actions';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BlobTurnJournal } from './agent/turnJournal';
@@ -226,6 +228,8 @@ if (contextualConfig.ready && blobServiceClient) {
         }
       : {}),
     sessionStore,
+    memory: new MemberMemory(sessionContainer),
+    actions: new ActionStore(sessionContainer),
     journal: new BlobTurnJournal(sessionContainer),
     productContextProvider: productContext,
     messageCertificates: certificates.verifier,

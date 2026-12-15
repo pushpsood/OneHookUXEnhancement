@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { OneHookAgent } from '../agent/orchestrator';
+import { ActionStore } from '../agent/actions';
 import { BlobTurnJournal } from '../agent/turnJournal';
 import { runTurn, type TurnServices } from '../agent/runTurn';
 import { discoverRequest } from '../agent/discover';
@@ -98,13 +99,14 @@ function fixture() {
   const sessionStore = new PlaintextChatSessionStore(container.asContainer());
   const counts = { quota: 0, calls: 0, writes: 0 };
   const services: TurnServices = {
+    actions: new ActionStore(container.asContainer()),
     journal: new BlobTurnJournal(container.asContainer()), sessionStore,
     dataClient: { getAiVisibleMatch: async () => pair },
     chatQuota: {
       consume: async () => ({ allowed: true, remaining: 10 - ++counts.quota }),
       release: async () => { counts.quota--; },
     },
-    suggestionRecorder: { record: async (_, suggestion) => {
+    suggestionRecorder: { mode: async () => ({status:'ON', generation:1}), record: async (_, suggestion) => {
       counts.writes++;
       assert.doesNotMatch(suggestion.prompt, /irrelevant/);
       return 'MATCHING_OFF';
@@ -121,15 +123,17 @@ test('lost responses cannot double-charge, evict subsequent turns or repeat a Di
   const { send, counts, sessionStore, container } = fixture();
   const first = randomUUID(), next = randomUUID();
   const created = await send(first);
-  assert.match(created.reply, /didn’t update/);
-  const continued = await send(next, first);
-  assert.deepEqual(await send(next, first), continued);
+  const approve = created.reply.match(/Confirm [A-F0-9]{10}/)![0];
+  assert.deepEqual(counts, { quota: 1, calls: 0, writes: 0 });
+  const continued = await send(next, first, approve);
+  assert.match(continued.reply, /didn’t update/);
+  assert.deepEqual(await send(next, first, approve), continued);
   const retried = await send(first);
   assert.equal(retried.reply, created.reply);
   assert.equal(retried.session!.messageCount, 4);
-  assert.deepEqual(counts, { quota: 2, calls: 2, writes: 2 });
+  assert.deepEqual(counts, { quota: 1, calls: 0, writes: 1 });
   await assert.rejects(send(first, undefined, 'another message'), /TURN_KEY_REUSED/);
-  assert.equal(container.names('turns/').length, 2);
+  assert.equal(container.names('turns/').filter(path => !path.includes('pending')).length, 2);
   for (const name of container.names('turns/')) assert.doesNotMatch(container.blobs.get(name)!.toString(), /tester|token|hikes|hiking|Discover/);
   await sessionStore.delete('tester', first);
   await assert.rejects(send(first), /TURN_ALREADY_COMPLETED/);
@@ -142,11 +146,11 @@ test('concurrent duplicates claim a turn once, including non-persisted answers',
   const id = randomUUID();
   const results = await Promise.allSettled([send(id), send(id)]);
   assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
-  assert.deepEqual(counts, { quota: 1, calls: 1, writes: 1 });
+  assert.deepEqual(counts, { quota: 1, calls: 0, writes: 0 });
   const unsaved = randomUUID();
   await send(unsaved, undefined, 'other', false);
   await assert.rejects(send(unsaved, undefined, 'other', false), /TURN_ALREADY_COMPLETED/);
-  assert.deepEqual(counts, { quota: 2, calls: 2, writes: 1 });
+  assert.deepEqual(counts, { quota: 2, calls: 1, writes: 0 });
 });
 
 test('a quota refusal cancels the claim so the same key is retryable', async () => {
@@ -157,7 +161,7 @@ test('a quota refusal cancels the claim so the same key is retryable', async () 
   await assert.rejects(send(id), /MESSAGE_LIMIT_REACHED/);
   services.chatQuota = quota;
   await send(id);
-  assert.equal(counts.calls, 1);
+  assert.equal(counts.calls, 0);
 });
 
 test('concurrent product reads share a download, rank sections, bound size and reuse the warm index', async () => {

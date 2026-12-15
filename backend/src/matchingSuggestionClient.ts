@@ -4,9 +4,9 @@ import type { MatchingStatusReader } from './matchingStatusClient';
 /**
  * Records a member's OneHook suggestion in the OneHook Matching service (AWS).
  *
- * When a member asks Mr OneHook to find someone, the model returns a `matchSuggestion` (its analysis of
- * who the member is looking for, plus a short user-facing reasoning). This client sends it to Matching's
- * IAM-only route `POST {ONEHOOK_MATCHING_API_URL}/matching/internal/suggestions`, with two proofs:
+ * A member confirms a server-built, allowlisted preference in personal chat. This client rechecks the
+ * matching mode and generation and sends it to Matching's IAM-only route
+ * `POST {ONEHOOK_MATCHING_API_URL}/matching/internal/suggestions` with two proofs:
  *  - SigV4 with this service's federated AWS role (OneHook-MrOneHook-<stage>-Role): the caller is Mr OneHook;
  *  - the member's own Cognito ID token in `X-OneHook-Member-Token` (part of the signed headers): Matching
  *    verifies it and takes the member id and tier ONLY from it.
@@ -37,7 +37,8 @@ export interface SuggestionMember {
 }
 
 export interface SuggestionRecorder {
-  record(member: SuggestionMember, suggestion: MatchSuggestion): Promise<SuggestionStatus>;
+  mode?(subject: string): ReturnType<MatchingStatusReader['get']>;
+  record(member: SuggestionMember, suggestion: MatchSuggestion, generation?: number): Promise<SuggestionStatus>;
 }
 
 export const SUGGESTION_PROMPT_MIN = 3;
@@ -74,11 +75,13 @@ export class MatchingSuggestionClient implements SuggestionRecorder {
     this.api = createOneHookApiClient({ baseUrl, signer, timeoutMs, fetchImpl });
   }
 
-  async record(member: SuggestionMember, suggestion: MatchSuggestion): Promise<SuggestionStatus> {
+  mode(subject: string) { return this.matchingStatus.get(subject); }
+
+  async record(member: SuggestionMember, suggestion: MatchSuggestion, generation?: number): Promise<SuggestionStatus> {
     if (!member.idToken || !member.userId) return 'UNAVAILABLE';
     try {
-      const { status } = await this.matchingStatus.get(member.userId);
-      if (status !== 'ON') return 'MATCHING_OFF';
+      const current = await this.mode(member.userId);
+      if (current.status !== 'ON' || (generation !== undefined && current.generation !== generation)) return 'MATCHING_OFF';
     } catch {
       // Could not confirm matching is ON: record nothing.
       return 'UNAVAILABLE';

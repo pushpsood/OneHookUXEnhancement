@@ -1,0 +1,50 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { MemberMemory, memoryCommand } from '../agent/memory';
+import { MemoryContainer } from './helpers/memoryContainer';
+import { PlaintextChatSessionStore } from '../plaintextChatSessionStore';
+
+test('durable memory only accepts explicit, bounded member preferences, with editing and deletion', async () => {
+  let now = Date.now();
+  const storage = new MemoryContainer();
+  const memory = new MemberMemory(storage.asContainer(), () => now);
+  const id = randomUUID();
+  assert.equal(memoryCommand('My partner likes hiking'), undefined);
+  assert.equal(memoryCommand('Remember I like hiking and my address is X')?.kind, 'help');
+  assert.equal(memoryCommand('Remember I like hiking')?.kind, 'add');
+  const act = (s: string) => memory.control(id, memoryCommand(s)!);
+  await Promise.all(['Remember I like hiking', 'Remember I like music'].map(act));
+  await act('Remember my goal is friendship');
+  await act('Remember my style is direct');
+  assert.deepEqual((await memory.read(id))?.interests?.sort(), ['hiking','music']);
+  assert.equal(await memory.read('another'), undefined);
+  assert.match(await act('Show my memory'), /friendship/);
+  await act('Forget hiking');
+  assert.doesNotMatch(await act('Show my memory'), /hiking/);
+  await act('Remember my style is gentle');
+  assert.equal((await memory.read(id))?.style, 'gentle');
+  assert.ok(storage.names().every(n => !n.includes(id)));
+  await act('Forget my memory');
+  assert.equal(await memory.read(id), undefined);
+  await act('Remember I like hiking');
+  now += 91 * 86400_000;
+  assert.equal(await memory.read(id), undefined);
+  await act('Remember I like music');
+  await new PlaintextChatSessionStore(storage.asContainer()).eraseUser(id);
+  assert.deepEqual(storage.names(), []);
+});
+
+test('weekly check-ins are opt-in, at most one reminder a week, and can be disabled', async () => {
+  let now = Date.now();
+  const memory = new MemberMemory(new MemoryContainer().asContainer(), () => now);
+  assert.equal(await memory.due('user'), false);
+  await memory.control('user', memoryCommand('Enable weekly check-ins')!);
+  assert.equal(await memory.due('user'), false);
+  now += 8 * 86400_000;
+  const results = await Promise.all([memory.due('user'), memory.due('user')]);
+  assert.deepEqual(results.sort(), [false,true]);
+  await memory.control('user', memoryCommand('Disable weekly check-ins')!);
+  now += 8 * 86400_000;
+  assert.equal(await memory.due('user'), false);
+});

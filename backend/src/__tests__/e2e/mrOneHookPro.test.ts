@@ -7,6 +7,8 @@ import { BlobServiceClient } from '@azure/storage-blob';
 import { TableClient } from '@azure/data-tables';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { SubscriptionTier } from 'onehook-api-client';
+import { ActionStore } from '../../agent/actions';
+import { MemberMemory } from '../../agent/memory';
 import { BlobTurnJournal } from '../../agent/turnJournal';
 import { createApp } from '../../app';
 import { loadContextualFeatureConfig } from '../../contextConfig';
@@ -107,11 +109,25 @@ test('Mr OneHook Pro: Free -> Pro -> membership -> keep Pro, on real storage', {
   const usage = new AttachmentUsageLedger(proStore, config.attachments);
   const queue = new AttachmentProcessingQueue(attachmentStore, processor, usage, 2, quiet);
   const chatQuota = new TableChatQuota(quotaTableClient);
+  let matchingGeneration = 1;
+  const discoveries: string[] = [];
   const server = createApp({
     corsAllowedOrigins: ['https://app.test'], contextualConfig: config,
     publicChat: { client: model as never, deployment: 'd', productContextProvider: async () => 'product' },
     contextualServices: {
-      client: model as never, deployment: 'd', dataClient: {} as never, sessionStore, chatQuota, journal: new BlobTurnJournal(container),
+      client: model as never, deployment: 'd', dataClient: { getAiVisibleMatch: async () => ({
+        matchId: 'connection', status: 'active', profileAllowed: false, messageHistoryAllowed: false, policyVersion: '1',
+        requestingUser: {}, matchedUser: {},
+      }) }, sessionStore, chatQuota, journal: new BlobTurnJournal(container),
+      actions: new ActionStore(container), memory: new MemberMemory(container),
+      suggestionRecorder: {
+        mode: async () => ({ status: 'ON', generation: matchingGeneration }),
+        record: async (member, suggestion, generation) => {
+          if (matchingGeneration !== generation) return 'MATCHING_OFF';
+          discoveries.push(member.userId + ':' + suggestion.prompt);
+          return 'RECORDED';
+        },
+      },
       productContextProvider: async () => 'product', pro, attachments: { store: attachmentStore, processor, usage, queue },
     },
   }).listen(0, '127.0.0.1');
@@ -168,6 +184,40 @@ test('Mr OneHook Pro: Free -> Pro -> membership -> keep Pro, on real storage', {
   const member = (name: string) => `${name}-${run}`;
 
   try {
+    const personal = member('personal');
+    const say = (message: string, data = {}) => chat(personal, { message, ...data });
+    const before = prompts.length;
+    const remember = await say('Remember I like gardening', { sessionOptions: { persist: true } });
+    assert.equal(remember.status, 200);
+    assert.match(remember.body.reply, /gardening/);
+    assert.equal(remember.body.session, undefined);
+    assert.deepEqual(await sessionStore.list(personal), []);
+    assert.match((await say('Plan a date')).body.reply, /gardening/);
+    assert.doesNotMatch((await say('Plan a date', { matchId: 'connection' })).body.reply, /gardening/);
+    assert.doesNotMatch((await chat(member('other'), { message: 'Show my memory' })).body.reply, /gardening/);
+    assert.match((await say('What is my plan?')).body.reply, /Free/);
+    assert.match((await say('Why am I not getting matches?')).body.reply, /Matching is on/);
+    assert.equal(prompts.length, before);
+    await say('Suggest something unusual to try this weekend');
+    assert.match(prompts.at(-1)!, /gardening/);
+    await say('Suggest something unusual to try this weekend', { matchId: 'connection' });
+    assert.doesNotMatch(prompts.at(-1)!, /gardening/);
+    await say('Forget my memory');
+    assert.doesNotMatch((await say('Show my memory')).body.reply, /gardening/);
+    const propose = async () => {
+      const request = await say('Find me someone who loves hiking');
+      return request.body.reply.match(/Confirm [A-F0-9]{10}/)[0];
+    };
+    const stale = await propose();
+    assert.deepEqual(discoveries, []);
+    matchingGeneration++;
+    assert.equal((await say(stale)).body.matchSuggestion.status, 'MATCHING_OFF');
+    assert.deepEqual(discoveries, []);
+    const current = await propose();
+    const attempts = await Promise.all([say(current), say(current)]);
+    assert.deepEqual(attempts.map(a => a.status).sort(), [200, 409]);
+    assert.deepEqual(discoveries, [personal + ':This member is looking for someone who values hiking.']);
+
     // A real HTTP round trip with token verification, plan lookup, conditional
     // claims, session storage and quota. Exercise both cold and warm paths.
     const startCalls = prompts.length;

@@ -44,14 +44,14 @@ export function discoverRequest(input: ContextualChatInput): MatchSuggestion | u
   return { prompt: 'This member is looking for someone who values ' + focus + '.', reasoning: 'You mentioned ' + focus + '.' };
 }
 
-const outcomes: Record<SuggestionStatus, string> = {
+export const outcomes: Record<SuggestionStatus, string> = {
   RECORDED: 'I saved your preference for Discover.',
   MATCHING_OFF: 'Matching is off, so I didn’t update Discover.',
   PREMIUM_REQUIRED: 'Your current membership doesn’t include this Discover update.',
   UNAVAILABLE: 'I couldn’t confirm the Discover update. Please check your preferences.',
 };
 
-export async function applySuggestion(recorder: SuggestionRecorder, member: SuggestionMember, suggestion: MatchSuggestion) {
-  const status = await recorder.record(member, suggestion).catch(() => 'UNAVAILABLE' as const);
-  return { reply: outcomes[status], matchSuggestion: { status, reasoning: suggestion.reasoning } };
+export async function applySuggestion(recorder: SuggestionRecorder, member: SuggestionMember, suggestion: MatchSuggestion, generation: number) {
+  const status = await recorder.record(member, suggestion, generation).catch(() => 'UNAVAILABLE' as const);
+  return { reply: outcomes[status], matchSuggestion: { status, reasoning: 'You confirmed this Discover preference.' } };
 }

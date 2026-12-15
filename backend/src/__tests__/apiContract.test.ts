@@ -1,3 +1,4 @@
+import { ActionStore } from '../agent/actions';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -358,7 +359,7 @@ test('(c) every route answers bodies that match its declared responses in mr-one
   const { pro: _noPro, attachments: _noAttachments, ...basicServices } = services;
   const publicChat = { client: model as never, deployment: 'test', productContextProvider: async () => 'OneHook product context' };
   const build = (config: ReturnType<typeof env>, withServices: Record<string, unknown> | false) => createApp({
-    corsAllowedOrigins: [], contextualConfig: config, publicChat, ...(withServices ? { contextualServices: withServices as never } : {}),
+    corsAllowedOrigins: [], contextualConfig: config, publicChat, ...(withServices ? { contextualServices: { ...withServices, actions: new ActionStore(new MemoryContainer().asContainer()) } as never } : {}),
   }).listen(0, '127.0.0.1');
   const servers = {
     full: build(fullConfig, services),

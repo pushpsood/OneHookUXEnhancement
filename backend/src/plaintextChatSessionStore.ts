@@ -372,7 +372,7 @@ export class PlaintextChatSessionStore {
    */
   async eraseUser(subject: string): Promise<number> {
     const userRef = stableReference(subject);
-    const prefixes = [`sessions/${userRef}/`, `turns/${userRef}/`];
+    const prefixes = [`sessions/${userRef}/`, `turns/${userRef}/`, `memory/${userRef}/`];
     let removed = 0;
     const list = async (): Promise<string[]> => {
       const names: string[] = [];

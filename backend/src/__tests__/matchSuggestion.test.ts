@@ -120,6 +120,15 @@ test('status gate: ON records the suggestion after reading the member status fro
   assert.equal(result.suggestionSent, true);
 });
 
+test('approval is invalid after a matching generation change, even if enabled again', async () => {
+  const { calls, fetchImpl } = routedFetch(() => statusBody('ON'));
+  const state = new MatchingStatusClient(stateBase, passthroughSigner, 1000, fetchImpl);
+  const client = new MatchingSuggestionClient('https://matching', passthroughSigner, 1000, state, fetchImpl);
+  assert.equal(await client.record({ userId: 'member-1', idToken: 'token' },
+    { prompt: 'someone kind', reasoning: 'why' }, 2), 'MATCHING_OFF');
+  assert.deepEqual(calls, [stateBase + '/state/internal/users/member-1/matching']);
+});
+
 test('status gate: OFF, ERASING and an unknown member (State reads OFF) record nothing', async () => {
   for (const mode of ['OFF', 'ERASING']) {
     const result = await recordWith(() => statusBody(mode));

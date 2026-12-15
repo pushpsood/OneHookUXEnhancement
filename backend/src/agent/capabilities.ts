@@ -1,5 +1,6 @@
 import type { AiVisibleMatchContext, ContextualChatInput } from '../contextTypes';
 import { visibleProfilesForPair } from '../oneHookDataClient';
+import type { Preferences } from './memory';
 import { dateReference } from '../knowledge/dates';
 
 // These operations are pure. They receive no credentials, stores, raw message
@@ -18,6 +19,7 @@ export function insights(input: ContextualChatInput, match?: AiVisibleMatchConte
 export interface ToolContext {
   question: string;
   shared: ReturnType<typeof insights>;
+  personal?: { [K in 'interests' | 'goal' | 'style']: Preferences[K] } | undefined;
 }
 
 export interface ReadTool {
@@ -30,14 +32,14 @@ export const tools = {
   datePlan: {
     description: 'Suggest an activity or a date. Use the named guide only if its location fits.',
     direct: /^(?:please )?(?:plan (?:us )?(?:a |an )?(?:first |virtual |online |long[- ]distance )?date|(?:give me |suggest )?(?:a |some )?(?:first |virtual |online |long[- ]distance )?date ideas?)(?: in (?:mumbai|bengaluru|bangalore|hyderabad|(?:new )?delhi|london))?[.!?]?$/iu,
-    read({ question, shared }) {
+    read({ question, shared, personal }) {
       const guide = dateReference(question);
-      const topic = shared?.interests[0];
+      const topic = shared?.interests[0] ?? personal?.interests?.[0];
       const invite = '“Would you be up for that this weekend? We could keep it short and see how we feel.”';
       const plan = guide ? guide.name + ' — ' + guide.idea
         : topic ? 'Pick a public café and each bring one thing connected to ' + topic + ' that you would love to share.'
           : 'Try a 30-minute café challenge. Each choose a favourite song and swap the story behind it. If you both feel like it, add a short walk.';
-      return plan + (topic && guide ? ' You both list ' + topic + '. Ask what first drew them to it.' : '')
+      return plan + (shared && topic && guide ? ' You both list ' + topic + '. Ask what first drew them to it.' : '')
         + '\n\nTry asking ' + invite + (guide ? '\n\nCheck access and hours before going. ' + guide.url : '');
     },
   },
@@ -59,8 +61,10 @@ export const tools = {
   opener: {
     description: 'Draft an icebreaker without contacting the other person.',
     direct: /^(?:give me |suggest |draft )?(?:an? )?(?:icebreaker|conversation starter|opening line)[.!?]?$/i,
-    read({ shared }) {
+    read({ shared, personal }) {
       const topic = shared?.interests[0];
+      const interest = personal?.interests?.[0];
+      if (interest) return '“I enjoy ' + interest + '. What’s something you love doing in your spare time?”';
       return topic ? '“I noticed we both like ' + topic + '. What got you into it?”'
         : '“What’s a small thing you did recently that you’d happily do again?”';
     },

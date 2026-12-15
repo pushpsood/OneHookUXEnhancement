@@ -89,8 +89,11 @@ resource "azurerm_storage_management_policy" "session_retention" {
     enabled = true
 
     filters {
-      prefix_match = ["${azurerm_storage_container.session_container.name}/sessions/"]
-      blob_types   = ["blockBlob"]
+      prefix_match = [
+        "${azurerm_storage_container.session_container.name}/sessions/",
+        "${azurerm_storage_container.session_container.name}/memory/",
+      ]
+      blob_types = ["blockBlob"]
     }
 
     actions {
