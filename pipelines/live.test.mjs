@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -7,16 +8,40 @@ const base = { gamma: 'https://chatbot.gamma.onehook.club', prod: 'https://chatb
 const revision = process.env.BUILD_SOURCEVERSION;
 assert.ok(base && /^[0-9a-f]{40}$/.test(revision), 'Missing stage or revision');
 
-async function request(path, status, body, token) {
+// Only synthetic identities in the gamma pool. No IAM keys, stored tokens,
+// redirects, request/response body logs or environment-selected service hosts.
+function required(key) {
+  const val = process.env[key];
+  assert.ok(val && !val.startsWith('$('), 'Missing gamma test configuration for ' + key);
+  return val;
+}
+
+async function login(n) {
+  assert.equal(stage, 'gamma');
+  const field = 'GAMMA_MEMBER_' + n + '_';
+  const response = await fetch('https://cognito-idp.ap-south-1.amazonaws.com/', {
+    redirect: 'error', method: 'POST', signal: AbortSignal.timeout(16_000),
+    headers: { 'Content-Type': 'application/x-amz-json-1.1', 'X-Amz-Target': 'AWSCognitoIdentityProviderService.InitiateAuth' },
+    body: JSON.stringify({ AuthFlow: 'USER_PASSWORD_AUTH', ClientId: required('GAMMA_LOGIN_CLIENT'),
+      AuthParameters: { USERNAME: required(field + 'USERNAME'), PASSWORD: required(field + 'PASSWORD') } }),
+  });
+  assert.equal(response.status, 200, 'Gamma test member sign-in failed');
+  const token = (await response.json()).AuthenticationResult?.IdToken;
+  assert.ok(token, 'Gamma requires additional authentication');
+  return token;
+}
+
+async function request(path, status, body, token, options = {}) {
   const r = await fetch(base + path, {
     signal: AbortSignal.timeout(16_000), redirect: 'error',
-    headers: { 'Cache-Control': 'no-cache', ...(body && { 'Content-Type': 'application/json' }),
+    method: options.method ?? (body ? 'POST' : 'GET'),
+    headers: { 'Cache-Control': 'no-cache', ...(options.key && { 'Idempotency-Key': options.key }), ...(body && { 'Content-Type': 'application/json' }),
       ...(token && { Authorization: 'Bearer ' + token }) },
-    ...(body && { method: 'POST', body: JSON.stringify(body) }),
+    ...(body && { body: JSON.stringify(body) }),
   });
-  assert.equal(r.status, status, path);
+  assert.equal(r.status, status, 'Unexpected response to ' + (options.method ?? (body ? 'POST' : 'GET')) + ' ' + path.split('/sessions/')[0]);
   assert.equal(r.headers.get('x-onehook-revision'), revision, 'Wrong release served');
-  return r.json();
+  return status === 204 ? undefined : r.json();
 }
 
 const publicPath = '/api/public/product-chat';
@@ -50,13 +75,53 @@ test('live release verification', { timeout: 300_000 }, async t => {
     assert.ok(typeof reply === 'string' && reply.trim().length > 0 && typeof mood === 'string');
     assert.ok(/onehook|match|chat|connect|datin/i.test(reply), 'Unexpected product answer');
   });
-  const token = process.env.GAMMA_TEST_MEMBER_TOKEN;
-  if (token && !token.startsWith('$(')) {
-    await t.test('dedicated gamma member can request a non-persisted weekly check-in', async () => {
-      const answer = await request(memberPath, 200, { message: 'Weekly check-in' }, token);
-      assert.ok(answer.reply?.length > 0 && !answer.session && !answer.matchSuggestion);
-    });
-  } else {
-    console.log('No dedicated gamma credential. Authenticated flows tested with isolated signed fixtures only.');
-  }
+  const [owner, other] = await Promise.all([login(0), login(1)]);
+  const pair = required('GAMMA_PAIR_ID');
+  const say = (message, extra = {}, token = owner) => request(memberPath, 200, { message, ...extra }, token);
+  await t.test('separate Cognito members have the expected plans', async () => {
+    assert.equal((await say('What is my plan?')).plan, 'PRO');
+    assert.equal((await say('What is my plan?', {}, other)).plan, 'FREE');
+  });
+  await t.test('personalization, private connection context, AWS matching policy and memory erasure', async () => {
+    try {
+      assert.match((await say('Remember I like gardening')).reply, /gardening/);
+      assert.doesNotMatch((await say('Show my memory', {}, other)).reply, /gardening/);
+      assert.match((await say('Plan a date')).reply, /gardening/);
+      const connected = await say('Plan a date', { matchId: pair });
+      assert.equal(connected.contextUsed.match, true);
+      assert.doesNotMatch(connected.reply, /gardening/);
+      await request(memberPath, 404, { message: 'Weekly check-in', matchId: randomUUID() }, owner);
+      assert.match((await say('Is my matching on?')).reply, /Matching is off/);
+      assert.equal((await say('Find me someone who enjoys hiking')).matchSuggestion?.status, 'MATCHING_OFF');
+    } finally {
+      await say('Forget my memory');
+    }
+    assert.doesNotMatch((await say('Show my memory')).reply, /gardening/);
+  });
+  await t.test('session persistence, network retry, cross-account denial and deletion', async () => {
+    const key = randomUUID();
+    const body = { message: 'Weekly check-in', sessionOptions: { persist: true } };
+    const post = () => request(memberPath, 200, body, owner, { key });
+    const path = memberPath + '/sessions/' + key;
+    try {
+      const first = await post();
+      assert.equal(first.session?.sessionId, key);
+      assert.match(first.reply, /felt close/);
+      assert.equal((await post()).reply, first.reply);
+      assert.equal((await request(path, 200, undefined, owner)).session.messageCount, 2);
+      await request(path, 404, undefined, other);
+    } finally {
+      await request(path, 204, undefined, owner, { method: 'DELETE' });
+    }
+    await request(path, 404, undefined, owner);
+  });
+  await t.test('emotional support and urgent safety bypass session persistence', async () => {
+    assert.match((await say('I feel lonely')).reply, /lonely/i);
+    const support = await say('I am afraid of my partner', { sessionOptions: { persist: true } });
+    assert.ok(!support.session && !support.matchSuggestion && /safe right now/i.test(support.reply));
+  });
+  await t.test('AI drafts a reply for the test pair without writing a preference', async () => {
+    const answer = await say('Draft one short, respectful invitation to coffee. Use only the details in this question.', { matchId: pair });
+    assert.ok(answer.contextUsed.match && /coffee/i.test(answer.reply) && !answer.matchSuggestion && !answer.session);
+  });
 });

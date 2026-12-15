@@ -1,5 +1,7 @@
 import type { AiVisibleMatchContext, ContextualChatInput } from '../contextTypes';
 import { visibleProfilesForPair } from '../oneHookDataClient';
+import { supportTools } from './support';
+import type { Mood } from '../contextTypes';
 import type { Preferences } from './memory';
 import { dateReference } from '../knowledge/dates';
 
@@ -25,10 +27,13 @@ export interface ToolContext {
 export interface ReadTool {
   description: string;
   direct?: RegExp;
+  mood?: Mood;
+  requiresPair?: boolean;
   read(ctx: ToolContext): string;
 }
 
 export const tools = {
+  ...supportTools,
   datePlan: {
     description: 'Suggest an activity or a date. Use the named guide only if its location fits.',
     direct: /^(?:please )?(?:plan (?:us )?(?:a |an )?(?:first |virtual |online |long[- ]distance )?date|(?:give me |suggest )?(?:a |some )?(?:first |virtual |online |long[- ]distance )?date ideas?)(?: in (?:mumbai|bengaluru|bangalore|hyderabad|(?:new )?delhi|london))?[.!?]?$/iu,
@@ -44,6 +49,7 @@ export const tools = {
     },
   },
   commonGround: {
+    requiresPair: true,
     description: 'Find shared interests, goals and communication preferences from permitted profile fields only.',
     direct: /^(?:what do we have in common|our shared interests|what are our shared interests)[?!.]?$/i,
     read({ shared }) {
@@ -75,8 +81,10 @@ export const tools = {
     read: () => 'Think of a day you’d enjoy sharing. What would you do? How often would you like to talk? What are you looking for long term? Pick the one thing that matters most. To update Discover, ask me directly, for example “Find me someone who loves hiking and books.”',
   },
   repair: {
+    direct: /^(?:help me apologi[sz]e|draft an apology|how do i say sorry)[.!?]?$/i,
+    mood: 'Neutral',
     description: 'Offer a non-blaming conversation draft for ordinary disagreements. Avoid prescribing reconciliation.',
-    read: () => 'If you both want to talk, name a specific moment, explain how it felt, and ask for their perspective. Offer a pause. Avoid blame, diagnosis, guilt or pressure.',
+    read: () => 'If they’re open to hearing from you, try “I’m sorry I ___. I can see how that affected you. Next time I’ll ___. Is there something I missed?” Offer a pause and give them room to decide when to respond.',
   },
 } satisfies Record<string, ReadTool>;
 

@@ -4,6 +4,7 @@ import type { AzureOpenAI } from 'openai';
 import type { ContextualFeatureConfig } from './contextConfig';
 import { createContextualRouter, type ContextualServices } from './contextRoutes';
 import { isAttachmentUpload, isChatTurn } from './attachmentRoutes';
+import { urgentSupport } from './agent/support';
 import { productAnswer } from './knowledge/product';
 import { parseContextualModelResponse } from './contextPrompt';
 import type { PublicChatMessage, PublicProductChatRequestContent } from './generated/mrOneHookModels';
@@ -136,6 +137,11 @@ export function createApp(options: AppOptions): Express {
         return;
       }
       const question = messages.at(-1)!.content;
+      const urgent = urgentSupport(question);
+      if (urgent) {
+        res.json({ reply: urgent, mood: 'Neutral' });
+        return;
+      }
       const direct = productAnswer(question);
       if (direct) {
         res.json({ reply: direct, mood: 'Happy' });

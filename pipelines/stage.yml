@@ -9,6 +9,9 @@ parameters:
 
 stages:
   - stage: ${{ parameters.stage }}
+    ${{ if eq(parameters.stage, 'gamma') }}:
+      variables:
+        - group: mr-onehook-gamma-members
     dependsOn: ${{ parameters.dependsOn }}
     condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'), ne(variables['Build.Reason'], 'PullRequest'))
     lockBehavior: runLatest
@@ -49,7 +52,12 @@ stages:
                     TEST_RESULTS: $(Agent.TempDirectory)/onehook-tests
                     DEPLOY_STAGE: ${{ parameters.stage }}
                     ${{ if eq(parameters.stage, 'gamma') }}:
-                      GAMMA_TEST_MEMBER_TOKEN: $(GAMMA_TEST_MEMBER_TOKEN)
+                      GAMMA_LOGIN_CLIENT: $(GAMMA_LOGIN_CLIENT)
+                      GAMMA_PAIR_ID: $(GAMMA_PAIR_ID)
+                      GAMMA_MEMBER_0_USERNAME: $(GAMMA_MEMBER_0_USERNAME)
+                      GAMMA_MEMBER_0_PASSWORD: $(GAMMA_MEMBER_0_PASSWORD)
+                      GAMMA_MEMBER_1_USERNAME: $(GAMMA_MEMBER_1_USERNAME)
+                      GAMMA_MEMBER_1_PASSWORD: $(GAMMA_MEMBER_1_PASSWORD)
                 - bash: |
                     set -euo pipefail
                     (cd backend && npm ci --no-audit)

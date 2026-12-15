@@ -8,6 +8,7 @@ import type { PlaintextChatSessionStore, ChatSession } from '../plaintextChatSes
 import type { MessageCertificateVerifier } from '../messageCertificates';
 import type { OneHookDataClient } from '../oneHookDataClient';
 import type { OneHookAgent } from './orchestrator';
+import { urgentSupport } from './support';
 import { memoryCommand, type MemberMemory } from './memory';
 import { decision, type ActionStore } from './actions';
 import { applySuggestion, discoverRequest, outcomes } from './discover';
@@ -52,6 +53,10 @@ export async function runTurn(
   agent: Pick<OneHookAgent, 'run'>,
   { input, plan, subject, requestId, memberToken, retryable }: Turn,
 ): Promise<Answer> {
+  const urgent = urgentSupport(input.message);
+  if (urgent) {
+    return { reply: urgent, mood: 'Neutral', requestId, plan, contextUsed: localAnswer(urgent).contextUsed };
+  }
   const sessionPolicy = input.persistSession ? config.sessionPlanPolicies[plan] : undefined;
   if (input.persistSession && !config.sessionStorageReady) throw new Refusal(503, 'CHAT_SESSION_STORAGE_NOT_CONFIGURED');
   if (input.persistSession && !sessionPolicy) throw new Refusal(403, 'CHAT_SESSION_NOT_INCLUDED_IN_TIER');
