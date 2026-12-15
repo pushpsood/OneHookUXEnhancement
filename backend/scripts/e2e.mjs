@@ -57,7 +57,11 @@ try {
   ].join(';');
   const dir = join(root, 'dist/__tests__/e2e');
   const files = readdirSync(dir).filter((f) => f.endsWith('.test.js')).map((f) => join(dir, f));
-  const run = spawn(process.execPath, ['--test', '--test-concurrency=1', ...files], {
+  if (!files.length) throw new Error('No integration tests found');
+  const reports = process.env.TEST_RESULTS;
+  const output = reports ? ['--test-reporter=spec', '--test-reporter-destination=stdout',
+    '--test-reporter=junit', '--test-reporter-destination=' + join(reports, 'integration.xml')] : [];
+  const run = spawn(process.execPath, ['--test', '--test-concurrency=1', ...output, ...files], {
     stdio: 'inherit',
     env: { ...process.env, AZURITE_CONNECTION_STRING: connection },
   });

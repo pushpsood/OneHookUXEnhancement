@@ -12,8 +12,10 @@ mkdir -p "$dest"
 (
   cd backend
   npm ci --no-audit
-  npm test
-  node scripts/e2e.mjs
+  (cd .. && bash pipelines/test.sh)
+  [[ "$BUILD_SOURCEVERSION" =~ ^[0-9a-f]{40}$ ]]
+  printf '%s' "$BUILD_SOURCEVERSION" > dist/revision
+  cp ../sdk/build/smithy/source/openapi/MrOneHookService.openapi.json "$dest/"
   npm prune --omit=dev --no-audit
   rm -rf dist/__tests__
   test -x node_modules/ffmpeg-static/ffmpeg
@@ -21,4 +23,4 @@ mkdir -p "$dest"
   rm -f "$dest/app.zip"
   zip -q -r "$dest/app.zip" dist node_modules package.json package-lock.json
 )
-(cd "$dest" && sha256sum app.zip > app.sha256)
+(cd "$dest" && sha256sum app.zip MrOneHookService.openapi.json > app.sha256)

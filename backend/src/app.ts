@@ -14,6 +14,7 @@ import type { PublicChatMessage, PublicProductChatRequestContent } from './gener
  * contract tests build the same app with fakes.
  */
 export interface AppOptions {
+  revision?: string;
   corsAllowedOrigins: string[];
   contextualConfig: ContextualFeatureConfig;
   /** Absent: the member routes answer 404 (feature off) or 503 (on but not configured). */
@@ -39,6 +40,13 @@ type ChatRequestBody = Partial<PublicProductChatRequestContent>;
 export function createApp(options: AppOptions): Express {
   const { corsAllowedOrigins, contextualConfig, contextualServices, publicChat } = options;
   const app = express();
+  if (options.revision && /^[a-f0-9]{40}$/.test(options.revision)) {
+    const revision = options.revision;
+    app.use((_req, res, next) => {
+      res.set('X-OneHook-Revision', revision);
+      next();
+    });
+  }
   app.use(cors({
     ...(corsAllowedOrigins.length > 0 ? { origin: corsAllowedOrigins } : {}),
     // The attachment download names the file; the browser may read it.

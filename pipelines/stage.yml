@@ -24,6 +24,9 @@ stages:
                 - download: none
                 - download: current
                   artifact: release
+                - task: NodeTool@0
+                  inputs:
+                    versionSpec: '24.x'
                 - bash: bash pipelines/terraform.sh
                   displayName: Install verified Terraform
                 - task: AzureCLI@2
@@ -36,3 +39,25 @@ stages:
                     scriptPath: pipelines/release.sh
                     arguments: '${{ parameters.stage }} "$(Pipeline.Workspace)/release"'
                     visibleAzLogin: false
+                - bash: |
+                    set -euo pipefail
+                    mkdir -p "$TEST_RESULTS"
+                    node --test --test-reporter=spec --test-reporter-destination=stdout \
+                      --test-reporter=junit --test-reporter-destination="$TEST_RESULTS/live.xml" pipelines/live.test.mjs
+                  displayName: Verify running revision, live API and bounded concurrency
+                  env:
+                    TEST_RESULTS: $(Agent.TempDirectory)/onehook-tests
+                    DEPLOY_STAGE: ${{ parameters.stage }}
+                    ${{ if eq(parameters.stage, 'gamma') }}:
+                      GAMMA_TEST_MEMBER_TOKEN: $(GAMMA_TEST_MEMBER_TOKEN)
+                - bash: |
+                    set -euo pipefail
+                    (cd backend && npm ci --no-audit)
+                    bash pipelines/test.sh "$(Pipeline.Workspace)/release"
+                  condition: succeededOrFailed()
+                  displayName: Re-run unit, integration and stress suites against the release
+                  env:
+                    TEST_RESULTS: $(Agent.TempDirectory)/onehook-tests
+                - template: reports.yml
+                  parameters:
+                    phase: After ${{ parameters.stage }}

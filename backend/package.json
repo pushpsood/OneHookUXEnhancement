@@ -9,6 +9,7 @@
     "start": "node dist/index.js",
     "dev": "ts-node src/index.ts",
     "test": "npm run build && node --test dist/__tests__/*.test.js",
+    "test:stress": "npm run build && node --test dist/__tests__/stress/*.test.js",
     "test:e2e": "npm run build && node scripts/e2e.mjs"
   },
   "keywords": [],

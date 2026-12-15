@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Run on the build agent before deployment and again on the deployment agent.
+# For the second pass, run the tests against the actual JS shipped in the ZIP.
+set -euo pipefail
+: "${TEST_RESULTS:?set an absolute test output directory}"
+[[ "$TEST_RESULTS" = /* ]] || exit 2
+mkdir -p "$TEST_RESULTS"
+cd backend
+npm run build
+if [[ -n "${1:-}" ]]; then
+  archive=$1
+  (cd "$archive" && sha256sum -c app.sha256)
+  contract=../sdk/build/smithy/source/openapi
+  mkdir -p "$contract"
+  cp "$archive/MrOneHookService.openapi.json" "$contract/"
+  # Keep the test code separate from the production package.
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  mv dist/__tests__ "$work/tests"
+  mv dist "$work/rebuilt"
+  unzip -q "$archive/app.zip" 'dist/*'
+  mv "$work/tests" dist/__tests__
+  [[ "$(cat dist/revision)" == "$BUILD_SOURCEVERSION" ]]
+fi
+test -s ../sdk/build/smithy/source/openapi/MrOneHookService.openapi.json
+suite() {
+  local name=$1
+  shift
+  node --test --test-reporter=spec --test-reporter-destination=stdout \
+    --test-reporter=junit --test-reporter-destination="$TEST_RESULTS/$name.xml" "$@"
+}
+suite unit dist/__tests__/*.test.js
+node scripts/e2e.mjs
+suite stress dist/__tests__/stress/*.test.js

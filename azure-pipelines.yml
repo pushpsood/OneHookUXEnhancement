@@ -41,7 +41,12 @@ stages:
               corepack enable
               corepack prepare yarn@1.22.22 --activate
               bash pipelines/build.sh "$(Build.ArtifactStagingDirectory)"
-            displayName: Verify contracts, run backend and storage tests, package app
+            displayName: Verify contracts, unit, integration and stress tests, package app
+            env:
+              TEST_RESULTS: $(Agent.TempDirectory)/onehook-tests
+          - template: pipelines/reports.yml
+            parameters:
+              phase: Before deployment
           - bash: |
               set -euo pipefail
               bash pipelines/terraform.sh

@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { BlobTurnJournal } from './agent/turnJournal';
 import { productGuide } from './knowledge/product';
 import dotenv from 'dotenv';
@@ -233,7 +235,9 @@ if (contextualConfig.ready && blobServiceClient) {
 }
 
 // Every route (MrOneHookService), middleware and error handler; see app.ts.
+const revisionFile = join(__dirname, 'revision');
 const app = createApp({
+  ...(existsSync(revisionFile) && { revision: readFileSync(revisionFile, 'utf8').trim() }),
   corsAllowedOrigins,
   contextualConfig,
   ...(contextualServices ? { contextualServices } : {}),

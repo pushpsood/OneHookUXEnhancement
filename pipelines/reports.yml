@@ -1,0 +1,15 @@
+parameters:
+  - name: phase
+    type: string
+steps:
+  - task: PublishTestResults@2
+    displayName: Publish ${{ parameters.phase }} test results
+    condition: succeededOrFailed()
+    inputs:
+      testResultsFormat: JUnit
+      searchFolder: $(Agent.TempDirectory)/onehook-tests
+      testResultsFiles: '*.xml'
+      testRunTitle: 'Mr OneHook ${{ parameters.phase }} $(Build.BuildNumber)'
+      failTaskOnFailedTests: true
+      failTaskOnMissingResultsFile: true
+      failTaskOnFailureToPublishResults: true
