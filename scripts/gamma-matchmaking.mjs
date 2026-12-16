@@ -1,6 +1,6 @@
 // Run once on two fresh, disposable gamma QA profiles. No AWS admin API or production endpoint.
 import { randomUUID } from 'node:crypto';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { setTimeout as wait } from 'node:timers/promises';
 
 const chatPath = '/api/member/product-connection-chat';
@@ -32,17 +32,41 @@ async function fixture() {
   });
 }
 
+// Optional bridge for the live app suites. Use an empty private directory.
+async function checkClients(users, match) {
+  const dir = process.env.ONEHOOK_GAMMA_CLIENT_DIR;
+  if (!dir) return;
+  const info = await stat(dir);
+  check(info.isDirectory() && (info.mode & 0o077) === 0 && info.uid === process.getuid(), 'Private client directory required');
+  const files = [];
+  try {
+    for (const [i, {token}] of users.entries()) {
+      const path = dir + '/member' + i + '.json';
+      await writeFile(path, JSON.stringify({ token, match }), { flag: 'wx', mode: 0o600 });
+      files.push(path);
+    }
+    console.log('QA connection ready. Run the client suites and create the finished marker.');
+    for (let attempt = 0; attempt < 1200; attempt++) {
+      if (await stat(dir + '/finished').catch(() => undefined)) return;
+      await wait(1000);
+    }
+    throw new Error('Client checks timed out');
+  } finally {
+    await Promise.all(files.map(path => unlink(path)));
+  }
+}
+
 async function run() {
   const users = await fixture();
   check(users[0].id !== users[1].id, 'Expected two distinct members');
-  async function request(i, path, body, method = body ? 'POST' : 'GET', expected = 200, key) {
+  async function request(i, path, body, method = body ? 'POST' : 'GET', expected = 200, key, viewPass) {
     const assistant = path.startsWith(chatPath);
     const { token, id } = users[i];
     const start = performance.now();
     const response = await fetch((assistant ? 'https://chatbot.gamma.onehook.club' : 'https://api.gamma.onehook.club') + path, {
       method, redirect: 'error', signal: AbortSignal.timeout(20000),
       headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json',
-        ...(!assistant && { 'X-User-Id': id }), ...(key && { 'Idempotency-Key': key }) },
+        ...(!assistant && { 'X-User-Id': id }), ...(!assistant && viewPass && { 'X-View-Pass': viewPass }), ...(key && { 'Idempotency-Key': key }) },
       body: body ? JSON.stringify(body) : undefined,
     });
     const label = method + ' ' + path.split('?')[0].replace(/[0-9a-f-]{32,}/ig, '<id>');
@@ -100,14 +124,23 @@ async function run() {
       await poll(() => request(i, prefs, { readyForIntroductions: true }, 'PUT', 'ready'),
         result => Boolean(result?.readyUntil), 'Profile readiness');
     }
-    const preview = async () => {
-      const reply = await chat(0, 'Find me someone who enjoys hiking', {
+    const preview = async (refine = false) => {
+      const ask = message => chat(0, message, {
         sessionOptions: { persist: true, sessionId: [...recordedSessions][0] },
       });
+      if (refine) {
+        const initial = await ask('Find me someone who enjoys icecreams');
+        check(initial.nextStep?.topics?.[0] === 'ice cream', 'Initial interest was lost');
+        const second = await ask('Hiking');
+        check(second.nextStep?.kind === 'refine' && !second.nextStep?.code, 'Missing clarification');
+        check(!await suggestion(), 'Clarification changed matching');
+      }
+      const reply = await ask(refine ? 'Both' : 'Find me someone who enjoys hiking');
       const id = reply.session?.sessionId;
       check(uuid.test(id), 'Missing persistent session');
       recordedSessions.add(id);
-      const code = /Confirm ([0-9A-F]{10})” or “Cancel \1”/.exec(reply.reply)?.[1];
+      const code = reply.nextStep?.code;
+      check(reply.nextStep?.topics?.join(',') === (refine ? 'ice cream,hiking' : 'hiking'), 'Wrong review topic');
       check(code && !await suggestion(), 'Expected review before any change');
       return code;
     };
@@ -115,7 +148,7 @@ async function run() {
     try {
       await chat(1, 'Remember I like hiking');
       const reuse = await chat(1, 'Preview my saved interests for Discover');
-      const code = /Confirm ([0-9A-F]{10})/.exec(reuse.reply)?.[1];
+      const code = reuse.nextStep?.code;
       check(code && reuse.reply.includes('hiking'), 'Missing saved-interest preview');
       await chat(1, 'Cancel ' + code);
       check(!(await request(1, '/matching/suggestions')).oneHook, 'Saved-interest preview changed Discover');
@@ -127,7 +160,7 @@ async function run() {
     await chat(1, 'Confirm ' + first, {}, 409);
     await chat(0, 'Cancel ' + first, scope);
     check(!await suggestion(), 'Cancellation changed Discover');
-    const command = 'Confirm ' + await preview();
+    const command = 'Confirm ' + await preview(true);
     const key = randomUUID();
     const confirm = () => chat(0, command, scope, 200, key);
     const saved = await confirm();
@@ -135,7 +168,7 @@ async function run() {
     const replay = await confirm();
     check(replay.requestId === saved.requestId, 'Retry did not replay the original response');
     const record = await suggestion();
-    check(record?.reasoning.includes('hiking'), 'Missing saved reason');
+    check(record?.reasoning.includes('hiking') && record.reasoning.includes('ice cream'), 'Missing saved reason');
     await chat(0, command, scope, 409);
     check((await suggestion()).suggestionId === record.suggestionId, 'Duplicate write');
 
@@ -148,6 +181,11 @@ async function run() {
         return page.candidates.length === 1 && page.viewPass && (i || (page.candidates[0].matchFinder === 'MR_ONEHOOK'
           && page.candidates[0].suggestionId === record.suggestionId));
       }), 'Discover attribution');
+    await both(async i => {
+      const other = users[1 - i].id;
+      const card = await request(i, '/profile/' + other + '/matching', undefined, 'GET', 200, undefined, pages[i].viewPass);
+      check(card.userId === other && card.interests?.some(s => s.toLowerCase() === 'hiking'), 'Missing visible profile evidence');
+    });
     const like = i => request(i, '/matching/swipe', {
       targetId: users[1 - i].id, direction: 'RIGHT', viewPass: pages[i].viewPass, likeKind: 'LIKE',
       comment: 'We both enjoy hiking and music. Which trail would you try first?', likeTargetType: 'BIO',
@@ -172,6 +210,7 @@ async function run() {
     const date = await chat(1, 'Plan a date in Kyoto, Japan now', { matchId });
     check(date.contextUsed.match && /both mentioned (the outdoors|music)/i.test(date.reply)
       && date.reply.includes('Kyoto'), 'Plan missed shared context');
+    await checkClients(users, matchId);
     await release();
   } catch (error) {
     originalFailure = error;
