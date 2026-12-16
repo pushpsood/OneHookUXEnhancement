@@ -155,6 +155,24 @@ async function run() {
     } finally {
       await chat(1, 'Forget my memory');
     }
+    // A read must work before a confirmation or any saved suggestion. Use the same
+    // profile pass a native or web deck would present. No identity in the request body.
+    const preferencePath = '/matching/' + users[0].id + '/preferences';
+    // Multi-select preferences are sets. Instances may serialize them in different orders.
+    const settings = async () => JSON.stringify(await request(0, preferencePath),
+      (_, value) => Array.isArray(value) && value.every(v => typeof v === 'string') ? [...value].sort() : value);
+    const beforeSearch = await settings();
+    const search = () => request(0, '/matching/discover', { ...location, topics: ['hiking'] });
+    const temporary = await poll(search, page => {
+      check(page.algorithm === 'SemanticSearch-v1' && page.candidates.every(card =>
+        card.userId === users[1].id && !card.suggestionId), 'Unexpected search member or attribution');
+      return page.count === 1 && page.viewPass;
+    }, 'Temporary search');
+    const opened = await request(0, '/profile/' + users[1].id + '/matching', undefined, 'GET', 200,
+      undefined, temporary.viewPass);
+    check(opened.userId === users[1].id && !await suggestion(), 'Search requires a valid profile and no saved suggestion');
+    check(await settings() === beforeSearch, 'Search changed settings');
+    await request(0, '/matching/discover', { ...location, topics: [] }, 'POST', 400);
     const first = await preview();
     const scope = { sessionOptions: { persist: true, sessionId: [...recordedSessions][0] } };
     await chat(1, 'Confirm ' + first, {}, 409);

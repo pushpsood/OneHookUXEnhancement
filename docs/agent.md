@@ -127,8 +127,20 @@ Prepare two dedicated gamma Cognito identities with usernames formed from `mr-on
 
 Supply a private file outside the checkout with mode 0600 containing a JSON array of two short-lived Cognito ID tokens in male, female order. Set `ONEHOOK_GAMMA_PAIR_FILE` to its path and run `node scripts/gamma-matchmaking.mjs` using Node 24. Never put token values in commands, source, build output or chat. Remove the file after use.
 
-The check waits for profile propagation and a shared State match ID, checks the account review before and after opt-in, verifies cancellation, cross-account denial, retry behavior, Discover attribution and receipt of a like, then checks both the shared-interest plan and denial after release. It refuses an unexpected discovery candidate and only targets the other fixture ID. A failed run requires checking that both profiles have matching off and that no test hook remains. Request account deletion for the pair even after a successful run.
+The check waits for profile propagation and a shared State match ID, checks the account review before and after opt-in, verifies temporary search and profile access before saving, checks for unchanged preferences, verifies cancellation, cross-account denial, retry behavior, Discover attribution and receipt of a like, then checks both the shared-interest plan and denial after release. It refuses an unexpected discovery candidate and only targets the other fixture ID. A failed run requires checking that both profiles have matching off and that no test hook remains. Request account deletion for the pair even after a successful run.
 
 Set `ONEHOOK_GAMMA_CLIENT_DIR` to an empty, private directory (0700) outside the checkout to hold the connection for up to 20 minutes. The runner creates `member0.json` and `member1.json` (0600) while paired. Use separate members or stagger suites so the 20 requests per minute per member budget is respected. Run `node scripts/gamma-conversations.mjs` in OneHookClient with Chrome installed and `ONEHOOK_GAMMA_TEST_FILE` pointing to one fixture. For Android instrumentation place the fixture in the disposable debug emulator app's private cache as `mr-gamma.json`. The test consumes and deletes that file. Create an empty `finished` file in the private directory when done. The runner removes both fixtures, releases the hook and verifies subsequent access denial.
 
 Native client live tests run while a dedicated QA pair is connected. A separate private JSON file contains the fields `token` and `match` for one test member. Set `ONEHOOK_GAMMA_TEST_FILE` for the Android debug test or `TEST_RUNNER_ONEHOOK_GAMMA_TEST_FILE` for the iOS Gamma simulator test. Those tests use the app's generated client, verify both chat scopes and cancel a Discover preview. The ordinary local suites skip the live tests in the absence of those files.
+
+### Temporary search in gamma
+
+Use a separate pool of disposable, unconnected QA profiles in an isolated location. Leave the viewer’s preferences and suggestions alone. Capture both before testing. Fetch ordinary Discover, then select an eligible target outside that page. Include the idea in the target’s bio using different words from the query and leave it out of the interest tags. Wait for profile indexing. Use only synthetic members.
+
+The search fixture is a private JSON file with `token` (short-lived ID token), `userId` (viewer), `target` (expected first profile ID), `lat`, `lon` and `query` (a natural language request). Omit `match`. Supply it to the following tests.
+
+- Web uses `ONEHOOK_GAMMA_TEST_FILE` with `node scripts/gamma-conversations.mjs` in OneHookClient.
+- iOS uses the OneHook Gamma scheme and `ONEHOOK_GAMMA_SEARCH_FILE` in the test runner environment for `MrOneHookGammaTests/testSearchWithoutSaving`.
+- Android uses the debug instrumented `MrOneHookConversationTest` with a private copy at `cache/mr-gamma.json` on a disposable emulator. The test consumes that copy.
+
+Check the viewer’s settings and suggestions again after all three tests. A pass on the QA target should remove it from another search. Disable matching, verify erasure, and remove the temporary accounts and all local fixture copies. Never put the tokens in source, command arguments or test output.
