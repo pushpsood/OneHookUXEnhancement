@@ -67,7 +67,7 @@ export async function reviewInterests(
   const text = message.trim().replace(/[.!?]+$/, '');
   if (!raw && !active) return;
   if (!raw && previous?.kind !== 'interest' && prior.length && /^(?:browse|just (?:look|show me|browse)|show (?:me )?(?:profiles|people|matches)|don['’]?t save(?: it)?)[.!?]*$/i.test(text)) {
-    return { guidance: 'Use Show profiles to check this batch for ' + prior.join(' or ') + '. Your saved preference stays unchanged.',
+    return { guidance: 'Use Show profiles to search Discover for ' + prior.join(' or ') + '. Your saved preference stays unchanged.',
       step: nextStep('browse', { topics: prior }), usedHistory: true };
   }
   if (!raw && other) {

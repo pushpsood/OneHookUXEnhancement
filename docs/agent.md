@@ -13,7 +13,7 @@ The existing `POST /api/member/product-connection-chat` endpoint handles both ge
 | Weekly check-in | A question about one recent moment. In a saved conversation the next turns develop a request and an invitation |
 | Improve my matches | Review the signed-in account’s matching state, capacity and filters in gamma |
 | How do I tell them I need space? | A model-assisted draft that the member can edit |
-| Find me someone who enjoys hiking and books | Review those interests. Browse the current batch or explicitly save the preference |
+| Find me someone who enjoys hiking and books | Review those interests. Search eligible profiles or explicitly save the preference |
 | Preview my saved interests for Discover | Check stored interests, preview up to four supported topics and wait for explicit confirmation |
 | Is my matching on? | Read the current matching mode from OneHook State |
 | What is my plan? | Report the verified Mr OneHook entitlement |
@@ -58,7 +58,7 @@ Review references include [NIMH on helping someone at risk](https://www.nimh.nih
 
 The optional `nextStep` field in the [Smithy model](../sdk/model/mr-onehook.smithy) carries the task, expiry, and suggested replies or review details. It comes from the server. No model output can directly set a code or choose an action. Clients send a suggestion only when tapped. Ignore unknown tasks and expired hints. Use the last assistant turn in the current authorized chat for short replies. Restoring a deleted session, using another member's code, and approving an older proposal must fail.
 
-The [continuation rules](../backend/src/agent/followUp.ts) cover drafting, emotional support, reflection, common ground, date planning and product help. Memory and account controls stay out of saved transcripts. The [interest review](../backend/src/agent/discover.ts) distinguishes replacing, adding, removing and combining. For example, after “icecreams”, “Hiking” offers “Both” or “Just hiking”. Saving requires a separate confirmation. The current batch search runs on the device against eligible, visible profiles. It checks listed interests and simple affirmative phrases in a bio. It does not count a broad category as evidence of a specific hobby. Empty results refer only to that batch. Profile text and location stay out of the chat model.
+The [continuation rules](../backend/src/agent/followUp.ts) cover drafting, emotional support, reflection, common ground, date planning and product help. Memory and account controls stay out of saved transcripts. The [interest review](../backend/src/agent/discover.ts) distinguishes replacing, adding, removing and combining. For example, after “icecreams”, “Hiking” offers “Both” or “Just hiking”. Saving requires a separate confirmation. Show profiles sends one to four terms and the normal Discover coordinates directly to Matching through authenticated `POST /matching/discover`. Matching ranks the eligible pool by cosine similarity and boosts explicit interest tags. It checks both members’ hard rules before filling a page and signs a view pass for authorized profile reads. Members without a current profile vector can match on selected tags. Similarity indicates relevance and does not prove a specific interest. Search creates no saved suggestion or preference. Normal exposure records and any chat history the member has enabled still apply. Profile text and location stay out of the chat model.
 
 ## Boundaries
 
