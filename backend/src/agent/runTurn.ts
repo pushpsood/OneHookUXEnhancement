@@ -140,7 +140,7 @@ export async function runTurn(
     const preview = personal && !command
       ? await reviewInterests(input.message, prior, preferences?.interests, agent.classifyInterests?.bind(agent)) : undefined;
     const suggestion = preview?.suggestion;
-    if (personal && !command && prior?.code && prior.code !== preview?.step?.code) {
+    if (personal && !command && !suggestion && prior?.code && prior.code !== preview?.step?.code) {
       await services.actions?.discard(subject, input.sessionId, prior.code);
     }
     const { answer, contextUsed, calls, step } = command ? localAnswer('Cancelled. Discover is unchanged.')
@@ -175,8 +175,13 @@ export async function runTurn(
         const mode = await services.suggestionRecorder?.mode?.(subject).catch(() => undefined);
         if (!mode || mode.status !== 'ON' || !services.actions) {
           const status = mode && mode.status !== 'ON' ? 'MATCHING_OFF' : 'UNAVAILABLE';
-          options = nextStep('review', { replies: ['Review my matches'] });
-          text.reply = status === 'UNAVAILABLE' ? 'Discover is unavailable. Nothing has changed.' : outcomes[status];
+          if (prior?.code) await services.actions?.discard(subject, input.sessionId, prior.code);
+          options = nextStep('interest', { topics: preview!.step!.topics!, replies: ['Review my matches'] });
+          text.reply = suggestion.reasoning + (status === 'UNAVAILABLE'
+            ? ' I couldn’t check Discover right now. Nothing has changed.'
+            : mode?.status === 'ERASING'
+              ? ' Your matching profile is being removed. Wait for that to finish before setting up Discover again.'
+              : ' Matching is off, so I didn’t update Discover. To see profiles, finish your matching profile and turn on matching in Discover.');
           outcome = { matchSuggestion: { status, reasoning: suggestion.reasoning } };
         } else {
           const id = input.persistSession ? input.sessionId ?? requestId : undefined;

@@ -311,3 +311,26 @@ test('the classifier can recognize new hobbies but cannot add a word to a previe
   assert.equal((await reviewInterests('Find me someone who enjoys hiking but not reading',
     undefined, undefined, async () => true))?.suggestion, undefined);
 });
+
+test('browsing keeps the search but retires the write, even after a Hinglish request', async () => {
+  const { send, counts } = fixture();
+  const id = randomUUID();
+  const first = await send(id, undefined, 'Mujhe koi aisa chahiye jise icecream pasand ho');
+  assert.deepEqual(first.nextStep?.topics, ['ice cream']);
+  const add = await send(randomUUID(), id, 'Hiking too');
+  assert.deepEqual(add.nextStep?.topics, ['ice cream', 'hiking']);
+  const browse = await send(randomUUID(), id, "Don't save");
+  assert.equal(browse.nextStep?.kind, 'browse');
+  assert.equal(browse.nextStep?.code, undefined);
+  await assert.rejects(send(randomUUID(), id, 'Confirm ' + add.nextStep?.code), /EXPIRED/);
+  assert.deepEqual([counts.calls, counts.writes], [0, 0]);
+});
+
+test('a request to change topics takes precedence over interest clarification', async () => {
+  const { send, counts } = fixture();
+  const id = randomUUID();
+  await send(id, undefined, 'Find a match');
+  const support = await send(randomUUID(), id, 'I feel lonely');
+  assert.equal(support.nextStep?.kind, 'loneliness');
+  assert.deepEqual([counts.calls, counts.writes], [0, 0]);
+});

@@ -38,7 +38,7 @@ const journeys = {
 export function conversationStep(question: string, history: ChatSessionMessage[], ctx: ToolContext) {
   const previous = history.slice(-6).filter(m => m.role === 'user').map(m => m.content);
   const last = previous.at(-1);
-  const outreach = /^(?:please )?(?:help me apologi[sz]e|draft an apology|give me an icebreaker|what (?:do i|should i) say|write (?:it|a reply)|(?:plan|suggest) (?:a |our )?(?:first )?date|(?:weekly |couples? |relationship )?check[- ]?in|(?:text|message|call) (?:her|him|them))\b/i;
+  const outreach = /^(?:please )?(?:help me apologi[sz]e|draft an apology|give me an icebreaker|what (?:do i|should i) say|draft an invite|make it playful|write (?:it|a reply)|(?:plan|suggest) (?:a |our )?(?:first )?date|(?:weekly |couples? |relationship )?check[- ]?in|(?:text|message|call) (?:her|him|them))\b/i;
   const space = /\b(?:no contact|leave (?:me|them|him|her) alone|don['’]?t (?:call|contact|message|text)|(?:asked for|needs?|wants?) (?:some )?space)\b/i;
   if (outreach.test(question)) {
     const recent = [...previous, question].reverse();
@@ -66,7 +66,7 @@ export function conversationStep(question: string, history: ChatSessionMessage[]
   if (/^(?:stop|cancel|skip|never mind|nevermind|something else|new topic)$/i.test(question)) return;
   for (let age = 0; age < 2; age++) {
     const prior = previous.at(-age - 1);
-    if (!prior) break;
+    if (!prior || /^(?:stop|cancel|skip|never ?mind|something else|new topic)[!.]?$/i.test(prior)) break;
     for (const journey of Object.values(journeys)) {
       if (journey.start.test(prior)) return { instruction: journey.steps[age] };
     }

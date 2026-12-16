@@ -85,7 +85,8 @@ export class OneHookAgent {
     const instruction = care?.instruction ?? (step?.kind === 'product' ? undefined : follow?.guide);
     const guided = instruction && !/\b(?:OneHook|product|matching|settings|account|subscription|Discover)\b/i.test(question)
       ? instruction : undefined;
-    const guide = guided ? '' : await this.product(question);
+    const guide = guided ? '' : await this.product(follow?.step.kind === 'product' && prior?.kind === 'product'
+      ? [history.at(-2)?.content, question].filter(Boolean).join(' ') : question);
     const { prompt, contextUsed } = buildContextualSystemPrompt(
       match, input, excerpts, recentTurns(history), guide, contextLimit, attachments,
     );

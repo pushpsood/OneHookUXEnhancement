@@ -5,6 +5,13 @@ import { knownTopics, literalTerms, splitTopics, topic } from './topics';
 
 export const reuseInterests = /^preview my saved interests for discover[.!?]?$/i;
 const find = /^(?:onehook[, ]+)?(?:please |can you |could you )?(?:find|suggest|look for|show|match me with) (?:me )?(?:someone|people|a match|matches|a partner)(?: (.*?))?[.!?]*$/iu;
+function requestTerms(message: string) {
+  const direct = find.exec(message)?.[1];
+  if (direct) return direct;
+  return /^(?:mujhe (?:koi )?aisa (?:insaan )?(?:chahiye|dhundo|dhoondo) (?:jise|jisko)|मुझे ऐसा कोई चाहिए जिसे) (.+?) (?:pasand (?:ho|hai)|पसंद हो)[.!?]*$/iu.exec(message)?.[1]
+    ?? /^(?:busco|encuéntrame) a? ?alguien (?:a quien le (?:guste|gusten)|que disfrute de) (?:el |la |los |las )?(.+?)[.!?]*$/iu.exec(message)?.[1];
+}
+
 const begin = /^(?:find a match|find me someone|refine my matches|discover by interest|find me someone who enjoys)[.!?]*$/i;
 const cancel = /^(?:cancel|stop|never ?mind|skip|new topic|forget it|start over|no thanks)[.!?]*$/i;
 
@@ -19,7 +26,7 @@ function proposal(topics: string[]): MatchSuggestion {
 
 export function discoverRequest(input: ContextualChatInput): MatchSuggestion | undefined {
   if (input.matchId || input.attachmentIds.length || input.contextRequestId) return;
-  const raw = find.exec(input.message)?.[1];
+  const raw = requestTerms(input.message);
   const topics = raw && knownTopics(raw);
   return topics ? proposal(topics) : undefined;
 }
@@ -43,7 +50,7 @@ export async function reviewInterests(
   const ready = (topics: string[], usedHistory = false): Review => topics.length > 4
     ? question('Which four should I prioritize? Discover is unchanged.', [], topics.slice(0, 4))
     : { suggestion: proposal(topics), step: nextStep('discover', { topics }), usedHistory };
-  const active = previous && ['interest', 'discover', 'refine'].includes(previous.kind);
+  const active = previous && ['interest', 'discover', 'refine', 'browse'].includes(previous.kind);
   const prior = active ? previous.topics ?? [] : [];
   const other = active ? previous.alternative : undefined;
   if (cancel.test(message) && previous) {
@@ -56,18 +63,23 @@ export async function reviewInterests(
     return ready([...new Set(selected)]);
   }
   if (begin.test(message)) return question('What would you enjoy sharing with someone? You can name a favourite food, activity or interest.');
-  const raw = find.exec(message)?.[1];
+  const raw = requestTerms(message);
   const text = message.trim().replace(/[.!?]+$/, '');
   if (!raw && !active) return;
+  if (!raw && previous?.kind !== 'interest' && prior.length && /^(?:browse|just (?:look|show me|browse)|show (?:me )?(?:profiles|people|matches)|don['’]?t save(?: it)?)[.!?]*$/i.test(text)) {
+    return { guidance: 'Use Show profiles to check this batch for ' + prior.join(' or ') + '. Your saved preference stays unchanged.',
+      step: nextStep('browse', { topics: prior }), usedHistory: true };
+  }
   if (!raw && other) {
     if (/^(?:both|combine|add (?:it|both)|all|dono(?: chalega)?|दोनों)$/i.test(text)) return ready([...new Set([...prior, ...other])], true);
-    if (/^(?:replace|instead|second|the latter|just the new one)$/i.test(text)) return ready(other, true);
+    if (text.toLowerCase() === 'just ' + other.join(', ') || /^(?:replace|instead|second|the latter|just the new one)$/i.test(text)) return ready(other, true);
     if (/^(?:first|original|keep it)$/i.test(text)) return ready(prior, true);
   }
   if (!raw && /^(?:save|confirm|yes|go ahead|save it|apply)$/i.test(text)) {
     return { guidance: previous?.code ? 'Use Save for Discover to confirm this exact preference. Nothing has changed yet.'
       : 'Which interests should I use? Discover is unchanged.', step: previous!, usedHistory: true };
   }
+  if (!raw && /^(?:how |why |when |what |where |i feel |i am |give me |plan |help me |weekly |start |tell me |review |memory |draft |can you )/i.test(text)) return;
   const addition = /^(?:also |add |and |include |plus )/i;
   const edit = /^(?:actually[ ,]+)?(?:only |just |instead |replace (?:it )?with |make it |switch to )?/i;
   const remove = /^(?:remove|drop|take out) (.+)$/i.exec(text);
@@ -82,7 +94,7 @@ export async function reviewInterests(
   let topics = knownTopics(raw ?? updated);
   let calls = 0;
   if (!topics) {
-    const explicit = !!raw || addition.test(text) || previous?.kind === 'interest';
+    const explicit = !!raw || addition.test(text) || previous?.kind === 'interest' || updated !== text;
     if (!explicit) return;
     if (classify && literalTerms(terms)) {
       calls++;
@@ -96,7 +108,7 @@ export async function reviewInterests(
       return { ...question(hint + ' Discover is unchanged.', understood), calls };
     }
   }
-  if (!raw && prior.length && addition.test(text)) return ready([...new Set([...prior, ...topics])], true);
+  if (!raw && prior.length && (addition.test(text) || / too$/i.test(text))) return { ...ready([...new Set([...prior, ...topics])], true), calls };
   if (!raw && prior.length && updated === text && topics.some(t => !prior.includes(t))) {
     return { guidance: 'Keep ' + prior.join(', ') + ' and add ' + topics.join(', ') + ', or just ' + topics.join(', ') + '?',
       step: nextStep('refine', { topics: prior, alternative: topics, replies: ['Both', 'Just ' + topics.join(', ')] }), usedHistory: true, calls };

@@ -106,6 +106,20 @@ test('live release verification', { timeout: 300_000 }, async t => {
     }
     assert.doesNotMatch((await say('Show my memory')).reply, /gardening/);
   });
+  await t.test('the free member can refine an interest while matching is off, with no pending save', async () => {
+    const first = await say('Find me someone who enjoys icecreams', { sessionOptions: { persist: true } }, other);
+    const id = first.session?.sessionId;
+    assert.ok(id);
+    try {
+      assert.equal(first.matchSuggestion?.status, 'MATCHING_OFF');
+      assert.deepEqual(first.nextStep?.topics, ['ice cream']);
+      const change = await say('Hiking', { sessionOptions: { persist: true, sessionId: id } }, other);
+      assert.deepEqual(change.nextStep?.alternative, ['hiking']);
+      assert.ok(!change.nextStep?.code && !change.matchSuggestion && change.contextUsed.chatSession);
+    } finally {
+      await request(memberPath + '/sessions/' + id, 204, undefined, other, { method: 'DELETE' });
+    }
+  });
   await t.test('session persistence, network retry, cross-account denial and deletion', async () => {
     const key = randomUUID();
     const body = { message: 'Weekly check-in', sessionOptions: { persist: true } };
