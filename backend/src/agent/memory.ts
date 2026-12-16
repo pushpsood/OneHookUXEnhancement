@@ -1,12 +1,11 @@
 import type { ContainerClient } from '@azure/storage-blob';
 import { stableReference } from '../plaintextChatSessionStore';
 
-export const interests = ['hiking', 'music', 'books', 'reading', 'cooking', 'cycling', 'travel', 'art', 'cinema',
-  'writing', 'theatre', 'volunteering', 'languages', 'coffee', 'football', 'tennis', 'swimming', 'cricket', 'photography', 'dancing', 'running', 'yoga', 'pets', 'dogs', 'cats', 'poetry', 'games', 'gardening'] as const;
+import { topic } from './topics';
 const goals = ['friendship', 'dating', 'marriage', 'long-term relationship', 'companionship', 'exploring'];
 const styles = ['direct', 'gentle', 'brief', 'reflective'];
 const week = 7 * 86400_000;
-type Interest = typeof interests[number];
+type Interest = string;
 export interface Preferences {
   interests?: Interest[];
   goal?: string;
@@ -26,8 +25,9 @@ export function memoryCommand(message: string): Command | undefined {
   if (/^(enable|disable) weekly check-ins$/.test(text)) return { kind: text.startsWith('enable') ? 'enable' : 'disable' };
   if (/^forget my (goal|style)$/.test(text)) return { kind: text.endsWith('goal') ? 'forgetGoal' : 'forgetStyle' };
   const item = /^(remember (?:that )?i (?:like|enjoy|love)|forget) (.+)$/.exec(text);
-  if (item && interests.includes(item[2] as Interest)) {
-    return { kind: item[1] === 'forget' ? 'remove' : 'add', value: item[2] as Interest };
+  const interest = item && topic(item[2]!);
+  if (item && interest) {
+    return { kind: item[1] === 'forget' ? 'remove' : 'add', value: interest };
   }
   const pref = /^remember my (goal|style) is (.+)$/.exec(text);
   if (pref && (pref[1] === 'goal' ? goals : styles).includes(pref[2]!)) {

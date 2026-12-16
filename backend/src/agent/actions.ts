@@ -69,16 +69,29 @@ export class ActionStore {
     return true;
   }
 
+  private slot(sessionId?: string) {
+    return 'discover-' + stableReference(sessionId ?? '');
+  }
+
+  async discard(subject: string, sessionId: string | undefined, code: string) {
+    try {
+      await this.take(subject, this.slot(sessionId), item => item.kind === 'discover'
+        && item.session === stableReference(sessionId ?? '') && item.code === stableReference(code));
+    } catch (error) {
+      if (!(error instanceof Refusal && error.message === 'ACTION_EXPIRED_OR_USED')) throw error;
+    }
+  }
+
   async propose(subject: string, sessionId: string | undefined, proposal: MatchSuggestion, generation: number) {
     const code = randomBytes(5).toString('hex').toUpperCase();
-    await this.put(subject, 'discover', { kind: 'discover', session: stableReference(sessionId ?? ''), code: stableReference(code), proposal, generation });
+    await this.put(subject, this.slot(sessionId), { kind: 'discover', session: stableReference(sessionId ?? ''), code: stableReference(code), proposal, generation });
     return code;
   }
 
   async consume(subject: string, input: ContextualChatInput) {
     const command = decision(input);
     if (!command) throw new Refusal(400, 'INVALID_CONFIRMATION');
-    const item = await this.take(subject, 'discover', pending => pending.kind === 'discover'
+    const item = await this.take(subject, this.slot(input.sessionId), pending => pending.kind === 'discover'
       && pending.session === stableReference(input.sessionId ?? '') && pending.code === stableReference(command.code));
     if (item.kind !== 'discover') throw new Refusal(409, 'ACTION_EXPIRED_OR_USED');
     return command.approve ? item : undefined;

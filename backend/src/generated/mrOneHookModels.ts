@@ -75,6 +75,19 @@ export interface ChatAttachmentRef {
   source: AttachmentSource;
 }
 
+/**
+ * Server-owned, optional, short-lived presentation hints. Replies are suggestions,
+ * never auto-executed. Only a single-use code can confirm a Discover write.
+ */
+export interface ChatNextStep {
+  kind: string;
+  expiresAt: string;
+  topics?: string[];
+  alternative?: string[];
+  code?: string;
+  replies?: string[];
+}
+
 export interface ChatSessionDetail {
   sessionId: string;
   scope: ChatSessionScope;
@@ -104,6 +117,7 @@ export interface ChatSessionLimitReachedErrorResponseContent {
 }
 
 export interface ChatSessionMessage {
+  nextStep?: ChatNextStep;
   role: ChatSessionRole;
   content: string;
   /** ISO-8601. */
@@ -428,6 +442,7 @@ export interface ProductConnectionChatRequestContent {
 }
 
 export interface ProductConnectionChatResponseContent {
+  nextStep?: ChatNextStep;
   /** 1 to 8000 characters. */
   reply: string;
   mood: Mood;

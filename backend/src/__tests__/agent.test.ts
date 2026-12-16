@@ -256,3 +256,58 @@ test('when member details fail the review uses authoritative mode alone, then fa
   assert.match((await ask()).reply, /couldn’t verify/);
   assert.deepEqual(counts, { calls: 0, quota: 0, writes: 0 });
 });
+
+test('Find a match carries the actual interests through short replies, clarification and cancellation', async () => {
+  const { send, counts } = fixture();
+  const id = randomUUID();
+  const first = await send(id, undefined, 'Find me someone who enjoys icecreams');
+  assert.deepEqual(first.nextStep?.topics, ['ice cream']);
+  const next = (message: string) => send(randomUUID(), id, message);
+  const options = await next('Hiking');
+  assert.match(options.reply, /ice cream.*hiking/i);
+  assert.equal(options.nextStep?.code, undefined);
+  await assert.rejects(next('Confirm ' + first.nextStep!.code), /EXPIRED/);
+  const both = await next('Dono');
+  assert.deepEqual(both.nextStep?.topics, ['ice cream', 'hiking']);
+  assert.ok(both.nextStep?.code);
+  const revised = await next('Actually just jazz');
+  assert.deepEqual(revised.nextStep?.topics, ['jazz']);
+  await next('Cancel');
+  await assert.rejects(next('Confirm ' + revised.nextStep!.code), /EXPIRED/);
+  assert.deepEqual([counts.calls, counts.writes], [0, 0]);
+});
+
+test('specific activities survive spelling and language changes without broadening or dropping constraints', () => {
+  for (const [query, topic] of [['ice-cream', 'ice cream'], ['yoga', 'yoga'], ['table tennis', 'table tennis'],
+    ['आइसक्रीम', 'ice cream'], ['chess', 'chess'], ['jazz', 'jazz']] as const) {
+    assert.equal(discoverRequest(turn('Find me someone who enjoys ' + query).input)?.reasoning, 'You mentioned ' + topic + '.');
+  }
+});
+
+test('other shortcuts keep useful next steps, switch topics and never grant a write', async () => {
+  const { send, counts } = fixture();
+  const id = randomUUID();
+  const first = await send(id, undefined, 'What is a hook?');
+  assert.equal(first.nextStep?.kind, 'product');
+  const say = (message: string) => send(randomUUID(), id, message);
+  const more = await say('What about unhooking?');
+  assert.match(more.reply, /deletes/);
+  assert.ok(more.contextUsed.chatSession);
+  for (const [message, kind] of [['I feel lonely', 'loneliness'], ['They ghosted me', 'rejection'],
+    ['I feel anxious', 'grounding'], ['Give me an icebreaker', 'opener'], ['Weekly check-in', 'checkIn']] as const) {
+    const response = await say(message);
+    assert.equal(response.nextStep?.kind, kind);
+    assert.ok(response.nextStep?.replies?.length);
+    assert.equal(response.nextStep?.code, undefined);
+  }
+  assert.deepEqual([counts.calls, counts.writes], [0, 0]);
+});
+
+test('the classifier can recognize new hobbies but cannot add a word to a preview', async () => {
+  const { reviewInterests } = await import('../agent/discover');
+  const check = (accepted: boolean) => reviewInterests('Find me someone who enjoys paper marbling', undefined, undefined, async () => accepted);
+  assert.equal((await check(true))?.suggestion?.reasoning, 'You mentioned paper marbling.');
+  assert.equal((await check(false))?.suggestion, undefined);
+  assert.equal((await reviewInterests('Find me someone who enjoys hiking but not reading',
+    undefined, undefined, async () => true))?.suggestion, undefined);
+});

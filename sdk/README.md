@@ -857,10 +857,22 @@ Empty response object `{}` returned on `204 No Content`.
 |---|---|---|---|
 | `sessionId` | `string` | Yes | UUID of the saved chat session. |
 
+#### `ChatNextStep`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `string` | Yes | Current task, e.g. discover, refine or checkIn. |
+| `expiresAt` | `string` | Yes | ISO-8601 deadline. |
+| `topics` | `string[]` | No | Member-reviewed interests. |
+| `alternative` | `string[]` | No | A possible change awaiting clarification. |
+| `code` | `string` | No | Single-use review code. Only submit on explicit member confirmation or cancellation. |
+| `replies` | `string[]` | No | Suggested responses for the member to select. Never send automatically. |
+
 #### `ChatSessionMessage`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `nextStep` | `ChatNextStep` | No | Optional server-owned choices for the latest reply. Ignore stale or unknown choices. |
 | `role` | `ChatSessionRole` | Yes | `user` or `assistant`. |
 | `content` | `string` | Yes | Message text (1 to 16000 characters). |
 | `createdAt` | `string` | Yes | ISO-8601 timestamp. |
@@ -1018,6 +1030,7 @@ Empty response object `{}` returned on `204 No Content`.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `nextStep` | `ChatNextStep` | No | Optional server-owned choices for the latest reply. Ignore stale or unknown choices. |
 | `reply` | `string` | Yes | Mr OneHook's reply (1 to 8000 characters). |
 | `mood` | `Mood` | Yes | Mascot facial expression mood. |
 | `needsMoreContext` | `boolean` | No | Connection chats only: `true` when Mr OneHook needs more local messages. |

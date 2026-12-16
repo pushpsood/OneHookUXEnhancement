@@ -191,10 +191,11 @@ export function createContextualRouter(
         }
         const messages = session.messages
           .slice(-(policy.maxMessages - (policy.maxMessages % 2)))
-          .map(({ role, content, createdAt, mood, attachments }) => ({
+          .map(({ role, content, createdAt, mood, attachments, nextStep }) => ({
             role,
             content,
             createdAt,
+            ...(nextStep && { nextStep }),
             ...(mood ? { mood } : {}),
             // The excerpt is for the model only; the app gets the reference.
             ...(attachments && attachments.length > 0

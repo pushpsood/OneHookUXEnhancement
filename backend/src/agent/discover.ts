@@ -1,78 +1,107 @@
 import type { ContextualChatInput } from '../contextTypes';
 import type { MatchSuggestion, SuggestionMember, SuggestionRecorder, SuggestionStatus } from '../matchingSuggestionClient';
-
-// No model prose, old session, file, partner text or sensitive attribute can
-// cross the write boundary. Only preferences stated in this direct command.
-const interests: Record<string, RegExp> = {
-  hiking: /\b(hik(?:e|es|ing)|trekking)\b/i,
-  'the outdoors': /\b(outdoorsy|outdoors)\b/i,
-  reading: /\b(reading|reader|books|literature)\b/i,
-  music: /\b(music|concerts|musician|jazz)\b/i,
-  cooking: /\b(cook(?:s|ing)?|baking)\b/i,
-  cycling: /\b(cycling|biking|cyclist)\b/i,
-  travel: /\b(travel(?:s|l?ing|l?er)?)\b/i,
-  art: /\b(art|artist|painting|museums)\b/i,
-  cinema: /\b(films|movies|cinema)\b/i,
-  poetry: /\b(poetry|poems|poet)\b/i,
-  gardening: /\b(gardening|gardens|gardener)\b/i,
-  games: /\b(board games|video games|gaming|chess|games)\b/i,
-  volunteering: /\b(volunteering|volunteers|community service)\b/i,
-  languages: /\b(languages|language learning)\b/i,
-  writing: /\b(writing|writer|storytelling)\b/i,
-  theatre: /\b(theater|theatre|plays)\b/i,
-  coffee: /\b(coffee|cafes)\b/i,
-  cricket: /\bcricket\b/i,
-  football: /\b(football|soccer)\b/i,
-  tennis: /\btennis\b/i,
-  swimming: /\bswimming\b/i,
-  photography: /\b(photography|photographer)\b/i,
-  dancing: /\b(dance|dancing)\b/i,
-  fitness: /\b(fitness|running|sports|yoga)\b/i,
-  pets: /\bpets\b/i,
-  cats: /\bcats\b/i,
-  dogs: /\bdogs\b/i,
-  kindness: /\b(kind|kindness|caring)\b/i,
-  humour: /\b(funny|humou?r)\b/i,
-  'a long-term relationship': /\blong[- ]term relationship\b/i,
-};
+import type { ChatNextStep } from '../generated/mrOneHookModels';
+import { knownTopics, literalTerms, splitTopics, topic } from './topics';
 
 export const reuseInterests = /^preview my saved interests for discover[.!?]?$/i;
+const find = /^(?:onehook[, ]+)?(?:please |can you |could you )?(?:find|suggest|look for|show|match me with) (?:me )?(?:someone|people|a match|matches|a partner)(?: (.*?))?[.!?]*$/iu;
+const begin = /^(?:find a match|find me someone|refine my matches|discover by interest|find me someone who enjoys)[.!?]*$/i;
+const cancel = /^(?:cancel|stop|never ?mind|skip|new topic|forget it|start over|no thanks)[.!?]*$/i;
 
-/** Only a direct, personal request can turn validated interests into a proposed
- * replacement. Never use general memory, model text or prior turns as write input. */
-export function interestPreview(input: ContextualChatInput, saved?: readonly string[]) {
-  if (reuseInterests.test(input.message)) {
-    const list = saved?.join(', ');
-    if (!list) return { guidance: 'I couldn’t find saved interests to preview. Discover is unchanged. Type “Find me someone who enjoys” and add the interests you want to share.' };
-    const suggestion = discoverRequest({ ...input, message: 'Find me someone who enjoys ' + list });
-    if (suggestion) return { suggestion };
-    return { guidance: 'Choose up to four interests to preview. Your saved interests are ' + list + '. Discover is unchanged.' };
-  }
-  if (/^(?:please )?find me someone who enjoys\b/i.test(input.message)) {
-    return { guidance: 'Discover is unchanged. I couldn’t safely include everything you asked for. Try one to four positive interests, such as ' +
-      (saved?.slice(0, 3).join(', ') || 'photography, reading or hiking') + '. You can also set your filters directly in Discover.' };
-  }
-  return {};
+export function nextStep(kind: string, fields: Partial<Omit<ChatNextStep, 'kind' | 'expiresAt'>> = {}): ChatNextStep {
+  return { kind, expiresAt: new Date(Date.now() + 300_000).toISOString(), ...fields };
+}
+
+function proposal(topics: string[]): MatchSuggestion {
+  const focus = topics.join(', ');
+  return { prompt: 'This member is looking for someone who values ' + focus + '.', reasoning: 'You mentioned ' + focus + '.' };
 }
 
 export function discoverRequest(input: ContextualChatInput): MatchSuggestion | undefined {
   if (input.matchId || input.attachmentIds.length || input.contextRequestId) return;
-  const command = /^(?:onehook[, ]+)?(?:please |can you |could you )?(?:find|suggest|look for|show) (?:me )?(?:someone|people|a match|matches|a partner) ([a-z, &-]+)[.!?]?$/i.exec(input.message);
-  if (!command) return;
+  const raw = find.exec(input.message)?.[1];
+  const topics = raw && knownTopics(raw);
+  return topics ? proposal(topics) : undefined;
+}
 
-  // Consume the entire preference. Never invert a negation or silently omit
-  // unsupported qualifiers from a request that replaces an existing preference.
-  let rest = command[1]!.toLowerCase();
-  const selected: string[] = [];
-  for (const [topic, pattern] of Object.entries(interests)) {
-    if (!pattern.test(rest)) continue;
-    selected.push(topic);
-    rest = rest.replace(new RegExp(pattern.source, 'gi'), ' ');
+interface Review {
+  guidance?: string;
+  step?: ChatNextStep;
+  suggestion?: MatchSuggestion;
+  usedHistory?: boolean;
+  calls?: number;
+}
+type Classify = (terms: string[]) => Promise<boolean>;
+
+// Only complete, affirmative phrases in the member's own words enter a preview.
+// A classifier can veto a new phrase but can never supply text or issue a command.
+export async function reviewInterests(
+  message: string, previous?: ChatNextStep, saved?: readonly string[], classify?: Classify,
+): Promise<Review | undefined> {
+  const question = (guidance: string, topics: string[] = [], replies?: string[]): Review =>
+    ({ guidance, step: nextStep('interest', { topics, ...(replies && { replies }) }) });
+  const ready = (topics: string[], usedHistory = false): Review => topics.length > 4
+    ? question('Which four should I prioritize? Discover is unchanged.', [], topics.slice(0, 4))
+    : { suggestion: proposal(topics), step: nextStep('discover', { topics }), usedHistory };
+  const active = previous && ['interest', 'discover', 'refine'].includes(previous.kind);
+  const prior = active ? previous.topics ?? [] : [];
+  const other = active ? previous.alternative : undefined;
+  if (cancel.test(message) && previous) {
+    return { guidance: active ? 'Cancelled. Discover is unchanged.' : 'We can leave it there. What would you like to do next?', usedHistory: true };
   }
-  rest = rest.replace(/\b(who|is|are|a|an|likes?|loves?|enjoys?|into|values?|with|and|also|interested in|wants?|looking for)\b/g, '');
-  if (!selected.length || selected.length > 4 || /[^ ,&]/.test(rest)) return;
-  const focus = selected.join(', ');
-  return { prompt: 'This member is looking for someone who values ' + focus + '.', reasoning: 'You mentioned ' + focus + '.' };
+  if (reuseInterests.test(message)) {
+    if (!saved?.length) return question('I couldn’t find saved interests to preview. What would you enjoy doing together?');
+    const selected = saved.map(topic);
+    if (!selected.every((value): value is string => !!value)) return question('Which interest would you like to use?');
+    return ready([...new Set(selected)]);
+  }
+  if (begin.test(message)) return question('What would you enjoy sharing with someone? You can name a favourite food, activity or interest.');
+  const raw = find.exec(message)?.[1];
+  const text = message.trim().replace(/[.!?]+$/, '');
+  if (!raw && !active) return;
+  if (!raw && other) {
+    if (/^(?:both|combine|add (?:it|both)|all|dono(?: chalega)?|दोनों)$/i.test(text)) return ready([...new Set([...prior, ...other])], true);
+    if (/^(?:replace|instead|second|the latter|just the new one)$/i.test(text)) return ready(other, true);
+    if (/^(?:first|original|keep it)$/i.test(text)) return ready(prior, true);
+  }
+  if (!raw && /^(?:save|confirm|yes|go ahead|save it|apply)$/i.test(text)) {
+    return { guidance: previous?.code ? 'Use Save for Discover to confirm this exact preference. Nothing has changed yet.'
+      : 'Which interests should I use? Discover is unchanged.', step: previous!, usedHistory: true };
+  }
+  const addition = /^(?:also |add |and |include |plus )/i;
+  const edit = /^(?:actually[ ,]+)?(?:only |just |instead |replace (?:it )?with |make it |switch to )?/i;
+  const remove = /^(?:remove|drop|take out) (.+)$/i.exec(text);
+  if (!raw && remove && prior.length) {
+    const name = topic(remove[1]!) ?? remove[1]!.toLowerCase();
+    if (!prior.includes(name)) return question('That wasn’t in the preview. Which interests should I keep?', prior);
+    const left = prior.filter(t => t !== name);
+    return left.length ? ready(left, true) : question('I cleared the preview. What should I look for instead?');
+  }
+  const updated = text.replace(addition, '').replace(edit, '').replace(/ (?:instead|only|too)$/i, '');
+  const terms = splitTopics(raw ?? updated);
+  let topics = knownTopics(raw ?? updated);
+  let calls = 0;
+  if (!topics) {
+    const explicit = !!raw || addition.test(text) || previous?.kind === 'interest';
+    if (!explicit) return;
+    if (classify && literalTerms(terms)) {
+      calls++;
+      if (await classify(terms).catch(() => false)) topics = [...new Set(terms.map(t => topic(t) ?? t))];
+    }
+    if (!topics) {
+      if (!raw && !addition.test(text) && !literalTerms(terms)) return;
+      const understood = terms.map(topic).filter((t): t is string => !!t);
+      const hint = understood.length ? 'I understood ' + understood.join(', ') + '. What else should I include?'
+        : 'What activity or interest should you both enjoy? I can’t apply exclusions or personal filters here.';
+      return { ...question(hint + ' Discover is unchanged.', understood), calls };
+    }
+  }
+  if (!raw && prior.length && addition.test(text)) return ready([...new Set([...prior, ...topics])], true);
+  if (!raw && prior.length && updated === text && topics.some(t => !prior.includes(t))) {
+    return { guidance: 'Keep ' + prior.join(', ') + ' and add ' + topics.join(', ') + ', or just ' + topics.join(', ') + '?',
+      step: nextStep('refine', { topics: prior, alternative: topics, replies: ['Both', 'Just ' + topics.join(', ')] }), usedHistory: true, calls };
+  }
+  return { ...ready(topics, !raw), calls };
 }
 
 export const outcomes: Record<SuggestionStatus, string> = {

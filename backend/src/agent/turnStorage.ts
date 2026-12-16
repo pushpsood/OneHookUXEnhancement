@@ -27,6 +27,7 @@ export async function saveTurn(
   store: PlaintextChatSessionStore, files: AttachmentStore | undefined,
   subject: string, requestId: string, input: ContextualChatInput,
   sessionPolicy: ChatSessionPlanPolicy | undefined, result: ContextualModelResponse, attachments: StoredAttachment[],
+  nextStep?: import('../generated/mrOneHookModels').ChatNextStep,
 ) {
   const finalAnswer = !result.needsMoreContext;
   // What the saved turn keeps of its files: uploads keep an id and an excerpt; match-chat files keep
@@ -45,6 +46,7 @@ export async function saveTurn(
     userMessage: input.message,
     assistantMessage: result.reply,
     assistantMood: result.mood,
+    ...(nextStep && { nextStep }),
     ...(userAttachments.length > 0 ? { userAttachments } : {}),
     policy: sessionPolicy!,
   });

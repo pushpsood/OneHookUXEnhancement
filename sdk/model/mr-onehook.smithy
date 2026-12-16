@@ -400,7 +400,21 @@ structure SessionOptions {
     replaceLeastRecent: Boolean
 }
 
+/// Server-owned, optional, short-lived presentation hints. Replies are suggestions,
+/// never auto-executed. Only a single-use code can confirm a Discover write.
+structure ChatNextStep {
+    @required
+    kind: String,
+    @required
+    expiresAt: String,
+    topics: StringList,
+    alternative: StringList,
+    code: String,
+    replies: StringList
+}
+
 structure ProductConnectionChatResponse {
+    nextStep: ChatNextStep,
     /// 1 to 8000 characters.
     @required
     reply: String,
@@ -578,6 +592,7 @@ list ChatSessionMessageList {
 }
 
 structure ChatSessionMessage {
+    nextStep: ChatNextStep,
     @required
     role: ChatSessionRole,
     @required

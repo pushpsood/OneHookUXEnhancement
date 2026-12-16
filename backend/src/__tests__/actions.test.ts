@@ -50,3 +50,13 @@ test('a local search is one use, limited to the original question, match, member
   clock = 301000;
   await assert.rejects(store.resume('a', input, 1), /EXPIRED/);
 });
+
+test('parallel personal chats hold independent confirmation codes', async () => {
+  const store = new ActionStore(new MemoryContainer().asContainer());
+  const a = randomUUID(), b = randomUUID();
+  const first = await store.propose('a', a, proposal, 2);
+  const second = await store.propose('a', b, proposal, 3);
+  await store.discard('a', b, first);
+  assert.equal((await store.consume('a', command('Confirm ' + first, a)))?.generation, 2);
+  assert.equal((await store.consume('a', command('Confirm ' + second, b)))?.generation, 3);
+});

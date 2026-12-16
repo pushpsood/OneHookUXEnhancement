@@ -115,13 +115,17 @@ test('live release verification', { timeout: 300_000 }, async t => {
       const first = await request(memberPath, 200, body, owner, { key, stream: true });
       assert.equal(first.session?.sessionId, key);
       assert.match(first.reply, /felt close/);
-      assert.equal((await post()).reply, first.reply);
+      assert.equal(first.nextStep?.kind, 'checkIn');
+      const replay = await post();
+      assert.equal(replay.reply, first.reply);
+      assert.deepEqual(replay.nextStep, first.nextStep);
       assert.equal((await request(path, 200, undefined, owner)).session.messageCount, 2);
       await request(path, 404, undefined, other);
       const scoped = { sessionOptions: { persist: true, sessionId: key } };
       const initial = await say('Plan a quiet date', scoped);
       assert.match(initial.reply, /city or town/);
-      const follow = await say('JapanKyoto', scoped);
+      assert.equal(initial.nextStep?.kind, 'datePlan');
+      const follow = await say('Kyoto, Japan', scoped);
       assert.ok(follow.contextUsed.chatSession && /Kyoto/.test(follow.reply) && /geonames.org/.test(follow.reply));
     } finally {
       await request(path, 204, undefined, owner, { method: 'DELETE' });
@@ -129,7 +133,9 @@ test('live release verification', { timeout: 300_000 }, async t => {
     await request(path, 404, undefined, owner);
   });
   await t.test('emotional support and urgent safety bypass session persistence', async () => {
-    assert.match((await say('I feel lonely')).reply, /lonely/i);
+    const lonely = await say('I feel lonely');
+    assert.match(lonely.reply, /lonely/i);
+    assert.ok(lonely.nextStep?.replies.includes('Just listen'));
     const support = await say('I am afraid of my partner', { sessionOptions: { persist: true } });
     assert.ok(!support.session && !support.matchSuggestion && /safe right now/i.test(support.reply));
   });

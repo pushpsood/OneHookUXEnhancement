@@ -1636,6 +1636,43 @@
                     "source"
                 ]
             },
+            "ChatNextStep": {
+                "type": "object",
+                "description": "Server-owned, optional, short-lived presentation hints. Replies are suggestions,\nnever auto-executed. Only a single-use code can confirm a Discover write.",
+                "properties": {
+                    "kind": {
+                        "type": "string"
+                    },
+                    "expiresAt": {
+                        "type": "string"
+                    },
+                    "topics": {
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        }
+                    },
+                    "alternative": {
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        }
+                    },
+                    "code": {
+                        "type": "string"
+                    },
+                    "replies": {
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        }
+                    }
+                },
+                "required": [
+                    "expiresAt",
+                    "kind"
+                ]
+            },
             "ChatSessionDetail": {
                 "type": "object",
                 "properties": {
@@ -1712,6 +1749,9 @@
             "ChatSessionMessage": {
                 "type": "object",
                 "properties": {
+                    "nextStep": {
+                        "$ref": "#/components/schemas/ChatNextStep"
+                    },
                     "role": {
                         "$ref": "#/components/schemas/ChatSessionRole"
                     },
@@ -2540,6 +2580,9 @@
             "ProductConnectionChatResponseContent": {
                 "type": "object",
                 "properties": {
+                    "nextStep": {
+                        "$ref": "#/components/schemas/ChatNextStep"
+                    },
                     "reply": {
                         "type": "string",
                         "description": "1 to 8000 characters."

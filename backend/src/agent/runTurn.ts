@@ -14,7 +14,10 @@ import type { MemberMemory } from './memory';
 import type { DiscoveryReview } from './discoveryReview';
 import { memberControl } from './memberControls';
 import { decision, type ActionStore } from './actions';
-import { applySuggestion, discoverRequest, interestPreview, outcomes } from './discover';
+import { latest } from './followUp';
+import { reviewQuestion } from './discoveryReview';
+import { memoryCommand } from './memory';
+import { applySuggestion, discoverRequest, reviewInterests, nextStep, outcomes } from './discover';
 import { type Claim, TurnConflict, type TurnJournal } from './turnJournal';
 import { Refusal, turnContext, type AttachmentServices } from './turnContext';
 import { saveTurn } from './turnStorage';
@@ -47,7 +50,7 @@ function summary({ sessionId, updatedAt, expiresAt, messages }: ChatSession) {
 }
 
 function localAnswer(reply: string): Awaited<ReturnType<OneHookAgent['run']>> {
-  return { answer: { reply, mood: 'Neutral' }, calls: 0, contextUsed: {
+  return { step: undefined, answer: { reply, mood: 'Neutral' }, calls: 0, contextUsed: {
     profile: false, match: false, messageHistory: false, messageCount: 0, chatSession: false, sessionMessageCount: 0,
   } };
 }
@@ -55,7 +58,7 @@ function localAnswer(reply: string): Awaited<ReturnType<OneHookAgent['run']>> {
 export async function runTurn(
   config: ContextualFeatureConfig,
   services: TurnServices,
-  agent: Pick<OneHookAgent, 'run'>,
+  agent: Pick<OneHookAgent, 'run'> & Partial<Pick<OneHookAgent, 'classifyInterests'>>,
   { input, plan, subject, requestId, memberToken, retryable, progress }: Turn,
 ): Promise<Answer> {
   const urgent = urgentSupport(input.message);
@@ -99,7 +102,7 @@ export async function runTurn(
           || ((receipt.contextUsed.messageHistory || input.attachmentCertificates) && !match?.messageHistoryAllowed)) {
           throw new TurnConflict('TURN_ALREADY_COMPLETED');
         }
-        return { ...receipt, requestId, session: summary(session), reply: previous.content, mood: previous.mood ?? 'Neutral',
+        return { ...receipt, requestId, ...(previous.nextStep && { nextStep: previous.nextStep }), session: summary(session), reply: previous.content, mood: previous.mood ?? 'Neutral',
           ...(suggestionStatus && { matchSuggestion: { status: suggestionStatus, reasoning: discoverRequest(input)?.reasoning ?? 'You confirmed this Discover preference.' } }),
         };
       }
@@ -112,11 +115,14 @@ export async function runTurn(
     if ((input.contextRequestId || command) && !services.actions) throw new Refusal(503, 'ACTIONS_NOT_CONFIGURED');
     if (input.contextRequestId && !match?.messageHistoryAllowed) throw new Refusal(403, 'MESSAGE_CONTEXT_NOT_ALLOWED');
     const personal = !input.matchId && !input.contextRequestId && !input.attachmentIds.length;
+    const prior = latest(session?.messages ?? []);
     const reply = await memberControl(input, subject, plan, session, services, memberToken);
     if (reply) {
       committed = true;
       const { answer, contextUsed } = localAnswer(reply);
-      const result = { reply, mood: answer.mood, contextUsed, requestId, plan };
+      const options = personal && reviewQuestion.test(input.message) ? nextStep('review', { replies: ['Find a match', 'Is matching optional?'] })
+        : personal && memoryCommand(input.message) ? nextStep('memory', { replies: ['Show my memory', 'Preview my saved interests for Discover'] }) : undefined;
+      const result = { reply, mood: answer.mood, contextUsed, requestId, plan, ...(options && { nextStep: options }) };
       await claim?.finish(result);
       return result;
     }
@@ -131,15 +137,24 @@ export async function runTurn(
     if (input.contextRequestId) await services.actions!.resume(subject, input, verifiedMessageCount);
     const start = performance.now();
     const preferences = await memory;
-    const preview = personal && !requested && !command ? interestPreview(input, preferences?.interests) : {};
-    const suggestion = requested ?? preview.suggestion;
-    const { answer, contextUsed, calls } = command ? localAnswer('Cancelled. Discover is unchanged.')
-      : preview.guidance ? localAnswer(preview.guidance) : suggestion ? localAnswer('') : await agent.run({
+    const preview = personal && !command
+      ? await reviewInterests(input.message, prior, preferences?.interests, agent.classifyInterests?.bind(agent)) : undefined;
+    const suggestion = preview?.suggestion;
+    if (personal && !command && prior?.code && prior.code !== preview?.step?.code) {
+      await services.actions?.discard(subject, input.sessionId, prior.code);
+    }
+    const { answer, contextUsed, calls, step } = command ? localAnswer('Cancelled. Discover is unchanged.')
+      : preview?.guidance ? localAnswer(preview.guidance) : suggestion ? localAnswer('') : await agent.run({
       preferences, progress,
       input, match, excerpts, attachments: promptAttachments,
       history: session && sessionPolicy ? session.messages.slice(-(sessionPolicy.maxMessages - sessionPolicy.maxMessages % 2)) : [],
       contextLimit: config.contextRequestMaxMessages,
     });
+    let options = preview?.step ?? step;
+    if (preview?.usedHistory) {
+      contextUsed.chatSession = true;
+      contextUsed.sessionMessageCount = 2;
+    }
     const { matchSuggestion: proposed, needsMoreContext, contextRequest, ...text } = answer;
     let outcome: Pick<Answer, 'matchSuggestion'> = {};
     if (command) {
@@ -160,11 +175,13 @@ export async function runTurn(
         const mode = await services.suggestionRecorder?.mode?.(subject).catch(() => undefined);
         if (!mode || mode.status !== 'ON' || !services.actions) {
           const status = mode && mode.status !== 'ON' ? 'MATCHING_OFF' : 'UNAVAILABLE';
+          options = nextStep('review', { replies: ['Review my matches'] });
           text.reply = status === 'UNAVAILABLE' ? 'Discover is unavailable. Nothing has changed.' : outcomes[status];
           outcome = { matchSuggestion: { status, reasoning: suggestion.reasoning } };
         } else {
           const id = input.persistSession ? input.sessionId ?? requestId : undefined;
           const code = await services.actions.propose(subject, id, suggestion, mode.generation);
+          options = nextStep('discover', { topics: preview!.step!.topics!, code });
           text.reply = suggestion.reasoning + ' Replace your current Discover preference with this one? Nothing has changed yet.\n\nReply “Confirm ' + code + '” or “Cancel ' + code + '” in this chat within five minutes.';
         }
       }
@@ -178,14 +195,16 @@ export async function runTurn(
       && await services.memory?.due(subject).catch(() => false)) {
       text.reply += '\n\nReady for your weekly check-in? Say “Weekly check-in” to start or “Disable weekly check-ins” to stop reminders.';
     }
+    if (needsMoreContext) options = undefined;
     answer.reply = text.reply;
-    console.info('Agent response', { calls, durationMs: Math.round(performance.now() - start), resumed: !!input.contextRequestId });
+    console.info('Agent response', { calls: calls + (preview?.calls ?? 0), durationMs: Math.round(performance.now() - start), resumed: !!input.contextRequestId });
     if (sessionPolicy && !needsMoreContext) progress?.('saving');
     const { storedSession, evictedSessionIds } = await saveTurn(store, services.attachments?.store,
-      subject, requestId, input, sessionPolicy, answer, attachments);
+      subject, requestId, input, sessionPolicy, answer, attachments, options);
     committed = true;
     const result: Answer = {
       ...text, ...outcome, contextUsed, requestId, plan,
+      ...(options && { nextStep: options }),
       ...(needsMoreContext && contextRequest && { needsMoreContext, contextRequest: { ...contextRequest, requestId } }),
       ...(remainingMessages !== undefined && { remainingMessages }),
       ...(storedSession && { session: summary(storedSession) }),

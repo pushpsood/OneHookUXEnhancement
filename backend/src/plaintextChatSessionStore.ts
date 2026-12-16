@@ -152,6 +152,9 @@ function parseSession(value: unknown): ChatSession {
       createdAt: new Date(candidate.createdAt).toISOString(),
       exchangeId: candidate.exchangeId,
       ...mood,
+      ...(candidate.role === 'assistant' && isRecord(candidate.nextStep) && typeof candidate.nextStep.kind === 'string'
+        && typeof candidate.nextStep.expiresAt === 'string' && Date.parse(candidate.nextStep.expiresAt) > Date.now()
+        ? { nextStep: candidate.nextStep as unknown as NonNullable<ChatSessionMessage['nextStep']> } : {}),
       ...(attachments && attachments.length > 0 ? { attachments } : {}),
     };
   });
@@ -404,6 +407,7 @@ export class PlaintextChatSessionStore {
     assistantMessage: string;
     /** The mood of the assistant turn, stored with it so a reopened session shows it. */
     assistantMood?: Mood;
+    nextStep?: NonNullable<ChatSessionMessage['nextStep']>;
     /** Files sent with the user turn. */
     userAttachments?: StoredAttachmentRef[];
     policy: ChatSessionPlanPolicy;
@@ -442,6 +446,7 @@ export class PlaintextChatSessionStore {
             content: input.assistantMessage,
             createdAt: now,
             exchangeId: input.exchangeId,
+            ...(input.nextStep && { nextStep: input.nextStep }),
             ...(input.assistantMood ? { mood: input.assistantMood } : {}),
           },
         ];
