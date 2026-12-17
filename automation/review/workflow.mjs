@@ -7,6 +7,23 @@ export async function reconcile(io, state) {
   const { pr, reviews } = await io.snapshot();
   const b = { ...io.binding, head: state.head };
   const decision = decide(b, pr, reviews);
+  if (
+    decision === 'blocked' &&
+    !pr.merged &&
+    pr.state === 'open' &&
+    io.refresh &&
+    /^[a-f0-9]{40}$/.test(pr.base?.sha) &&
+    pr.base.sha !== b.base &&
+    ['approved', 'waiting'].includes(decide({ ...b, base: pr.base.sha }, pr, reviews))
+  ) {
+    const head = await io.refresh(state.head, pr.base.sha);
+    if (!head) return 'manual revision needed';
+    io.binding.base = pr.base.sha;
+    state.head = head;
+    delete state.proof;
+    await io.save();
+    return 'revision posted';
+  }
   if (decision === 'changes' && !pr.merged) {
     const requested = latestReviews(b, reviews).filter(
       (r) => r.state === 'CHANGES_REQUESTED' && r.commit_id === state.head,
@@ -31,6 +48,7 @@ export async function reconcile(io, state) {
     if (!green) return 'validation pending or failed';
     if (decision === 'waiting') return decision;
     if (state.merge) return 'waiting for merge event';
+    if (io.intakeReady && !(await io.intakeReady(b.base))) return 'waiting for feedback intake on main';
     const current = await io.snapshot();
     if (decide(b, current.pr, current.reviews) !== 'approved') return 'review changed';
     state.merge = await io.merge(state.head);

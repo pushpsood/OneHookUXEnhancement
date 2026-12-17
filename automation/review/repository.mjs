@@ -1,9 +1,58 @@
-import { buildCandidate, commit, inspectSource, politeTest, suggest } from './proposal.mjs';
+import { buildCandidate, commit, inspectSource, politeTest, sources, suggest } from './proposal.mjs';
+import { editable } from './policy.mjs';
 import { external } from './revision.mjs';
 
 export function repository(gh, azure, s, save, live) {
   const b = s.binding;
   return {
+    async intakeReady(base) {
+      const file = await gh('contents/backend/src/feedback/functions.ts?ref=' + base);
+      return (
+        file.type === 'file' &&
+        file.encoding === 'base64' &&
+        Buffer.from(file.content, 'base64').toString('utf8').includes('/review-events')
+      );
+    },
+    // Reapply only the already-reviewed file delta. Never resolve a conflict or
+    // update main here. The resulting branch head requires fresh proof and approval.
+    async refresh(head, base) {
+      if (!/^codex\/mr-feedback-[a-f0-9]{20}(-retry-[12])?$/.test(b.branch)) return;
+      const trees = await Promise.all(
+        [b.base, head, base].map((sha) => gh('git/trees/' + sha + '?recursive=1')),
+      );
+      if (trees.some((t) => t.truncated)) return;
+      const [old, proposal, current] = trees.map(
+        (t) => new Map(t.tree.filter((x) => x.type !== 'tree').map((x) => [x.path, x])),
+      );
+      const test = 'backend/src/__tests__/feedback_' + s.report.key.slice(0, 20) + '.test.ts';
+      if (old.has(test) || current.has(test) || !proposal.has(test)) return;
+      const same = (a, b) => a?.mode === b?.mode && a?.sha === b?.sha;
+      const tree = [];
+      for (const path of new Set([...old.keys(), ...proposal.keys()])) {
+        const file = proposal.get(path);
+        if (same(file, old.get(path))) continue;
+        if (file?.mode !== '100644' || file.type !== 'blob' || !same(old.get(path), current.get(path)))
+          return;
+        if (
+          path !== test &&
+          (!old.has(path) || !sources(b.scenario).includes(path) || !editable.includes(path))
+        )
+          return;
+        tree.push({ path, mode: '100644', type: 'blob', sha: file.sha });
+      }
+      if (tree.length < 2 || !(await live()) || (await gh('commits/main')).sha !== base) return;
+      const parent = await gh('git/commits/' + base);
+      const merged = await gh('git/trees', 'POST', { base_tree: parent.tree.sha, tree });
+      const next = await gh('git/commits', 'POST', {
+        message: 'Revalidate the original feedback change against current main',
+        parents: [head, base],
+        tree: merged.sha,
+      });
+      s.prepared = { from: head, to: next.sha, base };
+      await save();
+      await gh('git/refs/heads/' + b.branch, 'PATCH', { sha: next.sha, force: false });
+      return next.sha;
+    },
     async propose(c) {
       if (!s.proposal) {
         const base = await gh('commits/main');

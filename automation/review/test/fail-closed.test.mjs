@@ -82,3 +82,84 @@ test('no resolution after a different merge, closure without merge, or unapprove
     );
   }
 });
+
+test('a new main requires independent proof and fresh review before it can ship', async () => {
+  const base = 'd'.repeat(40);
+  const state = { head, proof: 11 };
+  const b = { ...binding };
+  let approved = head,
+    intake = false;
+  const io = {
+    binding: b,
+    snapshot: async () => ({
+      pr: { ...pr, head: { ...pr.head, sha: state.head }, base: { ...pr.base, sha: base } },
+      reviews: [{ ...correction, state: 'APPROVED', commit_id: approved }],
+    }),
+    validated: async () => true,
+    refresh: async (sha, target) => {
+      assert.equal(sha, head);
+      assert.equal(target, base);
+      return next;
+    },
+    intakeReady: async () => intake,
+    merge: async () => 'e'.repeat(40),
+    save: async () => {},
+  };
+  assert.equal(await reconcile(io, state), 'revision posted');
+  assert.equal(state.head, next);
+  assert.equal(b.base, base);
+  assert.equal(state.proof, undefined);
+  assert.equal(await reconcile(io, state), 'waiting');
+  approved = next;
+  assert.equal(await reconcile(io, state), 'waiting for feedback intake on main');
+  assert.ok(!state.merge);
+  intake = true;
+  assert.equal(await reconcile(io, state), 'waiting for gamma');
+});
+
+test('refresh reuses identical file blobs only and refuses any overlap or branch widening', async () => {
+  const { repository } = await import('../repository.mjs');
+  const key = '4'.repeat(64);
+  const branch = 'codex/mr-feedback-' + key.slice(0, 20);
+  const base = 'd'.repeat(40);
+  const s = { binding: { ...binding, branch, scenario: 'discover' }, report: { key } };
+  const filename = 'backend/src/agent/discover.ts';
+  const regression = 'backend/src/__tests__/feedback_' + key.slice(0, 20) + '.test.ts';
+  const file = (path, sha) => ({ path, sha, type: 'blob', mode: '100644' });
+  const old = file(filename, 'old');
+  const changes = [file(filename, 'change'), file(regression, 'test')];
+  const trees = { [head]: changes, [binding.base]: [old], [base]: [file(filename, 'conflict')] };
+  let writes = 0;
+  const gh = async (path, method, body) => {
+    if (path.startsWith('git/trees/')) return { tree: trees[path.split('/')[2].split('?')[0]] };
+    if (path === 'commits/main') return { sha: base };
+    if (path === 'git/commits/' + base) return { tree: { sha: 'current-tree' } };
+    writes++;
+    if (path === 'git/trees') {
+      assert.deepEqual(body, { base_tree: 'current-tree', tree: changes });
+      return { sha: 'tree' };
+    }
+    if (path === 'git/commits') {
+      assert.deepEqual(body.parents, [head, base]);
+      return { sha: next };
+    }
+    assert.equal(path, 'git/refs/heads/' + branch);
+    assert.deepEqual(body, { sha: next, force: false });
+  };
+  const io = repository(
+    gh,
+    null,
+    s,
+    async () => {},
+    async () => true,
+  );
+  assert.equal(await io.refresh(head, base), undefined);
+  trees[base] = [old, file('README.md', 'updated')];
+  trees[head] = [...changes, file('pipelines/test.sh', 'tampered')];
+  assert.equal(await io.refresh(head, base), undefined);
+  assert.equal(writes, 0);
+  trees[head] = changes;
+  assert.equal(await io.refresh(head, base), next);
+  assert.equal(writes, 3);
+  assert.deepEqual(s.prepared, { from: head, to: next, base });
+});

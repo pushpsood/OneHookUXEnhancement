@@ -63,8 +63,11 @@ export async function advance(s, api) {
       }
     } else {
       const io = await api.adapters();
-      if (s.prepared && s.head === s.prepared.from && (await io.snapshot()).pr.head.sha === s.prepared.to)
+      if (s.prepared && s.head === s.prepared.from && (await io.snapshot()).pr.head.sha === s.prepared.to) {
         s.head = s.prepared.to;
+        if (s.prepared.base) s.binding.base = s.prepared.base;
+        delete s.proof;
+      }
       outcome = await route(c, s, io);
     }
   }
