@@ -1,0 +1,93 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
+
+export function validSignature(bytes, signature, secret) {
+  if (!secret || !/^sha256=[0-9a-f]{64}$/.test(signature ?? '')) return false;
+  const expected = createHmac('sha256', secret).update(bytes).digest();
+  return timingSafeEqual(expected, Buffer.from(signature.slice(7), 'hex'));
+}
+
+// Authoritative snapshots come from GitHub. A webhook is only a wake-up.
+export function latestReviews(binding, reviews) {
+  const latest = new Map();
+  for (const r of reviews) {
+    if (
+      r.user?.type !== 'User' ||
+      !binding.reviewers.includes(r.user.id) ||
+      !['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(r.state)
+    )
+      continue;
+    latest.set(r.user.id, r);
+  }
+  return [...latest.values()];
+}
+
+export function decide(b, pr, reviews) {
+  if (
+    pr.number !== b.pr ||
+    pr.draft ||
+    pr.user?.type !== 'Bot' ||
+    pr.user.id !== b.bot ||
+    pr.head?.repo?.id !== b.repo ||
+    pr.base?.repo?.id !== b.repo ||
+    pr.base.ref !== 'main' ||
+    pr.head.ref !== b.branch ||
+    pr.head.sha !== b.head ||
+    !/^[a-f0-9]{40}$/.test(b.head) ||
+    (!pr.merged && pr.base.sha !== b.base)
+  )
+    return 'blocked';
+  if (pr.state === 'closed' && !pr.merged) return 'closed';
+  const latest = latestReviews(b, reviews);
+  if (latest.some((r) => r.state === 'CHANGES_REQUESTED')) return 'changes';
+  if (!latest.some((r) => r.state === 'APPROVED' && r.commit_id === b.head)) return 'waiting';
+  return pr.merged ? 'merged' : 'approved';
+}
+
+export async function checksOK(checks, sha, azurePassed, annotations) {
+  if (!azurePassed) return false;
+  for (const c of checks) {
+    if (c.head_sha !== sha || c.status !== 'completed') return false;
+    if (c.conclusion === 'success') continue;
+    if (c.app?.id !== 15368 || c.name !== 'sdk' || c.conclusion !== 'failure') return false;
+    const reasons = await annotations(c.id);
+    if (
+      reasons.length !== 1 ||
+      reasons[0].message !== 'The job was not started because your account is locked due to a billing issue.'
+    )
+      return false;
+  }
+  return true;
+}
+
+// Never apply a model-generated diff using a shell. Review edits can touch
+// only specific source and test files already present in the pinned commit.
+export const editable = [
+  'backend/src/agent/discover.ts',
+  'backend/src/agent/runTurn.ts',
+  'backend/src/__tests__/agent.test.ts',
+  'backend/src/__tests__/e2e/mrOneHookPro.test.ts',
+];
+export function planEdit(files, edits) {
+  if (!Array.isArray(edits) || !edits.length || edits.length > 5) throw Error('Manual revision needed');
+  const result = {};
+  for (const { path, before, after } of edits) {
+    if (
+      !editable.includes(path) ||
+      !Object.hasOwn(files, path) ||
+      typeof before !== 'string' ||
+      typeof after !== 'string' ||
+      before.trim().length < 8 ||
+      before.length > 2000 ||
+      after.length > 2400 ||
+      before === after ||
+      /\b(?:import|export|require|fetch|globalThis|process|eval|Function|child_process|WebSocket|XMLHttpRequest|Buffer|Deno)\b|https?:|node:|@ts-|\.skip\(|\.only\(|[\u0000\u202a-\u202e]/i.test(
+        after,
+      )
+    )
+      throw Error('Invalid revision');
+    const text = result[path] ?? files[path];
+    if (text.split(before).length !== 2) throw Error('Ambiguous edit');
+    result[path] = text.replace(before, () => after);
+  }
+  return result;
+}
