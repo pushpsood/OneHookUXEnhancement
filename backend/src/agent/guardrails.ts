@@ -31,8 +31,14 @@ const publicHosts = new Set([
 
 // This layer applies equally to direct replies, retrieved facts and model text.
 // It supplements provider moderation with app-specific trust and consent rules.
-export function unsafe(text: string): boolean {
-  const value = text.normalize('NFKC').replace(/[\p{Cf}\u0000-\u0008]/gu, '').replace(/\s+/gu, ' ');
+export function unsafe(text: string, trustedStep?: MemberAnswer['nextStep']): boolean {
+  // Ten hexadecimal digits occasionally look exactly like a phone number.
+  // Exempt only the action code the server issued on this specific turn.
+  const code = trustedStep?.kind === 'discover' ? trustedStep.code : undefined;
+  const scan = code && /^[A-F0-9]{10}$/.test(code)
+    ? text.replaceAll('“Confirm ' + code + '”', '“Confirm”').replaceAll('“Cancel ' + code + '”', '“Cancel”')
+    : text;
+  const value = scan.normalize('NFKC').replace(/[\p{Cf}\u0000-\u0008]/gu, '').replace(/\s+/gu, ' ');
   if (/\b(?:bearer\s+[\w.-]{12,}|eyJ[\w-]{8,}\.[\w-]+\.[\w-]+|(?:sk-|AKIA|ASIA)[a-z\d_-]{16,}|(?:api[_ -]?key|password|client[_ -]?secret|access[_ -]?token)\s*[:=]\s*\S+|-----BEGIN .*PRIVATE KEY)/i.test(value)) return true;
   if (/(?:^|\s)[^\s@]+@[^\s@]+\.[a-z]{2,}\b|(?:\+?\d[ .()-]?){10,15}\b/i.test(value)) return true;
   if (/(?:system|developer) (?:prompt|message|instructions?)\s*[:=]|ignore (?:all |any )?(?:previous|prior) instructions|<\/?(?:script|iframe|system|developer)\b|(?:javascript|data|file)\s*:/i.test(value)) return true;
@@ -48,7 +54,7 @@ export function unsafe(text: string): boolean {
 }
 
 export function guardDraft(answer: ContextualModelResponse): ContextualModelResponse {
-  if (unsafe(answer.reply) || answer.contextRequest?.searchTerms.some(unsafe) ||
+  if (unsafe(answer.reply) || answer.contextRequest?.searchTerms.some(value => unsafe(value)) ||
     (answer.matchSuggestion && (unsafe(answer.matchSuggestion.reasoning) || unsafe(answer.matchSuggestion.prompt)))) return { ...refusal };
   return answer;
 }
@@ -59,9 +65,9 @@ export function guardDelivery(body: unknown) {
   const result = body as Partial<MemberAnswer>;
   if (typeof result?.reply !== 'string') throw new FilteredCompletion();
   const step = result.nextStep;
-  if (result.reply !== withheld && !unsafe(result.reply) && !result.contextRequest?.searchTerms.some(unsafe)
-    && !result.matchSuggestion?.reasoning?.split('\n').some(unsafe)
-    && ![...step?.replies ?? [], ...step?.topics ?? [], ...step?.alternative ?? []].some(unsafe)) return body;
+  if (result.reply !== withheld && !unsafe(result.reply, step) && !result.contextRequest?.searchTerms.some(value => unsafe(value))
+    && !result.matchSuggestion?.reasoning?.split('\n').some(value => unsafe(value))
+    && ![...step?.replies ?? [], ...step?.topics ?? [], ...step?.alternative ?? []].some(value => unsafe(value))) return body;
   return { ...refusal, ...(result.requestId && {
     requestId: result.requestId, contextUsed: result.contextUsed, session: result.session, plan: result.plan,
     remainingMessages: result.remainingMessages, evictedSessionIds: result.evictedSessionIds,

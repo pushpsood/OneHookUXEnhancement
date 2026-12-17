@@ -208,7 +208,7 @@ export async function runTurn(
       text.reply += '\n\nReady for your weekly check-in? Say “Weekly check-in” to start or “Disable weekly check-ins” to stop reminders.';
     }
     if (needsMoreContext) options = undefined;
-    if (unsafe(text.reply)) {
+    if (unsafe(text.reply, options)) {
       text.reply = withheld;
       text.mood = 'Neutral';
       options = undefined;

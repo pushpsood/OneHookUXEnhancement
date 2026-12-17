@@ -235,7 +235,7 @@ export function createContextualRouter(
         const messages = session.messages
           .slice(-(policy.maxMessages - (policy.maxMessages % 2)))
           .map(({ role, content, createdAt, mood, attachments, nextStep }, index, turns) => ({
-            ...(role === 'assistant' && unsafe(content) ? { content: withheld } : {
+            ...(role === 'assistant' && unsafe(content, nextStep) ? { content: withheld } : {
               content, ...restoredFeedback(services.feedback, req.auth!.subject, !!session.matchId, turns, index),
               ...(nextStep && { nextStep }),
             }),

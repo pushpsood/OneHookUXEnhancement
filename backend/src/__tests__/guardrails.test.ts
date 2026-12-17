@@ -56,3 +56,14 @@ test('real HTTP SSE and JSON emit no unsafe fragments or provider annotations', 
     }
   }
 });
+
+test('only the exact server-issued Discover code may resemble a phone number', () => {
+  const nextStep = { code: '1234567890', kind: 'discover', expiresAt: new Date().toISOString() };
+  const reply = 'Reply “Confirm 1234567890” or “Cancel 1234567890” in this chat within five minutes.';
+  assert.ok(unsafe(reply));
+  assert.ok(unsafe(reply, { ...nextStep, code: '1234567891' }));
+  assert.ok(unsafe(reply + ' Also call 1234567890.', nextStep));
+  assert.equal(unsafe(reply, nextStep), false);
+  const answer = { reply, nextStep };
+  assert.equal(guardDelivery(answer), answer);
+});
