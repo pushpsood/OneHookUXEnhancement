@@ -5,6 +5,13 @@ trigger:
   paths:
     include: [automation/review/**]
 pr: none
+parameters:
+  - name: before
+    type: string
+    default: none
+  - name: after
+    type: string
+    default: none
 pool:
   vmImage: ubuntu-24.04
 steps:
@@ -20,5 +27,11 @@ steps:
         az bicep build --file "automation/review/$template.bicep" --stdout >/dev/null
       done
     displayName: Verify event handling, package the Function and compile both templates
+  - ${{ if ne(parameters.before, 'none') }}:
+    - bash: bash automation/review/reproduce.sh
+      env:
+        BEFORE: ${{ parameters.before }}
+        AFTER: ${{ parameters.after }}
+      displayName: Prove regression before and after the proposed edit
   - publish: $(Build.ArtifactStagingDirectory)
     artifact: gamma-review
