@@ -71,12 +71,7 @@ resource rule 'Microsoft.Insights/dataCollectionRules@2023-03-11' = if (gammaOnl
       {
         streams: [ 'Custom-MrOneHookTrace_CL' ]
         destinations: [ 'trace' ]
-        transformKql: '''source
-| where Service in ("api", "feedback") and Outcome in ("ok","failed","rejected","degraded","aborted")
-| where TraceId matches regex "^[a-f0-9]{32}$" and SpanId matches regex "^[a-f0-9]{16}$" and ParentId matches regex "^([a-f0-9]{16})?$"
-| where Operation matches regex "^[a-z][a-z0-9.]{1,47}$" and Fault matches regex "^[a-z0-9_.-]{0,48}$"
-| where Source matches regex "^([a-zA-Z0-9_-]{1,48}:[0-9]{1,6})?$" and Revision matches regex "^([a-f0-9]{40}|unknown)$"
-| project TimeGenerated, TraceId, SpanId, ParentId, Service, Revision, Operation, Outcome, Fault, Source, Status, DurationMs'''
+        transformKql: '''source'''
         outputStream: 'Custom-MrOneHookTrace_CL'
       }
     ]
@@ -94,3 +89,14 @@ resource ingestion 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for i
     principalId: id == api.id ? api.identity.principalId : worker.properties.principalId
   }
 }]
+
+// Azure control-plane ingestion failures only, scoped to this redacted stream.
+resource ingestionErrors 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = if (gammaOnly) {
+  name: 'mr-onehook-gamma-ingestion-errors'
+  scope: rule
+  properties: {
+    workspaceId: workspace.id
+    logAnalyticsDestinationType: 'Dedicated'
+    logs: [{ category: 'LogErrors', enabled: true }]
+  }
+}

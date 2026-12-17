@@ -1,0 +1,162 @@
+# Queued by the isolated review identity. No deployment or production credentials.
+trigger: none
+pr: none
+parameters:
+  - name: revision
+    type: string
+    default: unset
+  - name: suite
+    type: string
+    default: all
+    values: [all, simulator, android, warmup, exercise, probe]
+  - name: mobile
+    type: string
+    default: auto
+    values: [auto, hosted]
+  - name: journey
+    type: string
+    default: discover
+    values: [discover, both_please, datePlan, repair, checkIn, support, product, memory, commonGround, opener, files, general]
+variables:
+  - group: gamma-review-clients
+jobs:
+  - job: Route
+    pool:
+      vmImage: ubuntu-24.04
+    timeoutInMinutes: 12
+    steps:
+      - checkout: self
+        persistCredentials: false
+        fetchDepth: 1
+        fetchTags: false
+      - bash: node automation/review/mobile-route.mjs
+        name: selectPool
+        env:
+          SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+          MOBILE_MODE: ${{ parameters.mobile }}
+  - job: MacMobile
+    dependsOn: Route
+    condition: and(succeeded(), eq(dependencies.Route.outputs['selectPool.local'], 'true'))
+    timeoutInMinutes: 75
+    pool:
+      name: OneHook-Gamma-Mobile
+      demands:
+        - Agent.Name -equals OneHook-Mac-Gamma
+        - OH_GAMMA_MOBILE -equals 1
+    steps:
+      - checkout: self
+        persistCredentials: false
+        fetchDepth: 1
+        fetchTags: false
+        clean: true
+      - ${{ if eq(parameters.suite, 'probe') }}:
+        - bash: bash automation/review/mac-probe.sh
+          displayName: Check isolated mobile toolchains
+        - bash: python3 automation/review/mac-simulator.py boot
+          displayName: Reuse the dedicated simulator
+      - ${{ else }}:
+        - template: mac-steps.yml
+          parameters:
+            revision: ${{ parameters.revision }}
+            suite: ${{ parameters.suite }}
+            journey: ${{ parameters.journey }}
+  - ${{ if eq(parameters.suite, 'probe') }}:
+    - job: CloudProbe
+      dependsOn: Route
+      condition: and(succeeded(), ne(dependencies.Route.outputs['selectPool.local'], 'true'))
+      pool:
+        vmImage: ubuntu-24.04
+      steps:
+        - checkout: none
+        - bash: echo 'Microsoft-hosted fallback available'
+  - ${{ each platform in split('Web,Android,iOS,BuildSimulator', ',') }}:
+    - job: ${{ platform }}
+      timeoutInMinutes: 55
+      ${{ if eq(platform, 'iOS') }}:
+        dependsOn: BuildSimulator
+        condition: and(not(canceled()), eq(dependencies.BuildSimulator.result, 'Succeeded'), ne('${{ parameters.suite }}', 'warmup'))
+      ${{ if eq(platform, 'Web') }}:
+        dependsOn: Route
+        condition: and(succeeded(), in('${{ parameters.suite }}', 'all', 'exercise'))
+      ${{ if in(platform, 'Android', 'BuildSimulator') }}:
+        dependsOn: [Route, MacMobile]
+        condition: |
+          and(not(canceled()), eq(dependencies.Route.result, 'Succeeded'),
+              ne('${{ parameters.suite }}', 'probe'),
+              or(in('${{ parameters.suite }}','all','exercise'),
+                 and(eq('${{ platform }}','BuildSimulator'), in('${{ parameters.suite }}','simulator','warmup')),
+                 and(eq('${{ platform }}','Android'), eq('${{ parameters.suite }}','android'))),
+              or(eq(dependencies.Route.outputs['selectPool.local'], 'false'),
+                 and(eq(dependencies.MacMobile.result, 'Succeeded'),
+                     eq(dependencies.MacMobile.outputs['capacity.fallback'], 'true'))))
+      pool:
+        ${{ if in(platform, 'iOS', 'BuildSimulator') }}:
+          vmImage: macOS-26
+        ${{ else }}:
+          vmImage: ubuntu-24.04
+      steps:
+        - checkout: self
+          persistCredentials: false
+          fetchDepth: 1
+          fetchTags: false
+        - task: NodeTool@0
+          inputs:
+            versionSpec: '24.x'
+        - ${{ if in(platform, 'iOS', 'BuildSimulator') }}:
+          - bash: |
+              set -euo pipefail
+              echo "##vso[task.setvariable variable=toolchain]$(uname -m)-$(xcodebuild -version | awk '/Build version/{print $3}')"
+            displayName: Identify simulator toolchain
+          # Only build products. The synthetic account and tokens stay outside this path.
+          # The script contains the exact SHA-256 pins for both protected source bundles.
+          - task: Cache@2
+            inputs:
+              key: '"ios-products-v1" | "$(toolchain)" | automation/review/test-client.sh | automation/review/exercise.py'
+              path: $(Agent.TempDirectory)/xcode/Build/Products
+              cacheHitVar: IOS_READY
+            displayName: Restore pinned simulator binaries
+        - ${{ if ne(platform, 'iOS') }}:
+          - task: DownloadSecureFile@1
+            name: tests
+            inputs:
+              secureFile: oh-checks.tgz
+          - ${{ if ne(platform, 'Web') }}:
+            - task: DownloadSecureFile@1
+              name: first
+              inputs:
+                secureFile: oh-clients-f3e54a9-aa
+            - task: DownloadSecureFile@1
+              name: second
+              inputs:
+                secureFile: oh-clients-f3e54a9-ab
+          - bash: bash automation/review/test-client.sh prepare ${{ platform }}
+            displayName: Prepare pinned client sources and test code
+            condition: and(succeeded(), ne(variables['IOS_READY'], 'true'))
+            env:
+              CHECKS: $(tests.secureFilePath)
+              ${{ if ne(platform, 'Web') }}:
+                FIRST: $(first.secureFilePath)
+                SECOND: $(second.secureFilePath)
+        - ${{ if eq(platform, 'iOS') }}:
+          - bash: |
+              set -euo pipefail
+              test "$(IOS_READY)" = true
+              python3 automation/review/test-ios.py boot
+            displayName: Wait for iOS Simulator to finish booting before login
+        - ${{ if ne(platform, 'BuildSimulator') }}:
+          - bash: node automation/review/login.mjs
+            displayName: Sign in to the synthetic gamma account
+            env:
+              GAMMA_CLIENT: $(GAMMA_CLIENT)
+              GAMMA_ACCOUNT: $(GAMMA_ACCOUNT)
+              GAMMA_LOGIN: $(GAMMA_LOGIN)
+              EXPECT_REVISION: ${{ parameters.revision }}
+          - bash: bash automation/review/test-client.sh run ${{ platform }}
+            displayName: Verify ${{ platform }} Discover refinement
+            env:
+              OH_EXERCISE: ${{ parameters.suite }}
+              OH_JOURNEY: ${{ parameters.journey }}
+              EXPECT_REVISION: ${{ parameters.revision }}
+          - bash: rm -f "$AGENT_TEMPDIRECTORY/qa.json"
+            displayName: Remove ephemeral gamma credentials
+            condition: always()

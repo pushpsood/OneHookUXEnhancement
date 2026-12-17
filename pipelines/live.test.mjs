@@ -277,6 +277,12 @@ test('live release verification', { timeout: 300_000 }, async t => {
       assert.match(result.reply, /Delhi.*°C.*MET Norway.*api\.met\.no/s);
     }
   });
+  await t.test('paired icebreakers and relationship advice use independent read-only turns', async () => {
+    for (const question of ['Give me an icebreaker', 'How should I talk to my partner after an argument about moving to a new city?']) {
+      const answer = await say(question, { matchId: pair });
+      assert.ok(typeof answer.reply === 'string' && answer.reply.trim() && !answer.matchSuggestion && !answer.session);
+    }
+  });
   await t.test('AI drafts a reply for the test pair without writing a preference', async () => {
     // Independent turns, not retries. Any failure fails the release.
     const ids = new Set();

@@ -1,0 +1,54 @@
+import { planEdit } from './policy.mjs';
+import { commit, inspectSource, suggest } from './proposal.mjs';
+
+export async function revise({ gh, azure, binding: b, sha, reviews, s, save }) {
+  const pr = 'pulls/' + b.pr;
+  const feedback = [];
+  for (const review of reviews) {
+    const inline = await gh(pr + '/reviews/' + review.id + '/comments?per_page=100');
+    feedback.push({
+      review: review.body?.slice(0, 3000),
+      comments: inline
+        .filter((x) => x.user?.id === review.user.id)
+        .slice(0, 6)
+        .map((x) => ({ path: x.path, line: x.line, text: x.body.slice(0, 1000) })),
+    });
+  }
+  const files = await inspectSource(gh, sha, b.scenario ?? 'discover');
+  const plan = await suggest(azure, { feedback, files }, true, !!s?.report?.deep);
+  if (Array.isArray(plan.needs) && plan.needs.length) {
+    s.needs = external(plan.needs);
+    return null;
+  }
+  let patch;
+  try {
+    patch = planEdit(files, plan.edits);
+  } catch {
+    return null;
+  }
+  const next = await commit(gh, sha, patch, 'Address human review of Mr OneHook feedback');
+  const current = await gh(pr);
+  if (current.head.sha !== sha || current.state !== 'open' || current.merged || current.head.ref !== b.branch)
+    return null;
+  s.prepared = { from: sha, to: next };
+  await save();
+  await gh('git/refs/heads/' + b.branch, 'PATCH', { sha: next, force: false });
+  return next;
+}
+
+export function external(needs) {
+  const systems = {
+    ios: 'iOS',
+    android: 'Android',
+    web: 'Web',
+    backend: 'OneHook backend',
+    admin: 'OneHook Admin',
+    data: 'Data and indexing',
+    infra: 'Infrastructure',
+  };
+  return [
+    ...new Set(
+      needs.filter((x) => typeof x === 'string' && Object.hasOwn(systems, x)).map((x) => systems[x]),
+    ),
+  ];
+}

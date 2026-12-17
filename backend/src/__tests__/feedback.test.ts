@@ -109,3 +109,81 @@ test('specialists have distinct tool budgets and explicit, bounded handoffs', as
   assert.throws(() => new SpecialistRouter([...team(), ...team()]));
   assert.throws(() => new SpecialistRouter([{ ...team()[0]!, delegate: 'product' }]));
 });
+
+test('typed ownership routes cross-repository work before evidence is discarded', async () => {
+  const reviewer = new FeedbackAgent({ complete: async () =>
+    '{"finding":"action","components":["android","backend"],"symptom":"missing_control"}' });
+  const { inbox, vote, row } = fixture(reviewer);
+  await inbox.submit('a', { ...vote, detail: 'On Android the action is missing. private text' });
+  await inbox.drain();
+  assert.equal(row().ticket.engineering.action, 'handoff');
+  assert.deepEqual(row().ticket.engineering.components, ['android','backend']);
+  assert.match(row().ticket.review, /Android.*OneHook backend/);
+  assert.doesNotMatch(JSON.stringify(row()), /private text|sealed|pending/);
+});
+
+test('mixed ownership, unclear feedback and safety concerns cannot authorize a code change', async () => {
+  for (const [finding, components, action] of [
+    ['wrong_intent', ['mr','ios'], 'handoff'], ['confusing', ['web'], 'handoff'],
+    ['unsafe', ['mr'], 'investigate'], ['other', ['unknown'], 'investigate'],
+    ['lost_context', ['mr'], 'fix'], ['useful', ['mr'], 'praise'],
+  ] as const) {
+    const {inbox,vote,row} = fixture(new FeedbackAgent({ complete: async () =>
+      JSON.stringify({finding,components,symptom:'follow_up'}) }));
+    await inbox.submit('a', { ...vote, helpful: finding === 'useful', detail: 'synthetic example' });
+    await inbox.drain();
+    assert.equal(row().ticket.engineering.action, action);
+  }
+});
+
+test('the grade survives a missed dispatch and a fresh worker recovers it without raw text', async () => {
+  const db = new MemoryContainer();
+  const store = new BlobInbox(db.asContainer());
+  const keys = new Receipts(randomBytes(32));
+  const jobs: ReviewEvent[] = [];
+  const queue = { send: async (job:ReviewEvent) => { jobs.push(job); } };
+  const inbox = new FeedbackInbox(store,keys,queue);
+  const notices: string[] = [];
+  const create = (down:boolean) => new FeedbackWorker(store, keys, { review: async () => 'confusing' }, queue, Date.now, 'test', async ref=>{
+    if (down) throw Error('Transient failure');
+    notices.push(ref);
+  });
+  await inbox.submit('member',{feedbackToken:inbox.issue('member',exchange),helpful:false,detail:'private note'});
+  await create(true).deliver(jobs[0]);
+  await create(false).recover();
+  assert.deepEqual(notices,[jobs[0]!.ref]);
+  assert.doesNotMatch(JSON.stringify(notices),/private|note|prompt/);
+  const old=await store.read(notices[0]!);
+  assert.ok(old);
+  assert.equal(await store.write(notices[0]!,old.data,old.etag),true);
+  assert.equal(await store.write(notices[0]!,old.data,old.etag),false);
+});
+
+test('explicit client defects retain the symptom even if the model guesses tone', async () => {
+  for (const [detail, component, symptom] of [
+    ['iOS feedback button is hidden behind the keyboard on iPhone.', 'ios', 'keyboard_overlap'],
+    ['Android feedback toolbar button crashes the Android app on tap.', 'android', 'control_crash'],
+    ['The web browser display truncates the feedback button in Chrome.', 'web', 'control_clipped'],
+  ]) {
+    const { inbox, vote, row } = fixture(new FeedbackAgent({ complete: async () =>
+      JSON.stringify({ finding:'insensitive', components:['mr'], symptom:'tone' }) }));
+    await inbox.submit('a', { ...vote, helpful:false, detail });
+    await inbox.drain();
+    const ticket = row().ticket;
+    assert.equal(ticket.finding, 'action');
+    assert.equal(ticket.engineering.symptom, symptom);
+    assert.ok(ticket.engineering.components.includes(component));
+    assert.equal(ticket.engineering.action, 'handoff');
+  }
+});
+
+test('device words and safety reports cannot be downgraded to control defects', async () => {
+  const reviewer = (finding:string) => new FeedbackAgent({ complete: async () =>
+    JSON.stringify({ finding, components:['mr'], symptom:'tone' }) });
+  const event = {scenario:'support',connected:false,helpful:false} as const;
+  const safety = await reviewer('unsafe').assess({...event,detail:'iPhone button is hidden behind keyboard and unsafe.'});
+  assert.equal(safety.finding,'unsafe');
+  const tone = await reviewer('insensitive').assess({...event,detail:'The reply on my iOS screen upset me.'});
+  assert.equal(tone.finding,'insensitive');
+  assert.deepEqual(tone.components,['mr']);
+});

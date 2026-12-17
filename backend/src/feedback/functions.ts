@@ -1,10 +1,12 @@
 import { monitor, job, span } from '../telemetry';
 import { app } from '@azure/functions';
 import { getBearerTokenProvider, ManagedIdentityCredential } from '@azure/identity';
+import { QueueClient } from '@azure/storage-queue';
 import { ContainerClient } from '@azure/storage-blob';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AzureOpenAI } from 'openai';
+import { OpenAI } from 'openai';
+import { DiagnosisAgent } from './diagnosis';
 import { AzureChatModel } from '../agent/model';
 import { BlobInbox } from './inbox';
 import { AzureReviewQueue, deliveryContext } from './queue';
@@ -28,14 +30,20 @@ async function initialize() {
   required('ReviewQueue__clientId');
   const container = new ContainerClient(required('FEEDBACK_CONTAINER_URL'), credential);
   const keys = await receiptKey(container, false);
-  const deployment = required('AZURE_OPENAI_DEPLOYMENT');
-  const client = new AzureOpenAI({
-    endpoint: required('AZURE_OPENAI_ENDPOINT'), deployment, apiVersion: '2024-02-15-preview',
-    azureADTokenProvider: getBearerTokenProvider(credential, 'https://cognitiveservices.azure.com/.default'),
+  const deployment = required('ONEHOOK_TRIAGE_MODEL');
+  if (deployment !== 'gpt-6-luna') throw Error('Unexpected triage model');
+  const client = new OpenAI({
+    baseURL: required('AZURE_OPENAI_ENDPOINT').replace(/\/$/, '') + '/openai/v1',
+    apiKey: getBearerTokenProvider(credential, 'https://cognitiveservices.azure.com/.default'),
+    maxRetries: 0,
   });
+  const diagnosis = new DiagnosisAgent(new AzureChatModel(client, 'gpt-6.2-sol'), new AzureChatModel(client, 'gpt-6.3-astra'));
   const agent = new FeedbackAgent(new AzureChatModel(client, deployment));
+  const engineering = new QueueClient('https://ohreviewgammaag8rob.queue.core.windows.net/review-events', credential);
   return new FeedbackWorker(new BlobInbox(container), keys, agent,
-    new AzureReviewQueue(required('FEEDBACK_QUEUE_ACCOUNT'), credential), Date.now, revision);
+    new AzureReviewQueue(required('FEEDBACK_QUEUE_ACCOUNT'), credential), Date.now, revision, async ref => {
+      await engineering.sendMessage(JSON.stringify({ kind:'intake', ref }), { abortSignal: AbortSignal.timeout(4000) });
+    }, diagnosis);
 }
 
 let active: Promise<FeedbackWorker> | undefined;

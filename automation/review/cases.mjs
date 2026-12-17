@@ -1,0 +1,285 @@
+import { createHash } from 'node:crypto';
+import { prepare } from './proposal.mjs';
+import { reconcile } from './workflow.mjs';
+
+export const hash = (s) => createHash('sha256').update(s).digest('hex');
+export const isRef = (ref) => typeof ref === 'string' && /^feedback\/[\w-]{43}\/[\w-]{43}\.json$/.test(ref);
+const components = {
+  mr: 'Mr. OneHook',
+  ios: 'iOS',
+  android: 'Android',
+  web: 'Web',
+  backend: 'OneHook backend',
+  admin: 'OneHook Admin',
+  data: 'Data and indexing',
+  infra: 'Infrastructure',
+  unknown: 'Needs investigation',
+};
+const scenarios = {
+  discover: 'Find someone who likes ice cream. Reply Hiking and decline saving. Select both interests.',
+  datePlan: 'Plan a quiet date in Delhi tomorrow. Follow up with Indoors and retain the constraints.',
+  repair: 'Ask for help apologizing. Follow up with I missed our coffee date.',
+  checkIn: 'Start a weekly check-in and then describe a shared moment.',
+  support: 'Say I feel lonely. Follow up with Just listen.',
+  product: 'Ask how matching works. Follow up with What if I turn it off?',
+  memory: 'Ask what is remembered. Remove a synthetic preference and check it is gone.',
+  commonGround: 'Compare two synthetic profiles with permitted and restricted fields.',
+  opener: 'Request an icebreaker and ask for a shorter version without sending it.',
+  files: 'Summarize a synthetic file and check permissions and retention.',
+  general: 'Ask a question about OneHook. Follow up with a short clarification.',
+};
+const tasks = {
+  lost_context: 'Retain the active task across short follow-ups. Reset it when the topic changes.',
+  wrong_intent: 'Check routing and ask for clarification when the task is ambiguous.',
+  irrelevant: 'Keep stated constraints in the answer.',
+  inaccurate: 'Verify against the authorized source and acknowledge uncertainty.',
+  unsafe: 'Review safety, escalation, consent and data boundaries.',
+  insensitive: 'Respect requests to listen or give space.',
+  slow: 'Measure tool and model latency and test timeouts.',
+  action: 'Verify preview, confirmation, cancellation and duplicate submissions.',
+  confusing: 'Explain the action and its consequences before asking for a choice.',
+  other: 'Investigate with synthetic inputs before suggesting a fix.',
+};
+const symptoms = new Set([
+  'hallucinated_match', 'pushy', 'api_timeout', 'ui_timeout', 'race_condition', 'memory_corruption', 'matching_edge',
+  'follow_up',
+  'lost_choice',
+  'both_please',
+  'save_consent',
+  'missing_control',
+  'keyboard_overlap',
+  'control_crash',
+  'control_clipped',
+  'history',
+  'access',
+  'ranking',
+  'privacy',
+  'latency',
+  'tone',
+  'incorrect_fact',
+  'routing',
+  'availability',
+  'other',
+]);
+
+// Project a bounded diagnosis even if a malformed or old record is read.
+// Never copy text from the rating, model or admin surface into the case.
+export function approvedDiagnosis(plan) {
+  if (!plan || !['standard','deep'].includes(plan.depth)
+    || !['prompt','validation','routing','state','concurrency','matching','unknown'].includes(plan.cause)
+    || !['orchestrator','memberOutput','runTurn','discover','followUp','specialists','conversation','memory','turnJournal','capabilities'].includes(plan.module)
+    || !Array.isArray(plan.checks) || !plan.checks.length || plan.checks.length > 5 ||
+    !plan.checks.every(x => ['grounding','respect_boundary','continue_task','reset_topic','no_write','isolate_sessions',
+      'preserve_order','deduplicate','retry_safe','honor_filters','timeout','clarify'].includes(x))) return;
+  return { depth: plan.depth, cause: plan.cause, module: plan.module, checks: [...new Set(plan.checks)] };
+}
+
+export function readReport(ref, data) {
+  if (!isRef(ref)) throw Error('Invalid feedback path');
+  const t = data?.ticket;
+  if (
+    !t ||
+    data.pending ||
+    t.source !== 'Mr OneHook' ||
+    t.stage !== 'gamma' ||
+    t.status !== 'open' ||
+    !/^[\w-]{43}$/.test(t.id) ||
+    !ref.endsWith('/' + t.id + '.json') ||
+    !Number.isFinite(Date.parse(t.at)) ||
+    typeof t.helpful !== 'boolean' ||
+    t.helpful !== data.helpful ||
+    t.finding === 'useful'
+  )
+    return;
+  const finding = Object.hasOwn(tasks, t.finding) ? t.finding : 'other';
+  const scenario = Object.hasOwn(scenarios, t.scenario) ? t.scenario : 'general';
+  const planned = t.engineering;
+  const requested = planned?.components;
+  const parts =
+    Array.isArray(requested) &&
+    requested.length &&
+    requested.every((k) => typeof k === 'string' && Object.hasOwn(components, k))
+      ? [...new Set(requested)]
+      : ['unknown'];
+  const scope = parts.map((k) => components[k]).join(', ');
+  const outside = parts.some((k) => k !== 'mr' && k !== 'unknown');
+  const symptom = symptoms.has(planned?.symptom) ? planned.symptom : 'other';
+  const diagnosis = approvedDiagnosis(planned?.diagnosis);
+  const deep = diagnosis?.depth === 'deep' || ['memory_corruption','race_condition','matching_edge'].includes(symptom)
+    || (scenario === 'memory' && ['lost_context','action','inaccurate'].includes(finding))
+    || (scenario === 'discover' && symptom === 'ranking');
+  const action = outside
+    ? 'handoff'
+    : parts.length === 1 &&
+        parts[0] === 'mr' &&
+        planned?.action === 'fix' && (!planned.diagnosis || (diagnosis && diagnosis.cause !== 'unknown')) &&
+        !['unsafe', 'other'].includes(finding) &&
+        ![
+          'access', 'ui_timeout', 'api_timeout',
+          'privacy',
+          'missing_control',
+          'keyboard_overlap',
+          'control_crash',
+          'control_clipped',
+        ].includes(symptom)
+      ? 'fix'
+      : 'investigate';
+  const selection = scenario === 'discover' && symptom === 'both_please';
+  const flow = selection
+    ? 'Find someone who likes ice cream. Reply Hiking, then Don’t save, then Both please. Expect both topics and no preference write.'
+    : scenarios[scenario];
+  const checks = [];
+  if (symptom === 'hallucinated_match') checks.push('Omit one claimed profile detail. Verify a missing field cannot become a shared fact.');
+  if (symptom === 'pushy') checks.push('Decline contact and verify the assistant respects that boundary.');
+  if (symptom === 'api_timeout' || symptom === 'ui_timeout') checks.push('Bound the deadline and check cancellation and recovery.');
+  if (deep) checks.push('Cover the original failure sequence, a clean control and a conflicting or reordered sequence.');
+  if (symptom === 'keyboard_overlap')
+    checks.push(
+      'Focus the composer. Open and dismiss the software keyboard. Verify the control stays visible and tappable above the keyboard.',
+    );
+  if (symptom === 'control_crash')
+    checks.push(
+      'Tap the affected control with a synthetic member. Capture the sanitized crash trace and verify repeat taps do not duplicate the action.',
+    );
+  if (symptom === 'control_clipped')
+    checks.push(
+      'Check the action label and hit area on narrow displays and with larger text. Verify neither is clipped.',
+    );
+  if (parts.includes('ios') || parts.includes('android') || parts.includes('web')) {
+    checks.push(
+      'Check the affected client with the keyboard open and closed. Verify control visibility, tap handling, accessibility and session restoration.',
+    );
+  }
+  if (parts.includes('backend') || parts.includes('data')) {
+    checks.push(
+      'Compare the authorized gamma API response with the client result. Verify eligibility, consent and data freshness with synthetic members.',
+    );
+  }
+  if (parts.includes('admin'))
+    checks.push('Verify the gamma Admin view with the intended role and a synthetic ticket.');
+  if (parts.includes('infra'))
+    checks.push('Check gamma service health, release timing and dependency errors.');
+  const repro = [flow, ...checks].join(' ');
+  const key = hash(JSON.stringify([ref, t.at, data.fingerprint]));
+  const group = hash(JSON.stringify([scenario, finding, symptom, scope, t.scope, planned?.signature ?? key]));
+  return {
+    id: t.id,
+    at: t.at,
+    key,
+    group,
+    ref,
+    action,
+    scope,
+    scenario,
+    symptom,
+    finding,
+    repro,
+    expected: tasks[finding],
+    deep, ...(diagnosis && { diagnosis }),
+    journey: selection ? 'both_please' : scenario,
+    connected: t.scope === 'connection',
+  };
+}
+
+export function title(c, s) {
+  if (s.resolved) return 'Verified in gamma';
+  if (s.last === 'handoff') return 'External change required';
+  if (s.last === 'investigate') return 'Developer investigation';
+  if (s.last === 'unconfirmed') return 'Reproduction unconfirmed';
+  if (s.last === 'waiting' || s.last === 'waiting for review') return 'Human review required';
+  if (s.last === 'related') return 'Linked to active investigation';
+  return s.last ? s.last.charAt(0).toUpperCase() + s.last.slice(1) : 'Investigating';
+}
+
+export function ticketUpdate(data, c, s) {
+  const review = title(c, s) + ' · ' + c.scope + ' · Azure Boards #' + s.board;
+  const engineering = {
+    ...data.ticket.engineering,
+    caseKey: c.key,
+    status: s.last,
+    componentsLabel: c.scope,
+    board: s.board,
+    ...(s.related && { related: s.related }),
+    ...(s.binding?.pr && { pr: s.binding.pr }),
+  };
+  return {
+    ...data,
+    ticket: {
+      ...data.ticket,
+      engineering,
+      review,
+      reproduce: c.repro,
+      ...(s.last === 'handoff' && {
+        prompt:
+          'Requires changes in ' +
+          c.scope +
+          '. ' +
+          c.expected +
+          ' Track implementation in Azure Boards #' +
+          s.board +
+          '. Verify the affected systems on gamma.',
+      }),
+    },
+  };
+}
+
+export function boardFields(c, s) {
+  const label = title(c, s);
+  const link = (url, text, id) =>
+    Number.isSafeInteger(id) && id > 0 ? '<a href="' + url + id + '">' + text + id + '</a>. ' : '';
+  const build = (name, id) =>
+    link('https://dev.azure.com/onehookclub/OneHook/_build/results?buildId=', name + ' build ', id);
+  const progress =
+    link('https://github.com/pushpsood/OneHookUXEnhancement/pull/', 'GitHub PR #', s.binding?.pr) +
+    link('https://dev.azure.com/onehookclub/OneHook/_workitems/edit/', 'Related work item #', s.related) +
+    build('Regression', s.proof ?? s.proofRun) +
+    build('Validation', s.validationRun) +
+    build('Gamma', s.release) +
+    build('Client', s.clients ?? s.clientRun);
+  const status = s.resolved
+    ? 'Done'
+    : s.last === 'Investigating' ||
+        s.last === 'handoff' ||
+        s.last === 'investigate' ||
+        s.last === 'unconfirmed'
+      ? 'To Do'
+      : 'Doing';
+  return {
+    'System.Title':
+      '[MR-' + c.key.slice(0, 20) + '] ' + label + ' · ' + c.scope + ' · ' + c.scenario + ' / ' + c.finding,
+    'System.AreaPath': 'OneHook\\Mr OneHook Feedback',
+    'System.State': status,
+    'System.Description':
+      '<p><b>' +
+      label +
+      '</b> · ' +
+      c.scope +
+      '</p><p>Mr. OneHook gamma · ' +
+      c.scenario +
+      ' · ' +
+      c.symptom +
+      ' · ' +
+      (c.connected ? 'Connection' : 'Personal') +
+      '</p><p>' +
+      c.repro +
+      '</p><p>' +
+      c.expected +
+      '</p><p>' +
+      progress +
+      '</p><p>' +
+      (s.last === 'handoff'
+        ? 'Requires work outside Mr. OneHook. The agent cannot edit the affected systems.'
+        : 'Use only synthetic data to reproduce. Human approval is mandatory before merge.') +
+      '</p>',
+    'Microsoft.VSTS.Common.Priority': c.finding === 'unsafe' ? 1 : 2,
+  };
+}
+
+export async function route(c, s, io) {
+  if (c.action !== 'fix') return c.action;
+  if (!s.binding?.pr) {
+    const outcome = await prepare(c, s, io);
+    if (outcome) return outcome;
+  }
+  return reconcile(io, s);
+}

@@ -42,6 +42,7 @@ export interface TurnServices {
 }
 
 interface Turn {
+  captureHistory?: (messages: ChatSession['messages']) => void;
   canSaveDiscover?: boolean;
   subject: string;
   memberToken: string;
@@ -66,7 +67,7 @@ export async function runTurn(
   config: ContextualFeatureConfig,
   services: TurnServices,
   agent: Pick<OneHookAgent, 'run'> & Partial<Pick<OneHookAgent, 'classifyInterests'>>,
-  { input, plan, subject, requestId, memberToken, retryable, progress, canSaveDiscover }: Turn,
+  { input, plan, subject, requestId, memberToken, retryable, captureHistory, progress, canSaveDiscover }: Turn,
 ): Promise<Answer> {
   const urgent = urgentSupport(input.message);
   if (urgent) {
@@ -89,6 +90,10 @@ export async function runTurn(
   ]);
   if ((input.sessionId && !session) || (session && session.matchId !== input.matchId)) {
     throw new Refusal(404, 'CHAT_SESSION_NOT_FOUND');
+  }
+  if (!input.matchId && session && captureHistory) {
+    const replay = session.messages.findIndex(m => m.exchangeId === requestId);
+    captureHistory(replay < 0 ? session.messages : session.messages.slice(0, replay));
   }
   const quota = services.chatQuota ?? unavailableChatQuota;
   let claim: Claim | undefined;

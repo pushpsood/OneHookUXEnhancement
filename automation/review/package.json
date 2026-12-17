@@ -1,0 +1,14 @@
+{
+  "name": "onehook-gamma-review",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "functions.mjs",
+  "scripts": { "test": "node --test test/*.test.mjs" },
+  "dependencies": {
+    "@azure/functions": "4.17.1",
+    "@azure/identity": "4.13.1",
+    "@azure/storage-blob": "12.33.0",
+    "@azure/storage-queue": "12.32.0"
+  }
+}

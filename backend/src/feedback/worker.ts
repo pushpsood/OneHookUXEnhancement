@@ -1,3 +1,5 @@
+import type { DiagnosisAgent } from './diagnosis';
+import { stableReference } from '../plaintextChatSessionStore';
 import { recordError, span } from '../telemetry';
 import type { InboxStore } from './inbox';
 import type { Receipts } from './receipt';
@@ -7,7 +9,9 @@ import { report, type Evidence, type Reviewer } from './reviewer';
 export class FeedbackWorker {
   constructor(private readonly store: InboxStore, private readonly receipts: Receipts,
     private readonly reviewer: Reviewer, private readonly queue: ReviewQueue,
-    private readonly now: () => number = Date.now, private readonly revision = 'local') {}
+    private readonly now: () => number = Date.now, private readonly revision = 'local',
+    private readonly dispatch?: (ref:string) => Promise<void>,
+    private readonly diagnosis?: DiagnosisAgent) {}
 
   async deliver(raw: unknown, dequeueCount = 1) {
     const job = parseReview(raw);
@@ -29,7 +33,7 @@ export class FeedbackWorker {
       // the evidence for repair and let the host surface the failed delivery.
       throw Error('Feedback evidence unavailable');
     }
-    const leased = { ...pending, due: now + 30000, attempts: pending.attempts + 1 };
+    const leased = { ...pending, due: now + (this.diagnosis ? 60000 : 30000), attempts: pending.attempts + 1 };
     if (!await this.store.write(path, { ...current.data, pending: leased }, current.etag)) {
       // Unchanged state after a failed claim means storage is temporarily
       // locked. Let the host retry. A competing claim or deletion is settled.
@@ -39,8 +43,14 @@ export class FeedbackWorker {
     const claim = await this.store.read(path);
     if (!claim || claim.data.pending?.sealed !== leased.sealed || claim.data.pending.due !== leased.due) return;
 
-    let finding, fallback = false;
-    try { finding = await span('feedback.review', () => this.reviewer.review(event)); }
+    let finding, assessment, fallback = false;
+    try {
+      const outcome = await span('feedback.review', async () => {
+        const assessment = await this.reviewer.assess?.(event);
+        return { assessment, finding: assessment?.finding ?? await this.reviewer.review(event) };
+      });
+      ({ assessment, finding } = outcome);
+    }
     catch (error) {
       recordError(error, undefined, 'degraded');
       if (leased.attempts < 4 && now - leased.at < 3600000) {
@@ -54,10 +64,29 @@ export class FeedbackWorker {
       fallback = true;
       finding = 'other' as const;
     }
-    const ticket = report(path.split('/').at(-1)!.slice(0, -5), leased.at, event, finding, fallback);
+    const ticket = report(path.split('/').at(-1)!.slice(0, -5), leased.at, event, finding, fallback, assessment);
+    if (this.diagnosis && assessment && !event.helpful && ['fix', 'handoff'].includes(ticket.engineering.action)) {
+      const verdict = assessment;
+      try {
+        const plan = await span('feedback.diagnose', () => this.diagnosis!.inspect(event, verdict, ticket.prompt));
+        if (plan) ticket.engineering.diagnosis = plan;
+        if (ticket.engineering.action === 'fix' && (!plan || plan.cause === 'unknown')) ticket.engineering.action = 'investigate';
+      } catch (error) {
+        recordError(error, undefined, 'degraded');
+        if (ticket.engineering.action === 'fix') ticket.engineering.action = 'investigate';
+      }
+      if (ticket.engineering.action === 'investigate') ticket.review = 'needs human review';
+    }
+    // Exact duplicate evidence shares a private digest. Never deduplicate on a broad topic alone.
+    const signature = stableReference(JSON.stringify([event.connected,event.scenario,
+      event.prior, event.prompt?.trim().toLowerCase(),event.detail?.trim().toLowerCase(), event.answer?.trim().toLowerCase(),
+      !event.detail && !event.prompt ? ticket.id : undefined]));
     const { pending: _discard, ...rest } = claim.data;
     const delivery = { attempts: leased.attempts, dequeueCount, revision: this.revision };
-    if (await this.store.write(path, { ...rest, ticket, delivery }, claim.etag)) {
+    if (await this.store.write(path, { ...rest, ticket: {...ticket,engineering:{...ticket.engineering,signature}}, delivery }, claim.etag)) {
+      if (this.dispatch && ticket.engineering.action !== 'praise') {
+        try { await span('feedback.dispatch', () => this.dispatch!(path)); } catch (error) { recordError(error, undefined, 'degraded'); }
+      }
       console.info('Feedback ticket published', { ...delivery, delayMs: this.now() - leased.at });
     }
   }
@@ -70,7 +99,13 @@ export class FeedbackWorker {
     const batch: Promise<void>[] = [];
     for await (const path of this.store.due(cutoff)) {
       batch.push((async () => {
-        const pending = (await this.store.read(path))?.data.pending;
+        const current = (await this.store.read(path))?.data;
+        const pending = current?.pending;
+        if (!pending && current?.ticket?.status === 'open' && this.dispatch &&
+            current.ticket.engineering?.action !== 'praise' && current.ticket.finding !== 'useful') {
+          await this.dispatch(path);
+          return;
+        }
         if (!pending || pending.due > cutoff) return;
         await this.queue.send(eventFor(path, pending.sealed), pending.due);
         count++;

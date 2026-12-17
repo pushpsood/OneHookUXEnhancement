@@ -9,6 +9,7 @@ export interface Exchange {
   reply: string;
   connected: boolean;
   privateContext: boolean;
+  prior?: NonNullable<Evidence['prior']> | undefined;
   kind?: string | undefined;
 }
 export type Receipt = Omit<Evidence, 'helpful' | 'detail'> & { id: string; expires: number };
@@ -23,8 +24,17 @@ export class Receipts {
     const data: Receipt = {
       id: stableReference(JSON.stringify([subject, turn.requestId])), connected: turn.connected,
       scenario: scenario(turn.kind), expires: now + 86400_000,
-      ...(!turn.privateContext && !turn.connected && { prompt: clean(turn.question, 480), answer: clean(turn.reply, 720) }),
+      ...(!turn.privateContext && !turn.connected && {
+        prompt: clean(turn.question, 480), answer: clean(turn.reply, 720),
+        ...(turn.prior?.length && { prior: turn.prior.slice(-2).map(pair => ({
+          question: clean(pair.question, 200), reply: clean(pair.reply, 240),
+        })) }),
+      }),
     };
+    const proof = this.seal(subject, data);
+    // Preserve the existing wire size limit even for multibyte text.
+    if (proof.length <= 12000) return proof;
+    delete data.prior;
     return this.seal(subject, data);
   }
   seal(binding: string, data: object) {

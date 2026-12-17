@@ -1,0 +1,67 @@
+# Each platform gets a fresh sign-in and a live test on every run.
+parameters:
+  - name: suite
+    type: string
+  - name: journey
+    type: string
+  - name: revision
+    type: string
+steps:
+  - task: NodeTool@0
+    inputs:
+      versionSpec: '24.x'
+  - bash: bash automation/review/mac-probe.sh
+    displayName: Check isolated mobile toolchains
+  - bash: bash automation/review/mac-cache.sh capacity
+    name: capacity
+    env:
+      OH_EXERCISE: ${{ parameters.suite }}
+  - task: DownloadSecureFile@1
+    name: tests
+    inputs:
+      secureFile: oh-checks.tgz
+  - task: DownloadSecureFile@1
+    name: first
+    inputs:
+      secureFile: oh-clients-f3e54a9-aa
+  - task: DownloadSecureFile@1
+    name: second
+    inputs:
+      secureFile: oh-clients-f3e54a9-ab
+  - ${{ each platform in split('iOS,Android', ',') }}:
+    - ${{ if or(and(eq(platform, 'iOS'), ne(parameters.suite, 'android')), and(eq(platform, 'Android'), in(parameters.suite, 'all', 'exercise', 'android'))) }}:
+      - bash: bash automation/review/mac-cache.sh ${{ platform }}
+        displayName: Prepare reusable ${{ platform }} build
+        condition: and(succeeded(), eq(variables.localReady, 'true'))
+        env:
+          CHECKS: $(tests.secureFilePath)
+          FIRST: $(first.secureFilePath)
+          SECOND: $(second.secureFilePath)
+      - ${{ if ne(parameters.suite, 'warmup') }}:
+        - ${{ if eq(platform, 'iOS') }}:
+          - bash: python3 automation/review/mac-simulator.py boot
+            displayName: Reuse the dedicated simulator
+            condition: and(succeeded(), eq(variables.localReady, 'true'))
+        - bash: node automation/review/login.mjs
+          displayName: Sign in for ${{ platform }} with a fresh synthetic identity token
+          condition: and(succeeded(), eq(variables.localReady, 'true'))
+          env:
+            GAMMA_CLIENT: $(GAMMA_CLIENT)
+            GAMMA_ACCOUNT: $(GAMMA_ACCOUNT)
+            GAMMA_LOGIN: $(GAMMA_LOGIN)
+            EXPECT_REVISION: ${{ parameters.revision }}
+        - bash: bash automation/review/test-client.sh run ${{ platform }}
+          displayName: Verify ${{ platform }} Discover refinement
+          condition: and(succeeded(), eq(variables.localReady, 'true'))
+          env:
+            GRADLE_OPTS: -Dorg.gradle.workers.max=4
+            OH_EXERCISE: ${{ parameters.suite }}
+            OH_JOURNEY: ${{ parameters.journey }}
+            EXPECT_REVISION: ${{ parameters.revision }}
+        - bash: |
+            set -eu
+            cd "$AGENT_TEMPDIRECTORY"
+            if [[ -f qa.json ]]; then unlink qa.json; fi
+            for link in android checks; do if [[ -L "$link" ]]; then unlink "$link"; fi; done
+          displayName: Remove ephemeral ${{ platform }} credentials
+          condition: always()

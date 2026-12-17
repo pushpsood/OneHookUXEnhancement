@@ -3,7 +3,7 @@ import { portalAdmin, ReviewProblem, type AdminInbox } from './feedback/admin';
 import { restoredPlans } from './agent/restoredPlans';
 import { unsafeAssistant, withheld } from './agent/guardrails';
 import { InvalidVote } from './feedback/inbox';
-import { feedbackFields, restoredFeedback } from './feedback/turn';
+import { reviewHistory, feedbackFields, restoredFeedback } from './feedback/turn';
 import { isPaidSubscriptionTier } from 'onehook-api-client/membership';
 import { Router, type Request } from 'express';
 import type { AzureOpenAI } from 'openai';
@@ -134,15 +134,17 @@ export function createContextualRouter(
       try {
         const { plan } = await span('auth.plan', () => planOf(req));
         phase = 'turn';
+        let prior: ReturnType<typeof reviewHistory> = [];
         const result = await span('member.turn', () => runTurn(config, turnServices, agent, {
           // Profile search and saving use membership, independently of chat Pro.
+          ...(services.feedback && { captureHistory: messages => { prior = reviewHistory(messages); } }),
           canSaveDiscover: isPaidSubscriptionTier(req.auth!.membership),
           progress, subject: req.auth!.subject, requestId, plan, input, retryable: !!idempotencyKeyOf(req),
           memberToken: (req.headers.authorization ?? '').slice('Bearer '.length).trim(),
         }));
         phase = 'delivery';
         if (!result.needsMoreContext) Object.assign(result, feedbackFields(services.feedback, req.auth!.subject, {
-          requestId, question: input.message, reply: result.reply, connected: !!input.matchId,
+          requestId, prior, question: input.message, reply: result.reply, connected: !!input.matchId,
           privateContext: !!input.attachmentIds.length || !!input.contextRequestId || !!input.ephemeralMessageContext,
           kind: input.attachmentIds.length ? 'files' : result.nextStep?.kind,
         }));

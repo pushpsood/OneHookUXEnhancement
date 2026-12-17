@@ -17,7 +17,7 @@ const operations = [
   'feedback.initialize', 'feedback.admin', 'auth.verify', 'auth.plan', 'member.turn', 'member.context',
   'match.read', 'session.load', 'journal.begin', 'member.control', 'memory.read', 'quota.consume',
   'matching.review', 'matching.apply', 'agent.run', 'agent.route', 'agent.validate', 'agent.repair',
-  'product.search', 'product.refresh', 'forecast.fetch', 'model.call', 'model.decode', 'model.retry',
+  'product.search', 'product.refresh', 'forecast.fetch', 'model.call', 'model.sol', 'model.luna', 'model.astra', 'feedback.diagnose', 'feedback.dispatch', 'model.decode', 'model.retry',
   'model.fallback', 'session.save', 'onehook.sign', 'onehook.request', 'telemetry.loss',
   'storage.quota', 'storage.pro', 'storage.usage', 'storage.cleanup', 'matching.check', 'matching.write',
   'auth.keys', 'pro.notice.write', 'action.resume', 'action.consume', 'action.propose', 'action.pause', 'journal.finish', 'quota.release',

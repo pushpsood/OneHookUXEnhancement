@@ -1,0 +1,172 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import { decide, checksOK, validSignature, planEdit, deniedOperation } from '../policy.mjs';
+import { reconcile } from '../workflow.mjs';
+
+const sha = 'a'.repeat(40);
+const merge = 'b'.repeat(40);
+const owner = { id: 4, type: 'User' };
+const approve = { id: 33, commit_id: sha, user: owner, state: 'APPROVED' };
+const change = { ...approve, state: 'CHANGES_REQUESTED' };
+const binding = {
+  pr: 10,
+  branch: 'codex/test',
+  reviewers: [4],
+  bot: 15,
+  repo: 3,
+  head: sha,
+  base: 'c'.repeat(40),
+};
+const pr = {
+  number: 10,
+  user: { id: 15, type: 'Bot' },
+  state: 'open',
+  head: { sha, ref: binding.branch, repo: { id: 3 } },
+  base: { sha: binding.base, ref: 'main', repo: { id: 3 } },
+};
+const sdk = { name: 'sdk', app: { id: 15368 }, conclusion: 'failure', status: 'completed', head_sha: sha };
+const refused = { message: 'The job was not started because your account is locked due to a billing issue.' };
+
+test('only a signed unmodified body can wake the worker', () => {
+  const body = Buffer.from('{"a": 2}');
+  const mac = 'sha256=' + createHmac('sha256', 'key').update(body).digest('hex');
+  assert.ok(validSignature(body, mac, 'key'));
+  for (const sig of [mac + '00', null, '', 'sha1=ab', 'sha256=' + '0'.repeat(64)])
+    assert.ok(!validSignature(body, sig, 'key'));
+  assert.ok(!validSignature(Buffer.from('{"a":2}'), mac, 'key'));
+});
+
+test('only an authorized current human review can approve the paired branch', () => {
+  assert.equal(decide(binding, pr, [approve]), 'approved');
+  for (const review of [
+    [],
+    [{ ...approve, commit_id: merge }],
+    [{ ...approve, user: { id: 4, type: 'Bot' } }],
+    [{ ...approve, user: { id: 999, type: 'User' } }],
+    [approve, { ...approve, state: 'DISMISSED', id: 40 }],
+  ]) {
+    assert.notEqual(decide(binding, pr, review), 'approved');
+  }
+  for (const unsafe of [
+    { ...pr, draft: true },
+    { ...pr, base: { ...pr.base, ref: 'other' } },
+    { ...pr, head: { ...pr.head, repo: { id: 33 } } },
+    { ...pr, user: owner },
+    { ...pr, head: { ...pr.head, sha: merge } },
+  ])
+    assert.equal(decide(binding, unsafe, [approve]), 'blocked');
+  assert.equal(decide(binding, pr, [approve, { ...change, id: 41 }]), 'changes');
+  assert.equal(
+    decide({ ...binding, reviewers: [4, 5] }, pr, [{ ...change, user: { id: 5, type: 'User' } }, approve]),
+    'changes',
+  );
+});
+test('only verified GitHub billing refusals are waived after trusted equivalent Azure success', async () => {
+  const ok = async () => [refused];
+  assert.ok(await checksOK([sdk], sha, true, ok));
+  assert.ok(!(await checksOK([sdk], sha, false, ok)));
+  for (const record of [
+    { ...sdk, name: 'security' },
+    { ...sdk, app: { id: 123 } },
+    { ...sdk, status: 'in_progress' },
+    { ...sdk, head_sha: merge },
+  ])
+    assert.ok(!(await checksOK([record], sha, true, ok)));
+  for (const annotations of [[], [refused, { message: 'failed' }], [{ message: 'billing issue' }]])
+    assert.ok(!(await checksOK([sdk], sha, true, async () => annotations)));
+});
+test('review suggestions can only replace a unique literal in an authorized file', () => {
+  const file = 'backend/src/agent/discover.ts';
+  const edit = { path: file, before: 'specific target', after: 'specific change' };
+  const files = { [file]: 'test specific target.' };
+  assert.equal(planEdit(files, [edit])[file], 'test specific change.');
+  for (const bad of [
+    { ...edit, path: 'azure-pipelines.yml' },
+    { ...edit, path: '../secret' },
+    { ...edit, before: 'not there' },
+    { ...edit, after: 'require("node:child_process")' },
+  ])
+    assert.throws(() => planEdit(files, [bad]));
+  assert.throws(() => planEdit({ [file]: 'specific target specific target' }, [edit]));
+});
+
+function fixture(fields = {}) {
+  const calls = [];
+  const state = { head: sha };
+  const io = {
+    binding,
+    snapshot: async () => ({ pr, reviews: [approve] }),
+    validated: async () => true,
+    merge: async (s) => {
+      calls.push('merge ' + s);
+      return merge;
+    },
+    released: async () => 21,
+    clients: async () => 22,
+    current: async () => true,
+    resolve: async () => {
+      calls.push('resolve');
+      return true;
+    },
+    notify: async () => {
+      calls.push('email');
+      return true;
+    },
+    save: async () => {},
+    ...fields,
+  };
+  return { io, state, calls };
+}
+const closed = async () => ({
+  pr: { ...pr, state: 'closed', merged: true, merge_commit_sha: merge },
+  reviews: [approve],
+});
+test('approval is re-read before merge and missing checks block', async () => {
+  let n = 0;
+  for (const overrides of [
+    { validated: async () => false },
+    { snapshot: async () => ({ pr, reviews: n++ === 0 ? [approve] : [] }) },
+  ]) {
+    const { io, state, calls } = fixture(overrides);
+    await reconcile(io, state);
+    assert.deepEqual(calls, []);
+  }
+});
+test('merged PR stays open as a ticket until exact release and client checks pass, then resolves once', async () => {
+  const { io, state, calls } = fixture();
+  await reconcile(io, state);
+  assert.deepEqual(calls, ['merge ' + sha]);
+  io.snapshot = closed;
+  for (const key of ['released', 'clients', 'current', 'resolve']) {
+    const hold = { ...io, [key]: async () => false };
+    await reconcile(hold, state);
+    assert.deepEqual(calls, ['merge ' + sha]);
+  }
+  await reconcile(io, state);
+  await reconcile(io, state);
+  assert.deepEqual(calls, ['merge ' + sha, 'resolve', 'email']);
+});
+test('mail retry cannot resolve twice and a revised head needs fresh approval', async () => {
+  const { io, state, calls } = fixture({ snapshot: closed, notify: async () => false });
+  await reconcile(io, state);
+  assert.deepEqual(calls, ['resolve']);
+  await reconcile({ ...io, notify: async () => true }, state);
+  assert.deepEqual(calls, ['resolve']);
+  const re = fixture({ snapshot: async () => ({ pr, reviews: [change] }), revise: async () => merge });
+  await reconcile(re.io, re.state);
+  assert.equal(re.state.head, merge);
+  await reconcile(re.io, re.state);
+  assert.deepEqual(re.calls, []);
+});
+
+test('build denial diagnostics exclude project, query, identity, file names and input values', () => {
+  const endpoint = 'https://dev.azure.com/org/SecretProject/_apis/pipelines/3/runs?token=sensitive';
+  const detail = {
+    typeKey: 'AccessDeniedException',
+    message: 'Access denied. PrivateAgent needs Use permissions on secure file private.tgz.',
+  };
+  assert.equal(deniedOperation(endpoint, 'POST', detail), 'POST pipelines/3/runs Access denied Use permissions secure file');
+  assert.equal(deniedOperation(endpoint, 'POST', { ...detail, typeKey: 'Unknown' }), undefined);
+  assert.equal(deniedOperation('https://example.com/', 'POST', detail), undefined);
+});

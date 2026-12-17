@@ -12,6 +12,8 @@ GitHub hosts the source. CI tests the release before and after deploying to gamm
 
 Try the [gamma product guide](https://chatbot.gamma.onehook.club/guide/) in a browser. In a signed-in personal chat, send “What can you do?” to explore the member tools.
 
+[Feedback automation](automation/review/README.md) describes gamma ticket routing, the private developer queue, review requirements and release verification.
+
 [How the agent works](docs/agent.md) covers fast local answers, model-assisted turns, verified connection context and the separate Discover write path.
 
 The service's HTTP API is modelled in Smithy as `MrOneHookService` in this repo,

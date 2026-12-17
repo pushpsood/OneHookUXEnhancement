@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { BlobTurnJournal } from './agent/turnJournal';
 import { productGuide } from './knowledge/product';
 import dotenv from 'dotenv';
-import { AzureOpenAI } from 'openai';
+import { AzureOpenAI, OpenAI } from 'openai';
 import { DefaultAzureCredential, getBearerTokenProvider } from '@azure/identity';
 import { BlobServiceClient } from '@azure/storage-blob';
 import { loadContextualFeatureConfig } from './contextConfig';
@@ -81,7 +81,20 @@ const memberDeployment = (name: string) => new AzureChatModel(new AzureOpenAI({
   endpoint, azureADTokenProvider, apiVersion: '2024-10-21', deployment: name,
 }), name, memberOutput);
 const alternate = (name?: string) => name && name !== deployment ? memberDeployment(name) : undefined;
-const memberModel = new ModelRouter(memberDeployment(deployment),
+// v1 avoids binding the newer text deployments to a legacy preview API.
+const advisor = process.env.ONEHOOK_ADVISOR_MODEL;
+const quick = process.env.ONEHOOK_QUICK_MODEL;
+const routed = process.env.ONEHOOK_STAGE === 'gamma' && !!(advisor || quick);
+if (routed && (advisor !== 'gpt-6.2-sol' || quick !== 'gpt-6-luna' || !endpoint)) {
+  throw Error('Incomplete gamma text model configuration');
+}
+const textClient = routed ? new OpenAI({
+  baseURL: endpoint!.replace(/\/$/, '') + '/openai/v1', apiKey: azureADTokenProvider, maxRetries: 0,
+}) : undefined;
+const memberModel = textClient
+  ? new ModelRouter(new AzureChatModel(textClient, advisor!, memberOutput),
+    new AzureChatModel(textClient, quick!, memberOutput), undefined, true)
+  : new ModelRouter(memberDeployment(deployment),
   alternate(process.env.AZURE_OPENAI_FAST_DEPLOYMENT), alternate(process.env.AZURE_OPENAI_FALLBACK_DEPLOYMENT));
 
 // Blob Storage Setup
@@ -266,7 +279,7 @@ const app = createApp({
   corsAllowedOrigins,
   contextualConfig,
   ...(contextualServices ? { contextualServices } : {}),
-  publicChat: { client, deployment, productContextProvider: productContext },
+  publicChat: { client: textClient ?? client, deployment: textClient ? quick! : deployment, productContextProvider: productContext },
 });
 
 // Mr OneHook account deletion: consume UserDeleted from OneHook-Matching-<stage>-UxErasure and delete the member's

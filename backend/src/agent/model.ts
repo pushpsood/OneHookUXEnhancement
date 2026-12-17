@@ -1,6 +1,6 @@
 import { span } from '../telemetry';
 import { checkCompletion, FilteredCompletion, isFilterError } from './guardrails';
-import type { AzureOpenAI } from 'openai';
+import type { OpenAI } from 'openai';
 import { setTimeout as delay } from 'node:timers/promises';
 
 export interface TurnFormat {
@@ -25,6 +25,7 @@ interface RoutingBudget {
 }
 
 export interface ChatModel {
+  readonly byTask?: boolean;
   complete(system: string, question: string, signal: AbortSignal, budget?: RoutingBudget, format?: TurnFormat): Promise<string>;
 }
 
@@ -35,6 +36,7 @@ export class ModelRouter implements ChatModel {
     private readonly primary: ChatModel,
     private readonly fast?: ChatModel,
     private readonly fallback?: ChatModel,
+    readonly byTask = false,
   ) {}
 
   async complete(system: string, question: string, signal: AbortSignal, budget: RoutingBudget = { simple: false, fallbackUsed: false }, format?: TurnFormat) {
@@ -64,18 +66,31 @@ export class ModelRouter implements ChatModel {
   }
 }
 
+// The deployment ID is server configuration. Never put it or the caller's text in telemetry.
+export function inference<T>(deployment: string, call: () => Promise<T>) {
+  return span('model.call', () => deployment === 'gpt-6-luna' ? span('model.luna', call)
+    : deployment === 'gpt-6.2-sol' ? span('model.sol', call)
+    : deployment === 'gpt-6.3-astra' ? span('model.astra', call) : call());
+}
+
+export function generation(deployment: string, limit: number, deliberate = false) {
+  return deployment === 'gpt-6-luna' || deployment === 'gpt-6.2-sol' || deployment === 'gpt-6.3-astra'
+    ? { max_completion_tokens: deliberate ? limit + 900 : limit, reasoning_effort: deployment === 'gpt-6-luna' ? 'none' as const : 'low' as const }
+    : { max_tokens: limit };
+}
+
 export class AzureChatModel implements ChatModel {
-  constructor(private readonly client: AzureOpenAI, private readonly deployment: string,
+  constructor(private readonly client: Pick<OpenAI, 'chat'>, private readonly deployment: string,
     private readonly contract?: OutputContract) {}
 
   async complete(system: string, question: string, signal: AbortSignal, _budget?: RoutingBudget, format?: TurnFormat) {
     const contract = format && this.contract;
     const instructions = contract ? system + '\n' + contract.instructions : system;
-    const result = await span('model.call', () => this.client.chat.completions.create({
+    const result = await inference(this.deployment, () => this.client.chat.completions.create({
       model: this.deployment,
       messages: [{ role: 'system', content: instructions }, { role: 'user', content: question }],
       response_format: contract && format ? contract.format(format) : { type: 'json_object' },
-      max_tokens: 900,
+      ...generation(this.deployment, 900, !!contract && this.deployment === 'gpt-6.2-sol'),
     }, { signal, maxRetries: 0 }));
     return span('model.decode', async () => {
       checkCompletion(result);

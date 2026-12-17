@@ -269,7 +269,7 @@ resource "azurerm_linux_web_app" "app" {
     health_check_eviction_time_in_min = 5
   }
 
-  app_settings = merge(local.telemetry_settings, {
+  app_settings = merge(local.telemetry_settings, local.chat_model_settings, {
     "WEBSITES_ENABLE_APP_SERVICE_STORAGE"        = "false"
     "SCM_DO_BUILD_DURING_DEPLOYMENT"             = "false"
     "AZURE_OPENAI_ENDPOINT"                      = azurerm_cognitive_account.openai.endpoint

@@ -1,0 +1,306 @@
+import { app } from '@azure/functions';
+import { timingSafeEqual, createHash } from 'node:crypto';
+import { config, queue, state, adapters, board, readCase, update, ado, current } from './services.mjs';
+import { validSignature } from './policy.mjs';
+import { isRef } from './cases.mjs';
+import { initial, links, advance } from './engine.mjs';
+
+const response = (status) => ({ status });
+const same = (a, b) =>
+  !!a && Buffer.byteLength(a) === Buffer.byteLength(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+const enqueue = (event, visibilityTimeout = 0) =>
+  queue.sendMessage(JSON.stringify(event), { visibilityTimeout });
+const digest = (raw) => createHash('sha256').update(raw).digest('hex');
+const keyOk = (k) => typeof k === 'string' && /^[a-f0-9]{64}$/.test(k);
+const blob = (name) => state.getBlockBlobClient(name + '.json');
+const put = (client, value, conditions) =>
+  client.uploadData(Buffer.from(JSON.stringify(value)), { conditions });
+async function read(client) {
+  try {
+    return JSON.parse((await client.downloadToBuffer()).toString());
+  } catch (e) {
+    if (e.statusCode === 404) return;
+    throw e;
+  }
+}
+function diagnostic(error) {
+  const message = error?.message ?? '';
+  return /^[a-z.\d-]+ status \d+( [A-Za-z]{1,80})?$/.test(message)
+    ? message
+    : String(error?.code ?? error?.name ?? 'failure').slice(0, 50);
+}
+
+app.http('githubReview', {
+  route: 'events/github',
+  methods: ['POST'],
+  authLevel: 'anonymous',
+  handler: async (req) => {
+    const raw = Buffer.from(await req.arrayBuffer());
+    if (raw.length > 2_000_000) return response(413);
+    if (!req.headers.has('x-hub-signature-256')) return response(403);
+    const cfg = await config();
+    if (!validSignature(raw, req.headers.get('x-hub-signature-256'), cfg.hook)) return response(403);
+    let payload;
+    try {
+      payload = JSON.parse(raw);
+    } catch {
+      return response(400);
+    }
+    if (payload.repository?.id !== cfg.binding.repo) return response(403);
+    const kind = req.headers.get('x-github-event');
+    if (kind === 'ping') return response(200);
+    let link;
+    if (
+      ['pull_request_review', 'pull_request_review_comment', 'pull_request'].includes(kind) &&
+      Number.isSafeInteger(payload.pull_request?.number)
+    )
+      link = 'pr-' + payload.pull_request.number;
+    if (
+      kind === 'check_run' &&
+      payload.action === 'completed' &&
+      [15368, 9426].includes(payload.check_run?.app?.id) &&
+      /^[a-f0-9]{40}$/.test(payload.check_run?.head_sha)
+    )
+      link = 'sha-' + payload.check_run.head_sha;
+    if (!link) return response(204);
+    const pointer = await read(blob('links/' + link));
+    if (!keyOk(pointer?.key)) return response(204);
+    await enqueue({ kind, key: pointer.key, digest: digest(raw) });
+    return response(202);
+  },
+});
+app.http('azureBuild', {
+  route: 'events/azure',
+  methods: ['POST'],
+  authLevel: 'anonymous',
+  handler: async (req) => {
+    if (!req.headers.has('authorization')) return response(403);
+    const cfg = await config();
+    if (
+      !same(
+        req.headers.get('authorization'),
+        'Basic ' + Buffer.from('onehook:' + cfg.azure).toString('base64'),
+      )
+    )
+      return response(403);
+    const event = await req.json();
+    const build = event.resource;
+    if (
+      event.eventType !== 'build.complete' ||
+      ![1, 3, 4].includes(build?.definition?.id) ||
+      !Number.isSafeInteger(build?.id)
+    )
+      return response(204);
+    await enqueue({ kind: 'build', build: build.id });
+    return response(202);
+  },
+});
+
+// Internal operator diagnostics only. No member, transcript, ticket contents or credentials.
+app.http('inspectReview', {
+  route: 'review/status',
+  methods: ['GET', 'POST'],
+  authLevel: 'function',
+  handler: async (req) => {
+    try {
+      const cases = [];
+      if (req.method === 'GET' && req.query.get('probe') === 'board') {
+        // Check the isolated identity on the actual private area, without creating a work item.
+        const area = 'OneHook\\Mr OneHook Feedback';
+        await ado('wit/wiql', 'POST', {
+          query:
+            "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project AND [System.AreaPath] = '" +
+            area +
+            "'",
+        });
+        await ado(
+          'wit/workitems/$Issue?validateOnly=true',
+          'POST',
+          Object.entries({
+            'System.AreaPath': area,
+            'System.Title': 'Mr OneHook status probe',
+            'System.State': 'To Do',
+          }).map(([k, value]) => ({ op: 'add', path: '/fields/' + k, value })),
+          { 'Content-Type': 'application/json-patch+json' },
+        );
+        return { jsonBody: { board: 'validated' } };
+      }
+      const key = req.query.get('key');
+      if (key && !keyOk(key)) return response(400);
+      const add = async (token) => {
+        const s = await read(blob('cases/' + token));
+        if (!s) return;
+        cases.push({
+          key: token,
+          board: s.board,
+          pr: s.binding?.pr,
+          at: s.at,
+          last: s.last,
+          done: !!s.done,
+          finished: !!s.finished,
+          scope: s.report?.scope,
+          scenario: s.report?.scenario,
+          action: s.report?.action,
+          related: s.related,
+          proof: s.proofRun,
+          validation: s.validationRun,
+          clients: s.clientRun,
+          release: s.release,
+          head: s.head,
+          merge: s.merge,
+          event: s.event,
+          failure: s.failure,
+          denied: s.denied,
+        });
+      };
+      if (key) {
+        await add(key);
+        if (req.method === 'POST' && cases.length) await enqueue({ kind: 'reconcile', key });
+      } else {
+        if (req.method !== 'GET') return response(400);
+        const pages = state
+          .listBlobsFlat({ prefix: 'cases/' })
+          .byPage({ maxPageSize: 50, continuationToken: req.query.get('cursor') ?? undefined });
+        const { value } = await pages.next();
+        const items = value?.segment?.blobItems ?? [];
+        for (let i = 0; i < items.length; i += 6)
+          await Promise.all(items.slice(i, i + 6).map((x) => add(x.name.slice(6, -5))));
+        return { jsonBody: { cases, cursor: value?.continuationToken } };
+      }
+      return { jsonBody: { cases } };
+    } catch (error) {
+      return { status: 503, jsonBody: { error: diagnostic(error) } };
+    }
+  },
+});
+
+async function locate(event, cfg) {
+  if (event.kind === 'intake') {
+    if (!isRef(event.ref)) throw Error('Invalid ticket');
+    const c = (await readCase(event.ref))?.c;
+    if (!c) return;
+    const client = blob('cases/' + c.key);
+    try {
+      await put(client, initial(c, cfg), { ifNoneMatch: '*' });
+    } catch (e) {
+      if (![409, 412].includes(e.statusCode)) throw e;
+    }
+    return c.key;
+  }
+  if (event.kind === 'build' && Number.isSafeInteger(event.build)) {
+    const direct = await read(blob('links/run-' + event.build));
+    if (direct) return direct.key;
+    const build = await ado('build/builds/' + event.build);
+    if (build.definition.id !== 1 || !/^[a-f0-9]{40}$/.test(build.sourceVersion)) return;
+    return (await read(blob('links/sha-' + build.sourceVersion)))?.key;
+  }
+  return event.key;
+}
+
+async function related(s) {
+  if (s.head || s.resolved) return;
+  const { key, group } = s.report;
+  const link = blob('groups/' + group);
+  try {
+    await put(link, { key }, { ifNoneMatch: '*' });
+    return;
+  } catch (e) {
+    if (![409, 412].includes(e.statusCode)) throw e;
+  }
+  const owner = await read(link);
+  if (owner.key === key) return;
+  const parent = await read(blob('cases/' + owner.key));
+  if (!parent || !parent.board) throw Error('Unsettled duplicate');
+  if (!parent.finished || (s.related === parent.board && parent.resolved)) return parent;
+  // A fresh report after a completed fix is a potential regression, not a duplicate.
+  const response = await link.download();
+  const latest = JSON.parse(Buffer.concat(await Array.fromAsync(response.readableStreamBody)).toString());
+  if (latest.key !== owner.key) throw Error('Owner changed');
+  await put(link, { key }, { ifMatch: response.etag });
+}
+
+app.storageQueue('processReview', {
+  queueName: 'review-events',
+  connection: 'Events',
+  handler: async (event, context) => {
+    try {
+      const cfg = await config();
+      if (!cfg.enable) throw Error('Disabled');
+      const key = await locate(event, cfg);
+      if (!keyOk(key)) return;
+      const client = blob('cases/' + key);
+      const lease = client.getBlobLeaseClient();
+      try {
+        await lease.acquireLease(60);
+      } catch (e) {
+        if (e.statusCode !== 409) throw e;
+        await enqueue(event, 20);
+        return;
+      }
+      const keep = setInterval(() => lease.renewLease().catch(() => {}), 20000);
+      try {
+        const s = await read(client);
+        if (!s || s.finished) return;
+        const receipt = event.digest ?? (event.build && 'build-' + event.build);
+        if (receipt && s.received?.includes(receipt)) return;
+        const save = async () => {
+          s.at = new Date().toISOString();
+          await put(client, s, { leaseId: lease.leaseId });
+          for (const link of links(s)) {
+            if (!s.indexed?.includes(link)) {
+              await put(blob('links/' + link), { key });
+              s.indexed = [...(s.indexed ?? []), link].slice(-24);
+            }
+          }
+        };
+        const c = s.report;
+        const valid = async () => {
+          const row = await readCase(c.ref);
+          return (
+            row?.c?.key === key ||
+            !!(
+              row?.data?.resolution?.operation === s.binding.operation &&
+              row?.data?.ticket?.status === 'resolved'
+            )
+          );
+        };
+        try {
+          s.event = event.kind;
+          delete s.failure;
+          delete s.denied;
+          await advance(s, {
+            save,
+            valid,
+            board: () => board(c, s, save),
+            reflect: () => update(c, s),
+            related: () => related(s),
+            adapters: () => adapters(cfg, s, save),
+            resolveDuplicate: async (proof) => (await current(proof.revision)) && (await update(c, s, proof)),
+          });
+          if (['PR opened', 'revision posted'].includes(s.last)) await enqueue({ kind: 'validate', key }, 5);
+          if (s.last === 'email pending' && (event.retry ?? 0) < 12)
+            await enqueue({ kind: 'mail', key, retry: (event.retry ?? 0) + 1 }, 20);
+          if (receipt) s.received = [...(s.received ?? []), receipt].slice(-64);
+          await save();
+          context.log('Gamma review', s.last);
+        } catch (error) {
+          s.failure = diagnostic(error);
+          s.denied = error.operation;
+          await save();
+          if (s.failure.endsWith(' status 429') && (event.throttles ?? 0) < 5) {
+            const throttles = (event.throttles ?? 0) + 1;
+            await enqueue({ ...event, throttles }, 30 * 2 ** throttles);
+            return;
+          }
+          throw error;
+        }
+      } finally {
+        clearInterval(keep);
+        await lease.releaseLease();
+      }
+    } catch (error) {
+      context.error('Review event failed', diagnostic(error));
+      throw Error('Review event failed');
+    }
+  },
+});

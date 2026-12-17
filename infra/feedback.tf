@@ -56,6 +56,7 @@ resource "azurerm_function_app_flex_consumption" "feedback" {
     FEEDBACK_CONTAINER_URL           = "${azurerm_storage_account.storage.primary_blob_endpoint}${azurerm_storage_container.session_container.name}"
     AZURE_OPENAI_ENDPOINT            = azurerm_cognitive_account.openai.endpoint
     AZURE_OPENAI_DEPLOYMENT          = var.openai_deployment_name
+    ONEHOOK_TRIAGE_MODEL             = azurerm_cognitive_deployment.chat["gpt-6-luna"].name
   })
 }
 

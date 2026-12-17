@@ -27,9 +27,13 @@ export class BlobInbox implements InboxStore {
   async read(path: string) {
     const blob = this.container.getBlockBlobClient(path);
     try {
-      const { etag } = await blob.getProperties();
-      if (!etag) throw new Error('No inbox ETag');
-      const bytes = await blob.downloadToBuffer(0, undefined, { conditions: { ifMatch: etag } });
+      // A second reviewer can claim the job between HEAD and GET. One download
+      // returns a coherent version and body while writes still require its ETag.
+      const { etag, readableStreamBody } = await blob.download();
+      if (!etag || !readableStreamBody) throw new Error('Incomplete inbox read');
+      const chunks: Buffer[] = [];
+      for await (const chunk of readableStreamBody) chunks.push(Buffer.from(chunk));
+      const bytes = Buffer.concat(chunks);
       return { data: JSON.parse(bytes.toString('utf8')) as Record, etag };
     } catch (error) {
       if ((error as {statusCode:number}).statusCode !== 404) throw error;
@@ -40,7 +44,8 @@ export class BlobInbox implements InboxStore {
     try {
       await this.container.getBlockBlobClient(path).uploadData(Buffer.from(JSON.stringify(data)), {
         conditions: etag ? { ifMatch: etag } : { ifNoneMatch: '*' },
-        metadata: { due: String(data.pending?.due ?? 0), status: data.pending ? 'pending' : data.ticket!.status },
+        metadata: { due: String(data.pending?.due ?? 0),
+          dispatch: data.ticket?.engineering?.action === 'praise' ? 'complete' : 'pending', status: data.pending ? 'pending' : data.ticket!.status },
       });
       return true;
     } catch (error) {
@@ -50,7 +55,9 @@ export class BlobInbox implements InboxStore {
   }
   async *due(now: number) {
     for await (const item of this.container.listBlobsFlat({ prefix: 'feedback/', includeMetadata: true })) {
-      if (!item.metadata || (item.metadata.status === 'pending' && Number(item.metadata.due) <= now)) yield item.name;
+      if (item.metadata?.status === 'open' && item.metadata.dispatch !== 'complete'
+        && Number(item.metadata.due ?? 0) <= now) yield item.name;
+      else if (!item.metadata || (item.metadata.status === 'pending' && Number(item.metadata.due) <= now)) yield item.name;
     }
   }
 }

@@ -1,0 +1,177 @@
+import { buildCandidate, commit, inspectSource, politeTest, sources, suggest } from './proposal.mjs';
+import { editable } from './policy.mjs';
+import { external } from './revision.mjs';
+
+export function repository(gh, azure, s, save, live) {
+  const b = s.binding;
+  return {
+    async intakeReady(base) {
+      const file = await gh('contents/backend/src/feedback/functions.ts?ref=' + base);
+      return (
+        file.type === 'file' &&
+        file.encoding === 'base64' &&
+        Buffer.from(file.content, 'base64').toString('utf8').includes('/review-events')
+      );
+    },
+    // Reapply only the already-reviewed file delta. Never resolve a conflict or
+    // update main here. The resulting branch head requires fresh proof and approval.
+    async refresh(head, base) {
+      if (!/^codex\/mr-feedback-[a-f0-9]{20}(-retry-[12])?$/.test(b.branch)) return;
+      const trees = await Promise.all(
+        [b.base, head, base].map((sha) => gh('git/trees/' + sha + '?recursive=1')),
+      );
+      if (trees.some((t) => t.truncated)) return;
+      const [old, proposal, current] = trees.map(
+        (t) => new Map(t.tree.filter((x) => x.type !== 'tree').map((x) => [x.path, x])),
+      );
+      const test = 'backend/src/__tests__/feedback_' + s.report.key.slice(0, 20) + '.test.ts';
+      if (old.has(test) || current.has(test) || !proposal.has(test)) return;
+      const same = (a, b) => a?.mode === b?.mode && a?.sha === b?.sha;
+      const tree = [];
+      for (const path of new Set([...old.keys(), ...proposal.keys()])) {
+        const file = proposal.get(path);
+        if (same(file, old.get(path))) continue;
+        if (file?.mode !== '100644' || file.type !== 'blob' || !same(old.get(path), current.get(path)))
+          return;
+        if (
+          path !== test &&
+          (!old.has(path) || !sources(b.scenario).includes(path) || !editable.includes(path))
+        )
+          return;
+        tree.push({ path, mode: '100644', type: 'blob', sha: file.sha });
+      }
+      if (tree.length < 2 || !(await live()) || (await gh('commits/main')).sha !== base) return;
+      const parent = await gh('git/commits/' + base);
+      const merged = await gh('git/trees', 'POST', { base_tree: parent.tree.sha, tree });
+      const next = await gh('git/commits', 'POST', {
+        message: 'Revalidate the original feedback change against current main',
+        parents: [head, base],
+        tree: merged.sha,
+      });
+      s.prepared = { from: head, to: next.sha, base };
+      await save();
+      await gh('git/refs/heads/' + b.branch, 'PATCH', { sha: next.sha, force: false });
+      return next.sha;
+    },
+    async propose(c) {
+      if (!s.proposal) {
+        const base = await gh('commits/main');
+        if (s.original && b.base !== base.sha) return;
+        b.base = base.sha;
+        const files = await inspectSource(gh, b.base, c.scenario);
+        let regression = c.journey === 'both_please' ? politeTest : undefined;
+        if (s.original) {
+          const path = 'backend/src/__tests__/feedback_' + c.key.slice(0, 20) + '.test.ts';
+          const file = await gh('contents/' + path + '?ref=' + s.original);
+          if (file.type !== 'file' || file.encoding !== 'base64' || file.size > 15000) return;
+          regression = Buffer.from(file.content, 'base64').toString('utf8');
+        }
+        const failed = s.failed && (await inspectSource(gh, s.failed.head, c.scenario));
+        // The full original source is already present. Only send changed lines from a failed
+        // attempt so a second copy of a large module can't exhaust the deployment's quota.
+        const changes = {};
+        for (const [path, text] of Object.entries(failed ?? {})) {
+          if (text === files[path]) continue;
+          const original = new Set(files[path].split('\n'));
+          changes[path] = text
+            .split('\n')
+            .filter((line) => !original.has(line))
+            .join('\n')
+            .slice(0, 800);
+        }
+        // Only this explicit projection is visible to the code model.
+        const evidence = {
+          scenario: c.scenario,
+          finding: c.finding,
+          symptom: c.symptom,
+          reproduce: c.repro,
+          expected: c.expected,
+          ...(c.diagnosis && { diagnosisPlan: c.diagnosis }),
+          regression,
+          ...(s.failed && {
+            failedAttempt: changes,
+            diagnosis:
+              'The original fails the immutable regression. The last candidate failed verification. Trace the failing input through each conditional in the ORIGINAL files. Replace the actual failing logic in those files. Do not repeat the failed edit.',
+          }),
+          ...(c.journey === 'both_please' && {
+            constraint:
+              'Trace the selection matcher for a pending refinement. Allow a trailing polite qualifier with optional comma for that choice only. Keep the match anchored. Preserve the existing no-save handling and cancellation.',
+          }),
+          files:
+            c.journey === 'both_please'
+              ? Object.fromEntries(Object.entries(files).filter(([path]) => path.endsWith('/discover.ts')))
+              : files,
+        };
+        let patch;
+        for (let attempt = 0; attempt < 2 && !patch; attempt++) {
+          const answer = await suggest(
+            azure,
+            attempt === 0
+              ? evidence
+              : {
+                  ...evidence,
+                  correction:
+                    'The prior patch did not match the source or regression format. Use a minimal unique literal and one independent test. If uncertain, return no edits.',
+                },
+            false,
+            !!c.deep,
+          );
+          if (Array.isArray(answer?.needs) && answer.needs.length) {
+            s.needs = external(answer.needs);
+            return;
+          }
+          if (Array.isArray(answer?.edits) && !answer.edits.length) return;
+          try {
+            patch = buildCandidate(c, evidence.files, { ...answer, test: regression ?? answer.test });
+            if (failed && Object.keys(files).every((path) => (patch[path] ?? files[path]) === failed[path]))
+              patch = undefined;
+          } catch {
+            /* Retry malformed output once. No partial patch is published. */
+          }
+        }
+        if (!patch) return;
+        if (!(await live())) return;
+        s.proposal = await commit(
+          gh,
+          b.base,
+          patch,
+          'Address Mr OneHook ' + c.scenario + ' regression with synthetic coverage',
+        );
+        await save();
+      }
+      const refs = await gh('git/matching-refs/heads/' + b.branch);
+      const ref = 'refs/heads/' + b.branch;
+      const existing = refs.find((r) => r.ref === ref);
+      if (!existing) await gh('git/refs', 'POST', { ref, sha: s.proposal });
+      else if (existing.object.sha !== s.proposal) throw Error('Branch conflict');
+      return s.proposal;
+    },
+    async open(c) {
+      const prior = await gh('pulls?state=all&head=pushpsood:' + b.branch + '&base=main&per_page=100');
+      if (prior.length > 1 || !(await live())) throw Error('Case changed');
+      const pr =
+        prior[0] ??
+        (await gh('pulls', 'POST', {
+          base: 'main',
+          head: b.branch,
+          title: 'Correct Mr OneHook ' + c.scenario + ' behavior · ' + c.finding.replaceAll('_', ' '),
+          body: [
+            c.repro,
+            c.expected,
+            'The same synthetic regression failed on the original commit and passed on the proposed change.',
+            'Please review the implementation and test. A fresh human approval and successful Azure validation are required before merge.',
+          ].join('\n\n'),
+        }));
+      if (
+        pr.user?.id !== b.bot ||
+        pr.head?.sha !== s.head ||
+        pr.base?.repo?.id !== b.repo ||
+        pr.head?.repo?.id !== b.repo ||
+        pr.head.ref !== b.branch ||
+        pr.base.ref !== 'main'
+      )
+        throw Error('PR conflict');
+      return pr.number;
+    },
+  };
+}

@@ -1,0 +1,42 @@
+import { boardFields } from './cases.mjs';
+
+// The private area inherits project reader access. Only the area grants the
+// managed identity work item edits. A deterministic marker repairs lost acks.
+export function boards(ado) {
+  return async (c, s, save) => {
+    const fields = boardFields(c, s);
+    const marker = 'MR-' + c.key.slice(0, 20);
+    const operations = Object.entries(fields).map(([key, value]) => ({
+      op: 'add',
+      path: '/fields/' + key,
+      value,
+    }));
+    const headers = { 'Content-Type': 'application/json-patch+json' };
+    if (!s.board) {
+      const query =
+        "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project AND [System.AreaPath] = 'OneHook\\Mr OneHook Feedback' AND [System.Title] CONTAINS '" +
+        marker +
+        "'";
+      const items = (await ado('wit/wiql', 'POST', { query })).workItems;
+      if (!Array.isArray(items) || items.length > 1) throw Error('Board identity conflict');
+      if (items.length) s.board = items[0].id;
+      else {
+        const item = await ado('wit/workitems/$Issue', 'POST', operations, headers);
+        s.board = item.id;
+        s.fields = JSON.stringify(fields);
+      }
+      await save();
+    }
+    if (s.fields === JSON.stringify(fields)) return;
+    const path = 'wit/workitems/' + s.board;
+    const item = await ado(path);
+    if (
+      item.fields['System.AreaPath'] !== fields['System.AreaPath'] ||
+      !item.fields['System.Title'].includes(marker)
+    )
+      throw Error('Board item changed');
+    await ado(path, 'PATCH', [{ op: 'test', path: '/rev', value: item.rev }, ...operations], headers);
+    s.fields = JSON.stringify(fields);
+    await save();
+  };
+}

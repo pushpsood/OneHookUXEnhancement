@@ -3,7 +3,8 @@ import { checkCompletion, isFilterError, unsafe, withheld } from './agent/guardr
 import { join } from 'node:path';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import cors from 'cors';
-import type { AzureOpenAI } from 'openai';
+import type { OpenAI } from 'openai';
+import { inference, generation } from './agent/model';
 import type { ContextualFeatureConfig } from './contextConfig';
 import { createContextualRouter, type ContextualServices } from './contextRoutes';
 import { isAttachmentUpload, isChatTurn } from './attachmentRoutes';
@@ -28,7 +29,7 @@ export interface AppOptions {
   contextualServices?: ContextualServices;
   /** The anonymous mascot chat. */
   publicChat: {
-    client: AzureOpenAI;
+    client: Pick<OpenAI, 'chat'>;
     deployment: string;
     productContextProvider: (query: string) => Promise<string>;
   };
@@ -196,10 +197,10 @@ Ensure the output is strictly valid JSON.`;
       ];
 
       channel.progress('drafting');
-      const result = await span('model.call', () => publicChat.client.chat.completions.create({
+      const result = await inference(publicChat.deployment, () => publicChat.client.chat.completions.create({
         messages: apiMessages,
         model: publicChat.deployment,
-        response_format: { type: "json_object" }, max_tokens: 550,
+        response_format: { type: "json_object" }, ...generation(publicChat.deployment, 550),
       }, { maxRetries: 0, signal: AbortSignal.timeout(10000) }));
 
       checkCompletion(result);
