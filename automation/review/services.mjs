@@ -7,6 +7,7 @@ import { boards } from './board.mjs';
 import { repository } from './repository.mjs';
 import { readReport, ticketUpdate, isRef } from './cases.mjs';
 import { revise } from './revision.mjs';
+import { stranded } from './mobile-route.mjs';
 
 const account = 'ohreviewgammaag8rob';
 const repo = 'pushpsood/OneHookUXEnhancement';
@@ -333,6 +334,23 @@ export async function adapters(cfg, s, save) {
     },
     async clients(sha) {
       const c = { id: 3, branch: pins.branch, sha: pins.clients };
+      const launch = async (mobile) => {
+        const requested = await trigger(c.id, c.branch, c.sha, {
+          revision: sha,
+          suite: 'all',
+          journey: s.report.journey,
+          mobile,
+        });
+        s.clientRun = requested.id;
+        s.testing = sha;
+        if (mobile === 'hosted') s.hostedFallback = sha;
+        await save();
+        if (mobile === 'auto') {
+          await queue.sendMessage(JSON.stringify({ kind: 'reconcile', key: s.report.key }), {
+            visibilityTimeout: 240,
+          });
+        }
+      };
       const build = (await runs(c.id, c.sha)).find(
         (x) =>
           x.sourceBranch === c.branch &&
@@ -341,13 +359,16 @@ export async function adapters(cfg, s, save) {
           x.templateParameters.journey === s.report.journey,
       );
       if (!build) {
-        if (s.testing !== sha) {
-          s.clientRun = (
-            await trigger(c.id, c.branch, c.sha, { revision: sha, suite: 'all', journey: s.report.journey })
-          ).id;
-          s.testing = sha;
-          await save();
-        }
+        if (s.testing !== sha) await launch('auto');
+        return false;
+      }
+      if (
+        build.id === s.clientRun &&
+        s.hostedFallback !== sha &&
+        (build.status === 'inProgress' || build.result === 'failed')
+      ) {
+        const { records } = await ado('build/builds/' + build.id + '/timeline');
+        if (stranded(build, records)) await launch('hosted');
         return false;
       }
       return (

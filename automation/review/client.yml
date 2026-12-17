@@ -8,7 +8,7 @@ parameters:
   - name: suite
     type: string
     default: all
-    values: [all, simulator, warmup, exercise, probe]
+    values: [all, simulator, android, warmup, exercise, probe]
   - name: mobile
     type: string
     default: auto
@@ -83,7 +83,9 @@ jobs:
         condition: |
           and(not(canceled()), eq(dependencies.Route.result, 'Succeeded'),
               ne('${{ parameters.suite }}', 'probe'),
-              or(eq('${{ platform }}', 'BuildSimulator'), in('${{ parameters.suite }}', 'all', 'exercise')),
+              or(in('${{ parameters.suite }}','all','exercise'),
+                 and(eq('${{ platform }}','BuildSimulator'), in('${{ parameters.suite }}','simulator','warmup')),
+                 and(eq('${{ platform }}','Android'), eq('${{ parameters.suite }}','android'))),
               or(eq(dependencies.Route.outputs['selectPool.local'], 'false'),
                  and(eq(dependencies.MacMobile.result, 'Succeeded'),
                      eq(dependencies.MacMobile.outputs['capacity.fallback'], 'true'))))

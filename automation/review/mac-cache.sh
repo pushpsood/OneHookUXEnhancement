@@ -38,8 +38,8 @@ if [[ "$1" == capacity ]]; then
   # Reserve space for the running system. Only a pre-test refusal can reroute.
   free=$(df -k "$HOME" | awk 'END{print int($4/1048576)}')
   need=4
-  if ! ready iOS; then need=$((need+10)); fi
-  if [[ "$OH_EXERCISE" == all || "$OH_EXERCISE" == exercise ]] && ! ready Android; then need=$((need+4)); fi
+  if [[ "$OH_EXERCISE" != android ]] && ! ready iOS; then need=$((need+10)); fi
+  if [[ "$OH_EXERCISE" == android || "$OH_EXERCISE" == all || "$OH_EXERCISE" == exercise ]] && ! ready Android; then need=$((need+4)); fi
   echo "Mac agent available GiB $free (estimated minimum $need)"
   if ((free < need)); then
     echo '##vso[task.setvariable variable=fallback;isOutput=true]true'

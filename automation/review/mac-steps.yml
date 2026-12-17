@@ -29,7 +29,7 @@ steps:
     inputs:
       secureFile: oh-clients-f3e54a9-ab
   - ${{ each platform in split('iOS,Android', ',') }}:
-    - ${{ if or(eq(platform, 'iOS'), in(parameters.suite, 'all', 'exercise')) }}:
+    - ${{ if or(and(eq(platform, 'iOS'), ne(parameters.suite, 'android')), and(eq(platform, 'Android'), in(parameters.suite, 'all', 'exercise', 'android'))) }}:
       - bash: bash automation/review/mac-cache.sh ${{ platform }}
         displayName: Prepare reusable ${{ platform }} build
         condition: and(succeeded(), eq(variables.localReady, 'true'))
