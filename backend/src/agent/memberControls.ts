@@ -1,4 +1,5 @@
 import { restoredFeedback } from '../feedback/turn';
+import { myPlan, planRules } from '../knowledge/plans';
 import type { ContextualChatInput } from '../contextTypes';
 import type { MrOneHookPlan } from '../generated/mrOneHookModels';
 import type { ChatSession } from '../plaintextChatSessionStore';
@@ -50,8 +51,8 @@ export async function memberControl(
   if (/^(?:what can you do|help|show me what you can do)[?.!]?$/i.test(message)) {
     return 'Try “Plan a date in Mumbai”, “Give me an icebreaker”, “Weekly check-in” or “Help me reflect”. Ask about OneHook or say “Is my matching on?” to check your account. Say “Memory help” to personalize suggestions. In a saved chat, say “Rate last reply helpful” or “Rate last reply unhelpful”.';
   }
-  if (/^what(?: is|['’]s) my (?:mr\.? onehook )?plan[?.!]?$/i.test(message) || /^am i (?:on )?pro[?.!]?$/i.test(message)) {
-    return 'Your current Mr OneHook plan is ' + (plan === 'PRO' ? 'Pro.' : 'Free.');
+  if (myPlan.test(message)) {
+    return 'Your current Mr OneHook plan is ' + (plan === 'PRO' ? 'Pro. ' : 'Free. ') + planRules;
   }
   if (/^(?:is (?:my )?matching (?:enabled|on|off)|why am i not getting (?:any )?matches|what is my matching status)[?.!]?$/i.test(message)) {
     const mode = await services.suggestionRecorder?.mode?.(subject).catch(() => undefined);

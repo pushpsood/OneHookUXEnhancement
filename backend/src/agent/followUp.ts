@@ -1,5 +1,6 @@
 import type { ChatNextStep } from '../generated/mrOneHookModels';
 import type { ChatSessionMessage } from '../plaintextChatSessionStore';
+import { planAnswer } from '../knowledge/plans';
 import { productAnswer } from '../knowledge/product';
 import { tools } from './capabilities';
 import { nextStep } from './discover';
@@ -32,6 +33,7 @@ export function latest(messages: ChatSessionMessage[]) {
 }
 
 export function continuation(message: string, last?: ChatNextStep, planning = false, pair = false) {
+  if (planAnswer(message)) return { step: nextStep('plans', {}), guide: undefined };
   const key = Object.entries(tools).find(([name, tool]) =>
     (name !== 'commonGround' || pair) && tool.direct.test(message))?.[0];
   let kind = planning ? 'datePlan' : productAnswer(message) ? 'product' : key;

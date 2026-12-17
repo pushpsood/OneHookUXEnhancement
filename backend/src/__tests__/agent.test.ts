@@ -7,6 +7,7 @@ import { ActionStore } from '../agent/actions';
 import { BlobTurnJournal } from '../agent/turnJournal';
 import { runTurn, type TurnServices } from '../agent/runTurn';
 import { discoverRequest } from '../agent/discover';
+import { planAnswer } from '../knowledge/plans';
 import { productGuide } from '../knowledge/product';
 import { loadContextualFeatureConfig } from '../contextConfig';
 import { parseContextualChatInput, type AiVisibleMatchContext } from '../contextTypes';
@@ -119,6 +120,45 @@ function fixture() {
       input: parseContextualChatInput({ message, sessionOptions: { persist, sessionId } }, 4000) });
   return { counts, send, sessionStore, container, services };
 }
+
+test('plan questions use verified information and never a model-generated checkout', async () => {
+  const { send, counts } = fixture();
+  for (const question of ['What is my plan?', 'Does Super include Mr.OneHook Pro?', 'How do I buy Pro?',
+    'Which membership lets me save for Discover?', 'Can I buy Mr OneHook Pro separately?',
+    'Does Infinity include Pro?', 'Do I need Pro to save for Discover?', 'Does Pro unlock Discover on web?']) {
+    const result = await send(randomUUID(), undefined, question, false);
+    assert.equal(result.nextStep?.kind, 'plans', question);
+    assert.match(result.reply, /Super or Infinity/);
+    assert.match(result.reply, /Infinity includes Mr OneHook Pro/);
+    assert.match(result.reply, /separate Pro subscription upgrades chat only/);
+    assert.match(result.reply, /web requires Infinity/);
+    assert.doesNotMatch(result.reply, /https?:|Upgrade to Super to have/);
+  }
+  for (const unrelated of ['Plan a date', 'How do I plan a date on OneHook?', 'I have a super date tonight',
+    'Help me cancel Mr OneHook Pro', 'Find me someone who likes superheroes']) assert.equal(planAnswer(unrelated), undefined);
+  assert.equal(counts.calls, 0);
+});
+
+test('a standalone Pro subscription never grants Discover saves and a paid membership can preview without Pro', async () => {
+  const { services, counts, send } = fixture();
+  const agent = new OneHookAgent({ complete: async () => assert.fail() }, async () => assert.fail());
+  for (const plan of ['FREE', 'PRO'] as const) {
+    const result = await runTurn(config, services, agent, { subject: 'tester', memberToken: 'token', retryable: false,
+      canSaveDiscover: false, requestId: randomUUID(), plan, input: turn('Find me someone who enjoys hiking').input });
+    assert.equal(result.nextStep?.kind, 'browse');
+    assert.deepEqual(result.nextStep?.topics, ['hiking']);
+    assert.equal(result.nextStep?.code, undefined);
+    assert.match(result.reply, /Super or Infinity/);
+  }
+  assert.equal(counts.writes, 0);
+  services.suggestionRecorder!.record = async () => 'PREMIUM_REQUIRED';
+  const first = await send(randomUUID());
+  const second = await send(randomUUID(), first.session?.sessionId, 'Confirm ' + first.nextStep!.code);
+  assert.equal(second.matchSuggestion?.status, 'PREMIUM_REQUIRED');
+  assert.equal(second.nextStep?.kind, 'discoverMembership');
+  assert.match(second.reply, /separate Pro subscription/);
+  assert.doesNotMatch(second.reply, /saved your|Upgrade to Super/);
+});
 
 test('personal interest reuse needs an explicit review, never overwrites on unsupported or negative requests', async () => {
   const { send, counts, services, container } = fixture();

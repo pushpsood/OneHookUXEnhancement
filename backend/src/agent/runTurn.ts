@@ -1,5 +1,6 @@
 import { guardDraft, FilteredCompletion, withheld, unsafe } from './guardrails';
 import type { FeedbackPort } from '../feedback/inbox';
+import { myPlan, planAnswer, planRules } from '../knowledge/plans';
 import type { ContextualFeatureConfig } from '../contextConfig';
 import type { ContextualChatInput } from '../contextTypes';
 import type { MrOneHookPlan, ProductConnectionChatResponseContent as Answer } from '../generated/mrOneHookModels';
@@ -39,6 +40,7 @@ export interface TurnServices {
 }
 
 interface Turn {
+  canSaveDiscover?: boolean;
   subject: string;
   memberToken: string;
   requestId: string;
@@ -62,7 +64,7 @@ export async function runTurn(
   config: ContextualFeatureConfig,
   services: TurnServices,
   agent: Pick<OneHookAgent, 'run'> & Partial<Pick<OneHookAgent, 'classifyInterests'>>,
-  { input, plan, subject, requestId, memberToken, retryable, progress }: Turn,
+  { input, plan, subject, requestId, memberToken, retryable, progress, canSaveDiscover }: Turn,
 ): Promise<Answer> {
   const urgent = urgentSupport(input.message);
   if (urgent) {
@@ -123,7 +125,8 @@ export async function runTurn(
     if (reply) {
       committed = true;
       const { answer, contextUsed } = localAnswer(reply);
-      const options = personal && reviewQuestion.test(input.message) ? nextStep('review', { replies: ['Find a match', 'Is matching optional?'] })
+      const options = personal && myPlan.test(input.message) ? nextStep('plans', {})
+        : personal && reviewQuestion.test(input.message) ? nextStep('review', { replies: ['Find a match', 'Is matching optional?'] })
         : personal && memoryCommand(input.message) ? nextStep('memory', { replies: ['Show my memory', 'Preview my saved interests for Discover'] }) : undefined;
       const result = { reply, mood: answer.mood, contextUsed, requestId, plan, ...(options && { nextStep: options }) };
       await claim?.finish(result);
@@ -140,7 +143,7 @@ export async function runTurn(
     if (input.contextRequestId) await services.actions!.resume(subject, input, verifiedMessageCount);
     const start = performance.now();
     const preferences = await memory;
-    const preview = personal && !command
+    const preview = personal && !command && !planAnswer(input.message)
       ? await reviewInterests(input.message, prior, preferences?.interests, agent.classifyInterests?.bind(agent)) : undefined;
     const suggestion = preview?.suggestion;
     if (personal && !command && !suggestion && prior?.code && prior.code !== preview?.step?.code) {
@@ -172,6 +175,10 @@ export async function runTurn(
           { userId: subject, idToken: memberToken }, approved.proposal, approved.generation);
         text.reply = applied.reply;
         outcome = { matchSuggestion: applied.matchSuggestion };
+        if (applied.matchSuggestion.status === 'PREMIUM_REQUIRED') {
+          // Matching remains authoritative if membership changed after the preview.
+          options = nextStep('discoverMembership', {});
+        }
       }
     } else if (suggestion || proposed) {
       if (!suggestion) {
@@ -190,6 +197,11 @@ export async function runTurn(
               ? ' Your matching profile is being removed. Wait for that to finish before setting up Discover again.'
               : ' Matching is off, so I didn’t update Discover. To see profiles, finish your matching profile and turn on matching in Discover.');
           outcome = { matchSuggestion: { status, reasoning: suggestion.reasoning } };
+        } else if (canSaveDiscover === false) {
+          // Keep the existing browse contract for older apps. No confirmation code or pending write.
+          if (prior?.code) await services.actions.discard(subject, input.sessionId, prior.code);
+          options = nextStep('browse', { topics: preview!.step!.topics! });
+          text.reply = suggestion.reasoning + ' Browse once without saving. ' + planRules;
         } else {
           const id = input.persistSession ? input.sessionId ?? requestId : undefined;
           const code = await services.actions.propose(subject, id, suggestion, mode.generation);

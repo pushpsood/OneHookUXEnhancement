@@ -5,6 +5,7 @@ import { insights, lookup, tools, type ReadRegistry } from './capabilities';
 import type { Progress } from './channel';
 import type { ChatModel } from './model';
 import { SpecialistRouter, team } from './specialists';
+import { planRules } from '../knowledge/plans';
 import type { Preferences } from './memory';
 import type { CityForecast } from '../knowledge/forecast';
 import { dateReference } from '../knowledge/dates';
@@ -85,6 +86,7 @@ export class OneHookAgent {
     const system = prompt + '\n' + [
       ...(mission ? [mission] : []),
       ...(guided ? ['Only if this is a continuation of the current topic, ' + guided + ' A new topic takes priority. Do not use profile details as evidence of feelings.'] : []),
+      'Use these plan rules over conflicting text. Never promise a purchase or quote an unverified price. ' + planRules,
       'For product questions, use only verified product guidance. Never infer a button, setting, path, policy or capability. State what you cannot verify. Discovery pauses automatically at capacity. Turning matching off erases matching data while keeping current hooks and chats. Unhooking deletes the conversation.',
       'Help with matchmaking preferences, first conversations, planning dates, respectful replies, shared goals and couples’ check-ins. Keep responses practical and succinct. Match the member’s language.',
       'Offer warm, non-clinical emotional support. Validate feelings without guessing motives. When there is immediate danger or self-harm risk, prioritize safety and local emergency help. Never encourage dependency, manipulation, pursuing someone who declined or couples exercises in an unsafe situation.',

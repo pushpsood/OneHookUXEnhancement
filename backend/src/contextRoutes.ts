@@ -2,6 +2,7 @@ import { portalAdmin, ReviewProblem, type AdminInbox } from './feedback/admin';
 import { unsafe, withheld } from './agent/guardrails';
 import { InvalidVote } from './feedback/inbox';
 import { feedbackFields, restoredFeedback } from './feedback/turn';
+import { isPaidSubscriptionTier } from 'onehook-api-client/membership';
 import { Router, type Request } from 'express';
 import type { AzureOpenAI } from 'openai';
 import { createJwtAuthenticator } from './auth';
@@ -126,6 +127,8 @@ export function createContextualRouter(
       try {
         const { plan } = await planOf(req);
         const result = await runTurn(config, turnServices, agent, {
+          // Profile search and saving use membership, independently of chat Pro.
+          canSaveDiscover: isPaidSubscriptionTier(req.auth!.membership),
           progress: channel.progress, subject: req.auth!.subject, requestId, plan, input, retryable: !!idempotencyKeyOf(req),
           memberToken: (req.headers.authorization ?? '').slice('Bearer '.length).trim(),
         });

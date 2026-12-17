@@ -1,3 +1,5 @@
+import { planAnswer } from './plans';
+
 // Approved product basics from OneHookClient/CRUX.md, section 1. Prices,
 // availability and member-specific questions always use the full flow.
 const basics = [
@@ -28,7 +30,7 @@ const basics = [
 ];
 
 export function productAnswer(question: string): string | undefined {
-  return basics.find(item => item.match.test(question.trim()))?.reply;
+  return planAnswer(question) ?? basics.find(item => item.match.test(question.trim()))?.reply;
 }
 
 /** Select relevant sections locally. Only the public product guide is cached. */

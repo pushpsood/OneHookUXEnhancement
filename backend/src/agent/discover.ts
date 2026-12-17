@@ -1,3 +1,4 @@
+import { discoverDenied } from '../knowledge/plans';
 import type { ContextualChatInput } from '../contextTypes';
 import type { MatchSuggestion, SuggestionMember, SuggestionRecorder, SuggestionStatus } from '../matchingSuggestionClient';
 import type { ChatNextStep } from '../generated/mrOneHookModels';
@@ -119,7 +120,7 @@ export async function reviewInterests(
 export const outcomes: Record<SuggestionStatus, string> = {
   RECORDED: 'I saved your preference for Discover.',
   MATCHING_OFF: 'Matching is off, so I didn’t update Discover.',
-  PREMIUM_REQUIRED: 'Your current membership doesn’t include this Discover update.',
+  PREMIUM_REQUIRED: discoverDenied,
   UNAVAILABLE: 'I couldn’t confirm the Discover update. Please check your preferences.',
 };
 

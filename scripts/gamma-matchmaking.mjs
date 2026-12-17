@@ -149,8 +149,10 @@ async function run() {
       await chat(1, 'Remember I like hiking');
       const reuse = await chat(1, 'Preview my saved interests for Discover');
       const code = reuse.nextStep?.code;
-      check(code && reuse.reply.includes('hiking'), 'Missing saved-interest preview');
-      await chat(1, 'Cancel ' + code);
+      check(reuse.nextStep?.kind === 'browse' && !code && reuse.nextStep?.topics?.[0] === 'hiking',
+        'Must should browse without a save command');
+      check(reuse.reply.includes('Super or Infinity') && reuse.reply.includes('separate Pro subscription'),
+        'Membership and chat Pro were not distinguished');
       check(!(await request(1, '/matching/suggestions')).oneHook, 'Saved-interest preview changed Discover');
     } finally {
       await chat(1, 'Forget my memory');
