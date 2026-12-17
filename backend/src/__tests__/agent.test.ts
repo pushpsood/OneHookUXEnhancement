@@ -6,6 +6,7 @@ import { MemberMemory } from '../agent/memory';
 import { ActionStore } from '../agent/actions';
 import { BlobTurnJournal } from '../agent/turnJournal';
 import { runTurn, type TurnServices } from '../agent/runTurn';
+import { restoredPlans } from '../agent/restoredPlans';
 import { discoverRequest } from '../agent/discover';
 import { contradictsPlanRules, planAnswer, planRules } from '../knowledge/plans';
 import { productGuide } from '../knowledge/product';
@@ -154,6 +155,35 @@ test('known misleading provider upsells are replaced before storage or delivery'
   assert.equal(result.nextStep?.kind, 'plans');
   assert.equal(result.reply, planRules);
   assert.equal(counts.writes, 0);
+});
+
+test('restoring a legacy refusal or retrying it shows current options without replaying the save', async () => {
+  const { send, services, container, counts } = fixture();
+  services.suggestionRecorder!.record = async () => { counts.writes++; return 'PREMIUM_REQUIRED'; };
+  const first = await send(randomUUID());
+  const key = randomUUID(), cmd = 'Confirm ' + first.nextStep!.code;
+  await send(key, first.session?.sessionId, cmd);
+  const path = container.names('sessions/')[0]!;
+  const old = JSON.parse(container.blobs.get(path)!.toString());
+  const turn = old.session.messages.at(-1);
+  turn.content = 'Your current membership doesn’t include this Discover update.';
+  delete turn.nextStep;
+  const bytes = Buffer.from(JSON.stringify(old));
+  container.blobs.set(path, bytes);
+  const restored = restoredPlans(turn);
+  assert.equal(restored.nextStep?.kind, 'discoverMembership');
+  assert.match(restored.content, /Super or Infinity/);
+  assert.match(restored.content, /separate Pro subscription/);
+  const replay = await send(key, first.session?.sessionId, cmd);
+  assert.equal(replay.reply, restored.content);
+  assert.equal(replay.nextStep?.kind, 'discoverMembership');
+  assert.equal(counts.writes, 1);
+  assert.deepEqual(container.blobs.get(path), bytes);
+  for (const other of [{ ...turn, role: 'user' }, { ...turn, content: 'Your preference is saved.' },
+    { ...turn, content: 'Super includes Pro. https://bad.test' }]) assert.equal(restoredPlans(other), other);
+  const corrected = restoredPlans({ ...turn, content: 'Super includes Pro' });
+  assert.equal(corrected.content, planRules);
+  assert.equal(corrected.nextStep?.code, undefined);
 });
 
 test('a standalone Pro subscription never grants Discover saves and a paid membership can preview without Pro', async () => {

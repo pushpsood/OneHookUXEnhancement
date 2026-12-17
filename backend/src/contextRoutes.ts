@@ -1,4 +1,5 @@
 import { portalAdmin, ReviewProblem, type AdminInbox } from './feedback/admin';
+import { restoredPlans } from './agent/restoredPlans';
 import { unsafeAssistant, withheld } from './agent/guardrails';
 import { InvalidVote } from './feedback/inbox';
 import { feedbackFields, restoredFeedback } from './feedback/turn';
@@ -237,6 +238,7 @@ export function createContextualRouter(
         }
         const messages = session.messages
           .slice(-(policy.maxMessages - (policy.maxMessages % 2)))
+          .map(restoredPlans)
           .map(({ role, content, createdAt, mood, attachments, nextStep }, index, turns) => ({
             ...(role === 'assistant' && unsafeAssistant(content, nextStep) ? { content: withheld } : {
               content, ...restoredFeedback(services.feedback, req.auth!.subject, !!session.matchId, turns, index),

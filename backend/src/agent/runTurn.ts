@@ -1,3 +1,4 @@
+import { restoredPlans } from './restoredPlans';
 import { guardDraft, isFilterError, withheld, unsafeAssistant } from './guardrails';
 import type { FeedbackPort } from '../feedback/inbox';
 import { browseRules, contradictsPlanRules, myPlan, planAnswer, planRules } from '../knowledge/plans';
@@ -107,7 +108,8 @@ export async function runTurn(
           || ((receipt.contextUsed.messageHistory || input.attachmentCertificates) && !match?.messageHistoryAllowed)) {
           throw new TurnConflict('TURN_ALREADY_COMPLETED');
         }
-        return { ...receipt, requestId, ...(previous.nextStep && { nextStep: previous.nextStep }), session: summary(session), reply: previous.content, mood: previous.mood ?? 'Neutral',
+        const restored = restoredPlans(previous);
+        return { ...receipt, requestId, ...(restored.nextStep && { nextStep: restored.nextStep }), session: summary(session), reply: restored.content, mood: previous.mood ?? 'Neutral',
           ...(suggestionStatus && { matchSuggestion: { status: suggestionStatus, reasoning: discoverRequest(input)?.reasoning ?? 'You confirmed this Discover preference.' } }),
         };
       }
