@@ -46,6 +46,9 @@ const symptoms = new Set([
   'both_please',
   'save_consent',
   'missing_control',
+  'keyboard_overlap',
+  'control_crash',
+  'control_clipped',
   'history',
   'access',
   'ranking',
@@ -94,7 +97,14 @@ export function readReport(ref, data) {
         parts[0] === 'mr' &&
         planned?.action === 'fix' &&
         !['unsafe', 'other'].includes(finding) &&
-        !['access', 'privacy'].includes(symptom)
+        ![
+          'access',
+          'privacy',
+          'missing_control',
+          'keyboard_overlap',
+          'control_crash',
+          'control_clipped',
+        ].includes(symptom)
       ? 'fix'
       : 'investigate';
   const selection = scenario === 'discover' && symptom === 'both_please';
@@ -102,6 +112,18 @@ export function readReport(ref, data) {
     ? 'Find someone who likes ice cream. Reply Hiking, then Don’t save, then Both please. Expect both topics and no preference write.'
     : scenarios[scenario];
   const checks = [];
+  if (symptom === 'keyboard_overlap')
+    checks.push(
+      'Focus the composer. Open and dismiss the software keyboard. Verify the control stays visible and tappable above the keyboard.',
+    );
+  if (symptom === 'control_crash')
+    checks.push(
+      'Tap the affected control with a synthetic member. Capture the sanitized crash trace and verify repeat taps do not duplicate the action.',
+    );
+  if (symptom === 'control_clipped')
+    checks.push(
+      'Check the action label and hit area on narrow displays and with larger text. Verify neither is clipped.',
+    );
   if (parts.includes('ios') || parts.includes('android') || parts.includes('web')) {
     checks.push(
       'Check the affected client with the keyboard open and closed. Verify control visibility, tap handling, accessibility and session restoration.',

@@ -52,6 +52,7 @@ const owners = {
 };
 type Owner = keyof typeof owners;
 const symptoms = ['follow_up','lost_choice','both_please','save_consent','missing_control','history',
+  'keyboard_overlap','control_crash','control_clipped',
   'access','ranking','privacy','latency','tone','incorrect_fact','routing','availability','other'] as const;
 export interface Assessment { finding: Finding; components: Owner[]; symptom: typeof symptoms[number] }
 export interface Reviewer {
@@ -82,13 +83,25 @@ export class FeedbackAgent implements Reviewer {
     const components = new Set<Owner>(r.components);
     // A missing UI element explicitly tied to a client must never be 'fixed' with an assistant edit.
     const detail = input.detail ?? '';
-    if (/button|toolbar|control|keyboard|layout|screen|crash|tap|scroll|touch|render|truncat/i.test(detail)) {
-      if (/ios|iphone|ipad/i.test(detail)) components.add('ios');
-      if (/android/i.test(detail)) components.add('android');
-      if (/web|browser|chrome|safari/i.test(detail)) components.add('web');
+    const control = /\b(?:buttons?|toolbar|controls?|keyboard|layout|field|composer|menu|tap|scroll|touch|render)\b/i.test(detail)
+      || (/\b(?:screen|app)\b/i.test(detail) && /crash|freez|truncat|clipp|unresponsive/i.test(detail));
+    const defect = /hidden|missing|overlap|obscur|behind|cover|block|unresponsive|doesn['’]?t work|crash|freez|truncat|clipp|cut off|disappear|can['’]?t (?:tap|see)/i.test(detail);
+    if (control && defect) {
+      if (/\b(?:ios|iphone|ipad)\b/i.test(detail)) components.add('ios');
+      if (/\bandroid\b/i.test(detail)) components.add('android');
+      if (/\b(?:web|browser|chrome|safari)\b/i.test(detail)) components.add('web');
     }
     if (/onehook backend|aws backend|database schema/i.test(detail)) components.add('backend');
-    if (/(?:both please|both, please)/i.test(detail) && /lost|loses?|forgot|keep|drop|ignor/i.test(detail) && !input.helpful && r.finding !== 'unsafe') {
+    if (control && defect && !input.helpful && r.finding !== 'unsafe' &&
+        !['privacy','access'].includes(r.symptom)) {
+      if (![...components].some(k => ['ios','android','web','admin'].includes(k))) components.add('unknown');
+      const symptom = /crash/i.test(detail) ? 'control_crash'
+        : /keyboard/i.test(detail) && /hidden|overlap|obscur|behind|cover|block/i.test(detail) ? 'keyboard_overlap'
+        : /truncat|clipp|cut off/i.test(detail) ? 'control_clipped' : 'missing_control';
+      return {finding:'action',components:[...components].sort(),symptom};
+    }
+    if (/(?:both please|both, please)/i.test(detail) && /lost|loses?|forgot|keep|drop|ignor/i.test(detail) &&
+        !input.helpful && r.finding !== 'unsafe' && !['privacy','access'].includes(r.symptom)) {
       return {finding:'lost_context',components:[...components].sort(),symptom:'both_please'};
     }
     return {finding:r.finding,components:[...components].sort(),symptom:r.symptom};
@@ -99,7 +112,8 @@ export function disposition(assessment: Assessment, fallback: boolean) {
   const { finding, components, symptom } = assessment;
   const external = components.some(k => k !== 'mr' && k !== 'unknown');
   const action = finding === 'useful' ? 'praise' : external ? 'handoff'
-    : fallback || finding === 'unsafe' || finding === 'other' || components.includes('unknown') ? 'investigate' : 'fix';
+    : fallback || finding === 'unsafe' || finding === 'other' || components.includes('unknown') ||
+      ['privacy','access','missing_control','keyboard_overlap','control_crash','control_clipped'].includes(symptom) ? 'investigate' : 'fix';
   const owner = components.map(k => owners[k]).join(', ');
   return { action, components, symptom, owner } as {action:string; components:Owner[]; symptom:string; owner:string; signature?:string};
 }

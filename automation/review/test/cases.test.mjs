@@ -260,3 +260,19 @@ test('developer status links to the actual build, separates pending from failed,
   assert.doesNotMatch(board['System.Description'], /private text|BBBBBBBBB/);
   assert.match(ticketUpdate(row, c, { ...s, last: 'validation failed' }).ticket.review, /Validation failed/);
 });
+
+test('client controls need an owner, and each concrete defect has a specific reproduction', () => {
+  for (const [symptom, check] of [
+    ['control_crash', /crash trace/],
+    ['keyboard_overlap', /software keyboard/],
+    ['control_clipped', /larger text/],
+  ]) {
+    const c = snapshot({ engineering: { action: 'fix', components: ['ios'], symptom } });
+    assert.equal(c.action, 'handoff');
+    assert.match(c.repro, check);
+    assert.equal(
+      snapshot({ engineering: { action: 'fix', components: ['mr'], symptom } }).action,
+      'investigate',
+    );
+  }
+});

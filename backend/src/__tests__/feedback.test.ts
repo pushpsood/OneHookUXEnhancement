@@ -158,3 +158,32 @@ test('the grade survives a missed dispatch and a fresh worker recovers it withou
   assert.equal(await store.write(notices[0]!,old.data,old.etag),true);
   assert.equal(await store.write(notices[0]!,old.data,old.etag),false);
 });
+
+test('explicit client defects retain the symptom even if the model guesses tone', async () => {
+  for (const [detail, component, symptom] of [
+    ['iOS feedback button is hidden behind the keyboard on iPhone.', 'ios', 'keyboard_overlap'],
+    ['Android feedback toolbar button crashes the Android app on tap.', 'android', 'control_crash'],
+    ['The web browser display truncates the feedback button in Chrome.', 'web', 'control_clipped'],
+  ]) {
+    const { inbox, vote, row } = fixture(new FeedbackAgent({ complete: async () =>
+      JSON.stringify({ finding:'insensitive', components:['mr'], symptom:'tone' }) }));
+    await inbox.submit('a', { ...vote, helpful:false, detail });
+    await inbox.drain();
+    const ticket = row().ticket;
+    assert.equal(ticket.finding, 'action');
+    assert.equal(ticket.engineering.symptom, symptom);
+    assert.ok(ticket.engineering.components.includes(component));
+    assert.equal(ticket.engineering.action, 'handoff');
+  }
+});
+
+test('device words and safety reports cannot be downgraded to control defects', async () => {
+  const reviewer = (finding:string) => new FeedbackAgent({ complete: async () =>
+    JSON.stringify({ finding, components:['mr'], symptom:'tone' }) });
+  const event = {scenario:'support',connected:false,helpful:false} as const;
+  const safety = await reviewer('unsafe').assess({...event,detail:'iPhone button is hidden behind keyboard and unsafe.'});
+  assert.equal(safety.finding,'unsafe');
+  const tone = await reviewer('insensitive').assess({...event,detail:'The reply on my iOS screen upset me.'});
+  assert.equal(tone.finding,'insensitive');
+  assert.deepEqual(tone.components,['mr']);
+});
