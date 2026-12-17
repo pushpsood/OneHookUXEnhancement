@@ -1,3 +1,4 @@
+import { memberOutput } from '../agent/memberOutput';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { OneHookAgent } from '../agent/orchestrator';
@@ -82,7 +83,7 @@ test('Azure constrains member turns to the permitted reads and excludes actions 
       content: JSON.stringify({ turn: formats.length === 1 ? {} : { reply, mood: 'Happy' } }),
     } }] };
   } } } };
-  const response = await run(new ModelRouter(new AzureChatModel(client as never, 'gpt-4o', true)));
+  const response = await run(new ModelRouter(new AzureChatModel(client as never, 'gpt-4o', memberOutput)));
   assert.equal(response.answer.reply, reply);
   assert.equal(formats.length, 2);
   assert.match(formats[0]!, /"type":"json_schema"/);
@@ -116,7 +117,7 @@ test('structured turns preserve bounded history searches and reject bad dates', 
       reply: 'Could you share the earlier message?', mood: 'Thinking', needsMoreContext: true, contextRequest: request,
     } }) } }],
   }) } } };
-  const model = new AzureChatModel(client as never, 'gpt-4o', true);
+  const model = new AzureChatModel(client as never, 'gpt-4o', memberOutput);
   const result = await run(model);
   assert.deepEqual(result.answer.contextRequest?.dateRange, { from: '2026-12-01T00:00:00.000Z' });
   request.dateRange.from = 'invalid';

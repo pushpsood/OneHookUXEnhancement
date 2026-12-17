@@ -1,11 +1,21 @@
 import { checkCompletion, FilteredCompletion, isFilterError } from './guardrails';
 import type { AzureOpenAI } from 'openai';
 import { setTimeout as delay } from 'node:timers/promises';
-import { MemberOutputError, turnFormat, unwrapTurn } from './memberOutput';
 
 export interface TurnFormat {
   reads: readonly string[];
   answerOnly?: boolean;
+}
+
+// Per-consumer output contracts keep this transport usable by the isolated
+// feedback worker, which has no dependency on the member agent or its tools.
+export interface OutputContract {
+  instructions: string;
+  format(options: TurnFormat): {
+    type: 'json_schema';
+    json_schema: { name: string; strict: true; schema: Record<string, unknown> };
+  };
+  decode(raw: string): string;
 }
 
 interface RoutingBudget {
@@ -54,23 +64,22 @@ export class ModelRouter implements ChatModel {
 
 export class AzureChatModel implements ChatModel {
   constructor(private readonly client: AzureOpenAI, private readonly deployment: string,
-    private readonly structuredTurns = false) {}
+    private readonly contract?: OutputContract) {}
 
   async complete(system: string, question: string, signal: AbortSignal, _budget?: RoutingBudget, format?: TurnFormat) {
-    const structured = this.structuredTurns && format;
-    const instructions = structured
-      ? system + '\nPlace the decision inside the "turn" property of the supplied JSON schema. Use null when no date range is needed.'
-      : system;
+    const contract = format && this.contract;
+    const instructions = contract ? system + '\n' + contract.instructions : system;
     const result = await this.client.chat.completions.create({
       model: this.deployment,
       messages: [{ role: 'system', content: instructions }, { role: 'user', content: question }],
-      response_format: structured ? turnFormat(format.reads, format.answerOnly) : { type: 'json_object' },
+      response_format: contract && format ? contract.format(format) : { type: 'json_object' },
       max_tokens: 900,
     }, { signal, maxRetries: 0 });
     checkCompletion(result);
     if (result.usage) console.info('Model tokens', { input: result.usage.prompt_tokens, output: result.usage.completion_tokens });
     const text = result.choices[0]?.message?.content;
-    if (!text) throw new MemberOutputError('reply');
-    return structured ? unwrapTurn(text) : text;
+    if (contract) return contract.decode(text ?? '');
+    if (!text) throw new Error('Missing model response');
+    return text;
   }
 }

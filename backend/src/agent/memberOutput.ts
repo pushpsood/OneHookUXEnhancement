@@ -1,3 +1,4 @@
+import type { OutputContract } from './model';
 import { modelMoods, validateModelResponse } from '../contextPrompt';
 
 const text = { type: 'string' };
@@ -10,7 +11,7 @@ const answer = { reply: text, mood: { type: 'string', enum: modelMoods } };
 // Azure requires an object at the root and every property to be required.
 // Mutually exclusive branches keep a draft separate from a read or a proposal.
 // The local validators remain authoritative for consent, limits and side effects.
-export function turnFormat(reads: readonly string[], answerOnly = false) {
+function turnFormat(reads: readonly string[], answerOnly = false) {
   const choices = [object(answer)];
   if (!answerOnly) {
     choices.push(object({
@@ -26,7 +27,7 @@ export function turnFormat(reads: readonly string[], answerOnly = false) {
   }
   return {
     type: 'json_schema' as const,
-    json_schema: { name: 'member_turn', strict: true, schema: object({ turn: { anyOf: choices } }) },
+    json_schema: { name: 'member_turn', strict: true as const, schema: object({ turn: { anyOf: choices } }) },
   };
 }
 
@@ -53,7 +54,7 @@ export function validateMemberAnswer(value: unknown, limit: number) {
 
 // Only the provider adapter uses the wire envelope. Other ChatModel implementations
 // can continue to supply the original plain decision.
-export function unwrapTurn(raw: string) {
+function unwrapTurn(raw: string) {
   let value;
   try { value = JSON.parse(raw); } catch { throw new MemberOutputError('json'); }
   if (value === null || typeof value !== 'object' || !Object.hasOwn(value, 'turn') ||
@@ -67,3 +68,9 @@ export function unwrapTurn(raw: string) {
   }
   return JSON.stringify(turn);
 }
+
+export const memberOutput: OutputContract = {
+  instructions: 'Place the decision inside the "turn" property of the supplied JSON schema. Use null when no date range is needed.',
+  format: ({ reads, answerOnly }) => turnFormat(reads, answerOnly),
+  decode: unwrapTurn,
+};
