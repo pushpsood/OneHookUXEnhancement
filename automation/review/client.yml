@@ -8,7 +8,11 @@ parameters:
   - name: suite
     type: string
     default: all
-    values: [all, simulator, warmup, exercise]
+    values: [all, simulator, warmup, exercise, probe]
+  - name: mobile
+    type: string
+    default: auto
+    values: [auto, hosted]
   - name: journey
     type: string
     default: discover
@@ -16,9 +20,38 @@ parameters:
 variables:
   - group: gamma-review-clients
 jobs:
+  - job: Route
+    pool:
+      vmImage: ubuntu-24.04
+    timeoutInMinutes: 5
+    steps:
+      - checkout: self
+        persistCredentials: false
+      - bash: node automation/review/mobile-route.mjs
+        name: selectPool
+        env:
+          SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+          MOBILE_MODE: ${{ parameters.mobile }}
+  - job: MacMobile
+    dependsOn: Route
+    condition: and(succeeded(), eq('${{ parameters.suite }}', 'probe'))
+    timeoutInMinutes: 5
+    pool:
+      name: OneHook-Gamma-Mobile
+      demands:
+        - Agent.Name -equals OneHook-Mac-Gamma
+        - OH_GAMMA_MOBILE -equals 1
+    steps:
+      - checkout: self
+        persistCredentials: false
+        clean: true
+      - bash: bash automation/review/mac-probe.sh
+        displayName: Check isolated mobile toolchains
   - ${{ each platform in split('Web,Android,iOS,BuildSimulator', ',') }}:
     - job: ${{ platform }}
       timeoutInMinutes: 55
+      ${{ if and(eq(platform, 'BuildSimulator'), eq(parameters.suite, 'probe')) }}:
+        condition: false
       ${{ if eq(platform, 'iOS') }}:
         dependsOn: BuildSimulator
         condition: and(not(canceled()), eq(dependencies.BuildSimulator.result, 'Succeeded'), ne('${{ parameters.suite }}', 'warmup'))
