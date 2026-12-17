@@ -54,6 +54,7 @@ steps:
           displayName: Verify ${{ platform }} Discover refinement
           condition: and(succeeded(), eq(variables.localReady, 'true'))
           env:
+            GRADLE_OPTS: -Dorg.gradle.workers.max=4
             OH_EXERCISE: ${{ parameters.suite }}
             OH_JOURNEY: ${{ parameters.journey }}
             EXPECT_REVISION: ${{ parameters.revision }}

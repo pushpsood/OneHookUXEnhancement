@@ -65,6 +65,16 @@ else
   fi
   mkdir -m 700 "$target"
   touch "$target/.managed"
+  # Share the laptop with foreground development. This function is inherited
+  # only by the local build shell, never by a hosted job or another login.
+  xcodebuild() {
+    if [[ "$1" == "-scmProvider" ]]; then
+      /usr/bin/xcodebuild -jobs 4 "$@"
+    else
+      /usr/bin/xcodebuild "$@"
+    fi
+  }
+  export -f xcodebuild
   AGENT_TEMPDIRECTORY="$target" bash "$scripts/test-client.sh" prepare "$platform"
   if [[ "$1" == iOS ]]; then
     # The hosted fixture uses only Products at runtime. Drop temporary source
