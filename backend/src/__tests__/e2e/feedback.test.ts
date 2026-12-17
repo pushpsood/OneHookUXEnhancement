@@ -1,3 +1,4 @@
+import { TicketDesk } from '../../feedback/admin';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -41,6 +42,16 @@ test('Azurite: restored vote survives chat deletion, two restarted workers creat
   assert.equal(rows.length, 1);
   assert.equal(rows[0]?.ticket?.finding, 'confusing');
   assert.doesNotMatch(JSON.stringify(rows), /synthetic review|Find me a match|sealed/);
+  assert.equal(await inbox.submit(subject, vote), true);
+  const desk = new TicketDesk(container, new BlobInbox(container), await receiptKey(container));
+  const open = await desk.review({}, 'test-admin');
+  assert.equal(open.tickets.length, 1);
+  const resolve = open.tickets[0]!.handle;
+  assert.doesNotMatch(JSON.stringify(open), /synthetic review|Find me a match|sealed|fingerprint/);
+  await assert.rejects(desk.review({ resolve: 'fabricated' }, 'test-admin'));
+  await desk.review({ resolve }, 'test-admin');
+  assert.equal((await desk.review({}, 'test-admin')).tickets.length, 0);
+  await assert.rejects(desk.review({ resolve }, 'test-admin'));
   await sessionStore.eraseUser(subject);
   for await (const _ of container.listBlobsFlat({ prefix: 'feedback/' })) assert.fail('retained after account erasure');
 });

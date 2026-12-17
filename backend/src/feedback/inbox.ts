@@ -55,7 +55,7 @@ export class BlobInbox implements InboxStore {
 export class InvalidVote extends Error {}
 export interface FeedbackPort {
   issue(subject: string, exchange: Exchange): string | undefined;
-  submit(subject: string, input: unknown): Promise<void>;
+  submit(subject: string, input: unknown): Promise<boolean>;
 }
 
 // One authoritative envelope per member + response. A conditional replacement
@@ -81,9 +81,9 @@ export class FeedbackInbox implements FeedbackPort {
     for (let attempt = 0; attempt < 4; attempt++) {
       try {
         const existing = await this.store.read(path);
-        if (existing?.data.fingerprint === fingerprint || (existing?.data.helpful === helpful && !detail)) return;
+        if (existing?.data.fingerprint === fingerprint || (existing?.data.helpful === helpful && !detail)) return !!existing.data.ticket;
         const pending = { sealed: this.receipts.seal(path, event), at, due: at + (detail ? 0 : 15000), attempts: 0 };
-        if (await this.store.write(path, { version: 1, fingerprint, helpful, pending }, existing?.etag)) return;
+        if (await this.store.write(path, { version: 1, fingerprint, helpful, pending }, existing?.etag)) return false;
       } catch (error) { if (!conflicts(error)) throw error; }
     }
     throw new Error('Review busy');

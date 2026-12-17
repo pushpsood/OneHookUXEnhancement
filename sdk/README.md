@@ -34,6 +34,7 @@ Works in **Node.js (>= 18)**, **browsers** (Fetch), and **React Native**, with C
   - [`GetHealth`](#gethealth)
   - [`PublicProductChat`](#publicproductchat)
   - [`ProductConnectionChat`](#productconnectionchat)
+  - [`ReviewChatFeedback`](#reviewchatfeedback)
   - [`SubmitChatFeedback`](#submitchatfeedback)
   - [`ListChatSessions`](#listchatsessions)
   - [`GetChatSession`](#getchatsession)
@@ -543,6 +544,7 @@ function requiresCognitoToken(operationId: string): boolean {
 | `GetHealth` | `GET` | `/health` | `none` | `200` | `GetHealthCommand` / `getHealth` |
 | `PublicProductChat` | `POST` | `/api/public/product-chat` | `none` | `200` | `PublicProductChatCommand` / `publicProductChat` |
 | `ProductConnectionChat` | `POST` | `/api/member/product-connection-chat` | `cognito` | `200` | `ProductConnectionChatCommand` / `productConnectionChat` |
+| `ReviewChatFeedback` | `POST` | `/api/admin/mr-onehook/feedback` | `cognito` | `200` | `ReviewChatFeedbackCommand` / `reviewChatFeedback` |
 | `SubmitChatFeedback` | `POST` | `/api/member/product-connection-chat/feedback` | `cognito` | `200` | `SubmitChatFeedbackCommand` / `submitChatFeedback` |
 | `ListChatSessions` | `GET` | `/api/member/product-connection-chat/sessions` | `cognito` | `200` | `ListChatSessionsCommand` / `listChatSessions` |
 | `GetChatSession` | `GET` | `/api/member/product-connection-chat/sessions/{sessionId}` | `cognito` | `200` | `GetChatSessionCommand` / `getChatSession` |
@@ -595,6 +597,19 @@ One chat turn with Mr OneHook for a signed-in member: either a product question 
 - **Input:** `ProductConnectionChatCommandInput` (`ProductConnectionChatRequest`) — `message` (required; may be `""` when `attachmentIds` is non-empty), optional `idempotencyKey` (`Idempotency-Key` header), `matchId`, `contextOptions`, `ephemeralMessageContext`, `contextRequestId`, `sessionOptions`, `attachmentIds` (up to 3), `attachmentCertificates` (up to 3, binding match-chat files).
 - **Output:** `ProductConnectionChatCommandOutput` (`ProductConnectionChatResponse` & `__MetadataBearer`) — `reply`, `mood`, `contextUsed`, `requestId`, optional `needsMoreContext`, `contextRequest`, `remainingMessages`, `matchSuggestion`, `session`, `evictedSessionIds`, `plan`.
 - **Errors:** `BadRequestError` (`400`: `INVALID_CONTEXTUAL_CHAT_REQUEST`, `ATTACHMENT_NOT_USABLE`, `ATTACHMENT_HASH_MISMATCH`), `UnauthorizedError` (`401`: `AUTH_REQUIRED`, `INVALID_ACCESS_TOKEN`), `MessageLimitReachedError` (`402`: `MESSAGE_LIMIT_REACHED`), `ForbiddenError` (`403`: `CHAT_SESSION_NOT_INCLUDED_IN_TIER`, `MESSAGE_CONTEXT_NOT_ALLOWED`, `PRO_REQUIRED`, `MESSAGE_CERTIFICATE_INVALID`), `NotFoundError` (`404`: `MATCH_NOT_AVAILABLE`, `CHAT_SESSION_NOT_FOUND`, `ATTACHMENT_NOT_FOUND`, `ENDPOINT_NOT_FOUND`), `ChatSessionLimitReachedError` (`409`: `CHAT_SESSION_LIMIT_REACHED`), `ConflictError` (`409`: `ATTACHMENT_NOT_READY`), `PayloadTooLargeError` (`413`), `TooManyRequestsError` (`429`: `RATE_LIMITED`, `AI_RATE_LIMITED`), `InternalServerError` (`500`), `ServiceUnavailableError` (`503`: `CONTEXT_NOT_CONFIGURED`, `CHAT_SESSION_STORAGE_NOT_CONFIGURED`, `CHAT_TEMPORARILY_UNAVAILABLE`, `CONTEXT_TEMPORARILY_UNAVAILABLE`, `ATTACHMENTS_NOT_CONFIGURED`)
+
+---
+
+### `ReviewChatFeedback`
+
+List open gamma tickets. Supply an opaque revision handle to resolve one. Configure a separate service client with a portal super-admin ID token for this route. Member credentials are refused.
+
+- **HTTP:** `POST /api/admin/mr-onehook/feedback` · **Auth:** `cognito` · **Success:** `200`
+- **Command:** `ReviewChatFeedbackCommand`
+- **Aggregated method:** `client.reviewChatFeedback(args, options?)`
+- **Input:** `ReviewChatFeedbackCommandInput` (`ReviewChatFeedbackRequest`) — optional `cursor`, `resolve`
+- **Output:** `ReviewChatFeedbackCommandOutput` (`ReviewChatFeedbackResponse` & `__MetadataBearer`) — `tickets`, optional `cursor`
+- **Errors:** `BadRequestError` (`400`), `UnauthorizedError` (`401`), `ForbiddenError` (`403`), `NotFoundError` (`404`), `ConflictError` (`409`), `PayloadTooLargeError` (`413`), `InternalServerError` (`500`), `ServiceUnavailableError` (`503`)
 
 ---
 
@@ -986,6 +1001,37 @@ Empty response object `{}` returned on `204 No Content`.
 | `status` | `string` | Yes | Always `"ok"`. |
 | `timestamp` | `string` | Yes | ISO-8601 server timestamp. |
 
+#### `ReviewChatFeedbackRequest`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `cursor` | `string` | No | Continue a listing. |
+| `resolve` | `string` | No | Current ticket handle to acknowledge. |
+
+#### `ReviewChatFeedbackResponse`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `tickets` | `FeedbackTicket[]` | Yes | Open tickets for OneHook admins. |
+| `cursor` | `string` | No | Continue a listing. |
+
+#### `FeedbackTicket`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string` | Yes | Opaque ticket ID |
+| `at` | `string` | Yes | UTC event time |
+| `handle` | `string` | Yes | Opaque revision for resolution |
+| `scenario` | `string` | Yes | Synthetic test journey |
+| `scope` | `string` | Yes | Personal or connection |
+| `finding` | `string` | Yes | Classified finding |
+| `review` | `string` | Yes | Triage outcome |
+| `priority` | `string` | Yes | Triage urgency |
+| `reproduce` | `string` | Yes | Synthetic reproduction |
+| `prompt` | `string` | Yes | Suggested implementation prompt for review |
+| `helpful` | `boolean` | Yes | Positive rating |
+| `hasDetail` | `boolean` | Yes | Member supplied additional details |
+
 #### `SubmitChatFeedbackRequest`
 
 | Field | Type | Required | Description |
@@ -999,6 +1045,7 @@ Empty response object `{}` returned on `204 No Content`.
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `accepted` | `boolean` | Yes | Vote stored. |
+| `reviewed` | `boolean` | No | Repeat of an already reviewed vote. |
 
 #### `ListChatSessionsResponse`
 

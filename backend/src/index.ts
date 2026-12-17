@@ -220,11 +220,12 @@ if (contextualConfig.ready && blobServiceClient) {
     const usage = new AttachmentUsageLedger(proStore, attachmentConfig);
     attachments = { store: attachmentStore, processor, usage, queue: new AttachmentProcessingQueue(attachmentStore, processor, usage) };
   }
+  const feedback = contextualConfig.stage === 'gamma' ? startFeedback(sessionContainer, memberModel) : undefined;
   contextualServices = {
     client,
     deployment,
     model: memberModel,
-    ...(contextualConfig.stage === 'gamma' && { feedback: startFeedback(sessionContainer, memberModel) }),
+    ...(feedback && { feedback, desk: feedback }),
     dataClient,
     ...(proService ? { pro: proService } : {}),
     ...(attachments ? { attachments } : {}),

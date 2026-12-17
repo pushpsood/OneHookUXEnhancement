@@ -1,3 +1,4 @@
+import { ReviewProblem } from '../feedback/admin';
 import { BlobInbox, FeedbackInbox } from '../feedback/inbox';
 import { receiptKey } from '../feedback/receipt';
 import { ActionStore } from '../agent/actions';
@@ -359,6 +360,13 @@ test('(c) every route answers bodies that match its declared responses in mr-one
   const attachments = { store: attachmentStore, processor, usage, queue };
   const chatKey = newCertificateKey();
   const services = {
+    adminAuth: async (value: string) => value === 'Bearer test-admin' ? 'synthetic' : undefined,
+    desk: { review: async (body: { resolve?: string }) => {
+      if (body.resolve === 'bad') throw new ReviewProblem(400);
+      if (body.resolve === 'conflict') throw new ReviewProblem(409);
+      if (body.resolve === 'down') throw new Error('unavailable');
+      return { tickets: [] };
+    } },
     feedback: new FeedbackInbox(new BlobInbox(container.asContainer()), await receiptKey(container.asContainer()), { review: async () => 'other' }),
     messageCertificates: new Es256CertificateVerifier(new StaticKeySource(jwksOf(chatKey))),
     client: model as never, deployment: 'test', dataClient: dataClient as never, chatQuota,
@@ -518,6 +526,17 @@ test('(c) every route answers bodies that match its declared responses in mr-one
     await call('model failure', 503, { method: 'POST', path: chat, as: ['p9', 'SUPER'], body: { message: 'model-broken' } });
     for (let i = 0; i < 20; i++) await call('member rate limit (allowed)', 200, { method: 'POST', path: chat, as: ['chatty', 'SUPER'], body: { message: 'hello' } });
     await call('member rate limit', 429, { method: 'POST', path: chat, as: ['chatty', 'SUPER'], body: { message: 'hello' } });
+
+    // ReviewChatFeedback uses the portal issuer only.
+    const adminPath = '/api/admin/mr-onehook/feedback';
+    const adminRequest = { method: 'POST', path: adminPath, headers: { authorization: 'Bearer test-admin' }, body: {} };
+    await call('admin desk', 200, adminRequest);
+    await call('admin signed out', 401, { method: 'POST', path: adminPath, body: {} });
+    await call('member refused', 403, { method: 'POST', path: adminPath, body: {}, as: ['reader', 'SUPER'] });
+    await call('admin off', 404, { ...adminRequest, app: 'off' });
+    await call('bad handle', 400, { ...adminRequest, body: { resolve: 'bad' } });
+    await call('stale ticket', 409, { ...adminRequest, body: { resolve: 'conflict' } });
+    await call('desk unavailable', 503, { ...adminRequest, body: { resolve: 'down' } });
 
     // SubmitChatFeedback
     const route = chat + '/feedback';

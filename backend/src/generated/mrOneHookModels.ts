@@ -18,6 +18,7 @@ export const OPERATIONS = [
   { operationId: "ProductConnectionChat", method: "POST", path: "/api/member/product-connection-chat" },
   { operationId: "PublicProductChat", method: "POST", path: "/api/public/product-chat" },
   { operationId: "PurchaseMrOneHookPro", method: "POST", path: "/api/member/mr-onehook-pro/subscription" },
+  { operationId: "ReviewChatFeedback", method: "POST", path: "/api/admin/mr-onehook/feedback" },
   { operationId: "SubmitChatFeedback", method: "POST", path: "/api/member/product-connection-chat/feedback" },
   { operationId: "UpdateMrOneHookProAutoRenew", method: "PUT", path: "/api/member/mr-onehook-pro/subscription/auto-renew" },
   { operationId: "UploadChatAttachment", method: "POST", path: "/api/member/product-connection-chat/attachments" },
@@ -242,6 +243,21 @@ export interface EphemeralMessageContext {
 
 /** Who sent a match-chat message or file, relative to the signed-in member. Taken from the Chat certificate. */
 export type ExcerptSpeaker = "self" | "match";
+
+export interface FeedbackTicket {
+  id: string;
+  at: string;
+  handle: string;
+  scenario: string;
+  scope: string;
+  finding: string;
+  review: string;
+  priority: string;
+  reproduce: string;
+  prompt: string;
+  helpful: boolean;
+  hasDetail: boolean;
+}
 
 /**
  * Mr OneHook's error body. On member routes `error` is a stable UPPER_SNAKE_CASE code; on the public
@@ -509,6 +525,16 @@ export interface PurchaseMrOneHookProResponseContent {
   notices: ProNotice[];
 }
 
+export interface ReviewChatFeedbackRequestContent {
+  cursor?: string;
+  resolve?: string;
+}
+
+export interface ReviewChatFeedbackResponseContent {
+  tickets: FeedbackTicket[];
+  cursor?: string;
+}
+
 export interface SavedSessionRef {
   sessionId: string;
   /** ISO-8601. */
@@ -548,6 +574,7 @@ export interface SubmitChatFeedbackRequestContent {
 }
 
 export interface SubmitChatFeedbackResponseContent {
+  reviewed?: boolean;
   accepted: boolean;
 }
 

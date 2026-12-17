@@ -5,6 +5,113 @@
         "version": "2026-11-01"
     },
     "paths": {
+        "/api/admin/mr-onehook/feedback": {
+            "post": {
+                "description": "Gamma OneHook Admin only. List sanitized tickets or acknowledge one ticket revision.\nUses the portal Cognito pool and requires the super-admin group.",
+                "operationId": "ReviewChatFeedback",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/ReviewChatFeedbackRequestContent"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "ReviewChatFeedback 200 response",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ReviewChatFeedbackResponseContent"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "BadRequestError 400 response",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/BadRequestErrorResponseContent"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "UnauthorizedError 401 response",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/UnauthorizedErrorResponseContent"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "ForbiddenError 403 response",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ForbiddenErrorResponseContent"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NotFoundError 404 response",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/NotFoundErrorResponseContent"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "ConflictError 409 response",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ConflictErrorResponseContent"
+                                }
+                            }
+                        }
+                    },
+                    "413": {
+                        "description": "PayloadTooLargeError 413 response",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/PayloadTooLargeErrorResponseContent"
+                                }
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "InternalServerError 500 response",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/InternalServerErrorResponseContent"
+                                }
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "ServiceUnavailableError 503 response",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ServiceUnavailableErrorResponseContent"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/api/member/mr-onehook-pro": {
             "get": {
                 "description": "The member's Mr OneHook plan, Pro subscription, prices, limits and notices (refunds, renewals, ...).",
@@ -2147,6 +2254,61 @@
                     "match"
                 ]
             },
+            "FeedbackTicket": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string"
+                    },
+                    "at": {
+                        "type": "string"
+                    },
+                    "handle": {
+                        "type": "string"
+                    },
+                    "scenario": {
+                        "type": "string"
+                    },
+                    "scope": {
+                        "type": "string"
+                    },
+                    "finding": {
+                        "type": "string"
+                    },
+                    "review": {
+                        "type": "string"
+                    },
+                    "priority": {
+                        "type": "string"
+                    },
+                    "reproduce": {
+                        "type": "string"
+                    },
+                    "prompt": {
+                        "type": "string"
+                    },
+                    "helpful": {
+                        "type": "boolean"
+                    },
+                    "hasDetail": {
+                        "type": "boolean"
+                    }
+                },
+                "required": [
+                    "at",
+                    "finding",
+                    "handle",
+                    "hasDetail",
+                    "helpful",
+                    "id",
+                    "priority",
+                    "prompt",
+                    "reproduce",
+                    "review",
+                    "scenario",
+                    "scope"
+                ]
+            },
             "ForbiddenErrorResponseContent": {
                 "type": "object",
                 "description": "Mr OneHook's error body. On member routes `error` is a stable UPPER_SNAKE_CASE code; on the public\nroute it is a human-readable message.",
@@ -2863,6 +3025,34 @@
                     "source"
                 ]
             },
+            "ReviewChatFeedbackRequestContent": {
+                "type": "object",
+                "properties": {
+                    "cursor": {
+                        "type": "string"
+                    },
+                    "resolve": {
+                        "type": "string"
+                    }
+                }
+            },
+            "ReviewChatFeedbackResponseContent": {
+                "type": "object",
+                "properties": {
+                    "tickets": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/FeedbackTicket"
+                        }
+                    },
+                    "cursor": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "tickets"
+                ]
+            },
             "SavedSessionRef": {
                 "type": "object",
                 "properties": {
@@ -2948,6 +3138,9 @@
             "SubmitChatFeedbackResponseContent": {
                 "type": "object",
                 "properties": {
+                    "reviewed": {
+                        "type": "boolean"
+                    },
                     "accepted": {
                         "type": "boolean"
                     }

@@ -51,11 +51,13 @@ export function createApp(options: AppOptions): Express {
       next();
     });
   }
-  app.use(cors({
+  app.use(cors<Request>((req, done) => done(null,
+    contextualConfig.stage === 'gamma' && req.path === '/api/admin/mr-onehook/feedback'
+      ? { origin: 'https://admin.onehook.club', methods: ['POST'] } : {
     ...(corsAllowedOrigins.length > 0 ? { origin: corsAllowedOrigins } : {}),
     // The attachment download names the file; the browser may read it.
     exposedHeaders: ['Content-Disposition', 'Server-Timing'],
-  }));
+  })));
   // JSON bodies are capped at 32 KB; the member chat turn at 256 KB, because its `ephemeralMessageContext`
   // carries up to 8 message certificates whose certified text is never refused for its length (it is
   // trimmed after verification). The attachment upload reads its own raw body (5 MiB) after it has

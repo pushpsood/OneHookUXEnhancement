@@ -95,6 +95,7 @@ test('the manifest lists every operation with its auth', () => {
   assert.deepEqual(
     API_OPERATIONS.map((o) => `${o.auth} ${o.method} ${o.path} ${o.operationId}`),
     [
+      'cognito POST /api/admin/mr-onehook/feedback ReviewChatFeedback',
       'cognito GET /api/member/mr-onehook-pro GetMrOneHookPro',
       'cognito DELETE /api/member/mr-onehook-pro/continuation CancelMrOneHookProContinuation',
       'cognito PUT /api/member/mr-onehook-pro/continuation ContinueMrOneHookProAfterMembership',

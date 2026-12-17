@@ -16,6 +16,7 @@ export interface ApiOperation {
 
 /** Every HTTP operation of onehook-mr-onehook-client, sorted by service, path, method. */
 export const API_OPERATIONS: readonly ApiOperation[] = [
+  { operationId: "ReviewChatFeedback", method: "POST", path: "/api/admin/mr-onehook/feedback", service: "mr-onehook", auth: "cognito" },
   { operationId: "GetMrOneHookPro", method: "GET", path: "/api/member/mr-onehook-pro", service: "mr-onehook", auth: "cognito" },
   { operationId: "CancelMrOneHookProContinuation", method: "DELETE", path: "/api/member/mr-onehook-pro/continuation", service: "mr-onehook", auth: "cognito" },
   { operationId: "ContinueMrOneHookProAfterMembership", method: "PUT", path: "/api/member/mr-onehook-pro/continuation", service: "mr-onehook", auth: "cognito" },

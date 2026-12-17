@@ -57,8 +57,8 @@ test('README.md covers every TypeScript export, model field, enum member, and er
 
   assert.ok(surface.rootExports.length >= 130, `Expected full root exports, got ${surface.rootExports.length}`);
   assert.deepEqual(surface.manifestExports, ['API_OPERATIONS', 'ApiAuth', 'ApiOperation']);
-  assert.equal(surface.commandClasses.size, 16);
-  assert.equal(surface.clientMethods.size, 16);
+  assert.equal(surface.commandClasses.size, 17);
+  assert.equal(surface.clientMethods.size, 17);
   assert.ok(surface.enums.size >= 17);
   assert.ok(surface.modelInterfaces.size >= 30);
   assert.ok(surface.errorClasses.size >= 14);

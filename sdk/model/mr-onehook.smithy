@@ -22,6 +22,7 @@ service MrOneHookService {
     errors: [PayloadTooLargeError, InternalServerError],
     operations: [
         ProductConnectionChat,
+        ReviewChatFeedback,
         SubmitChatFeedback,
         ListChatSessions,
         GetChatSession,
@@ -92,6 +93,55 @@ operation ProductConnectionChat {
     ]
 }
 
+/// Gamma OneHook Admin only. List sanitized tickets or acknowledge one ticket revision.
+/// Uses the portal Cognito pool and requires the super-admin group.
+@http(method: "POST", uri: "/api/admin/mr-onehook/feedback")
+operation ReviewChatFeedback {
+    input: ReviewChatFeedbackRequest,
+    output: ReviewChatFeedbackResponse,
+    errors: [BadRequestError, UnauthorizedError, ForbiddenError, NotFoundError, ConflictError, ServiceUnavailableError]
+}
+
+structure ReviewChatFeedbackRequest {
+    cursor: String,
+    resolve: String
+}
+
+structure ReviewChatFeedbackResponse {
+    @required
+    tickets: FeedbackTickets,
+    cursor: String
+}
+
+list FeedbackTickets { member: FeedbackTicket }
+
+structure FeedbackTicket {
+    @required
+    id: String,
+    @required
+    at: String,
+    @required
+    handle: String,
+    @required
+    scenario: String,
+    @required
+    scope: String,
+    @required
+    finding: String,
+    @required
+    review: String,
+    @required
+    priority: String,
+    @required
+    reproduce: String,
+    @required
+    prompt: String,
+    @required
+    helpful: Boolean,
+    @required
+    hasDetail: Boolean
+}
+
 /// Rate a specific reply. Repeating a vote or adding details updates the same review.
 /// A rated excerpt can survive chat deletion until review. Never send files or message certificates.
 @idempotent
@@ -118,6 +168,7 @@ structure SubmitChatFeedbackRequest {
 }
 
 structure SubmitChatFeedbackResponse {
+    reviewed: Boolean,
     @required
     accepted: Boolean
 }

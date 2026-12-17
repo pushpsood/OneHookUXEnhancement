@@ -1,3 +1,4 @@
+import { portalAdmin, ReviewProblem, type AdminInbox } from './feedback/admin';
 import { unsafe, withheld } from './agent/guardrails';
 import { InvalidVote } from './feedback/inbox';
 import { feedbackFields, restoredFeedback } from './feedback/turn';
@@ -28,6 +29,8 @@ import { registerProRoutes, registerUnavailableProRoutes } from './proRoutes';
 export interface ContextualServices extends TurnServices {
   client: AzureOpenAI;
   model?: ChatModel;
+  desk?: AdminInbox;
+  adminAuth?: typeof portalAdmin;
   deployment: string;
   productContextProvider: (query: string) => Promise<string>;
   pro?: ProSubscriptionService;
@@ -40,6 +43,21 @@ export function createContextualRouter(
   const router = Router();
   const unavailableStatus = config.enabled ? 503 : 404;
   const unavailableError = config.enabled ? 'CONTEXT_NOT_CONFIGURED' : 'ENDPOINT_NOT_FOUND';
+
+  router.post('/api/admin/mr-onehook/feedback', async (req, res): Promise<void> => {
+    res.set('Cache-Control', 'no-store');
+    if (!config.ready || !services?.desk) { res.status(404).json({ error: 'ENDPOINT_NOT_FOUND' }); return; }
+    const authorization = req.get('Authorization');
+    if (!authorization) { res.status(401).json({ error: 'AUTH_REQUIRED' }); return; }
+    const actor = await (services.adminAuth ?? portalAdmin)(authorization).catch(() => undefined);
+    if (!actor) { res.status(403).json({ error: 'ADMIN_REQUIRED' }); return; }
+    try {
+      res.json(await services.desk.review(req.body, actor));
+    } catch (error) {
+      if (error instanceof ReviewProblem) res.status(error.status).json({ error: 'INVALID_REVIEW' });
+      else res.status(503).json({ error: 'REVIEW_UNAVAILABLE' });
+    }
+  });
 
   if (!config.ready || !services) {
     router.post('/api/member/product-connection-chat/feedback', (_req, res) => {
@@ -74,8 +92,8 @@ export function createContextualRouter(
     createPrincipalRateLimiter(req => req.auth?.subject, 20), async (req, res): Promise<void> => {
       if (!services.feedback) { res.status(404).json({ error: 'ENDPOINT_NOT_FOUND' }); return; }
       try {
-        await services.feedback.submit(req.auth!.subject, req.body);
-        res.json({ accepted: true });
+        const reviewed = await services.feedback.submit(req.auth!.subject, req.body);
+        res.json({ accepted: true, reviewed });
       } catch (error) {
         if (error instanceof InvalidVote) res.status(400).json({ error: 'INVALID_FEEDBACK' });
         else res.status(503).json({ error: 'FEEDBACK_UNAVAILABLE' });
