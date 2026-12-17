@@ -941,24 +941,21 @@ permissions, rollout controls and health checks.
 
 ## Cross-Repo Dependency: OneHookClient Context
 
-The product context is one file, `CRUX.md`, kept in the **OneHookClient** repo. Its
-`.github/workflows/push-context.yml` uploads it to the `codecontext` container on every push to `main`
-that changes `CRUX.md` (or the workflow), and on manual dispatch. The backend reads `CRUX.md` with its
-managed identity. It refreshes the index after ten minutes and uses a warm copy during brief outages.
-After 24 hours without a successful refresh it supplies an explicit guide-unavailable instruction.
+[OneHookClient](https://github.com/pushpsood/OneHookClient/blob/main/CRUX.md) owns the product guide.
+When `CRUX.md` changes on GitHub `main`, a signed webhook starts the
+[gamma context pipeline](https://dev.azure.com/onehookclub/OneHook/_build?definitionId=2).
+It uses the `onehook-client-crux-gamma` federated service connection to publish and verify
+`onehookstorageag8rob/codecontext/CRUX.md`. Its storage permissions cover only that blob.
+The pipeline has no production target and requires no GitHub Actions secrets.
 
-**Deploy order matters:** this repo's Terraform must create the storage account before the upload can work.
+The chatbot reads the guide with its own App Service managed identity. It refreshes the index
+after ten minutes and uses a warm copy during brief outages. After 24 hours without a successful
+refresh it supplies an explicit guide-unavailable instruction.
 
-| Value | Defined here | Used by OneHookClient `push-context.yml` |
-|---|---|---|
-| Resource group | `onehook-chatbot-rg` (gamma) | Hardcoded `onehook-chatbot-rg` |
-| Container name | `codecontext` (`storage_container_name`) | Hardcoded |
-| Blob name | `CRUX.md` (read in `backend/src/index.ts`) | Hardcoded |
-| Storage account | `<storage_account_name><random suffix>` | First account in the resource group (`az storage account list`) |
-| Azure login | n/a | Its own secrets `AZURE_CLIENT_ID_CLIENT`, `AZURE_TENANT_ID_CLIENT`, `AZURE_SUBSCRIPTION_ID_CLIENT` |
-
-The workflow only targets the gamma resource group. Nothing uploads `CRUX.md` to the prod storage account
-(`onehook-chatbot-prod-rg`), so prod answers from the fallback text until that is done.
+Terraform must create the gamma account and container before the first upload. If storage changes,
+keep the app settings, publisher destination and storage permissions aligned. See the
+[publication and recovery guide](https://github.com/pushpsood/OneHookClient#publishing-mr-onehook-product-context-to-gamma)
+for verification steps.
 
 ---
 
