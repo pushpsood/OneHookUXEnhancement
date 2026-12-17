@@ -210,3 +210,40 @@ test('a second proposal cannot rewrite a failing regression or move to an untest
   assert.equal(await repo.propose(c), next);
   assert.equal(saved.find((x) => x.path.includes('__tests__')).content, real);
 });
+
+test('retry supplies the fixed selection test and changed lines without resending large modules', async () => {
+  const { repository } = await import('../repository.mjs');
+  const c = snapshot();
+  const base = 'a'.repeat(40),
+    old = 'b'.repeat(40);
+  const s = { binding: { base }, original: old, failed: { head: old, run: 1 } };
+  const source = 'unchanged\n'.repeat(900);
+  const gh = async (p) => {
+    if (p === 'commits/main') return { sha: base };
+    const content = p.includes('__tests__')
+      ? 'immutable test'
+      : source + (p.endsWith(old) ? 'incorrect' : 'original');
+    return {
+      type: 'file',
+      encoding: 'base64',
+      size: content.length,
+      content: Buffer.from(content).toString('base64'),
+    };
+  };
+  let request;
+  const azure = async (_url, _scope, _method, body) => {
+    request = JSON.parse(body.messages[1].content);
+    return { choices: [{ message: { content: '{"edits":[]}' } }] };
+  };
+  const io = repository(
+    gh,
+    azure,
+    s,
+    async () => {},
+    async () => true,
+  );
+  assert.equal(await io.propose(c), undefined);
+  assert.deepEqual(Object.keys(request.files), ['backend/src/agent/discover.ts']);
+  assert.equal(request.regression, 'immutable test');
+  assert.ok(Object.values(request.failedAttempt).every((x) => x === 'incorrect'));
+});

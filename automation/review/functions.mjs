@@ -287,6 +287,11 @@ app.storageQueue('processReview', {
           s.failure = diagnostic(error);
           s.denied = error.operation;
           await save();
+          if (s.failure.endsWith(' status 429') && (event.throttles ?? 0) < 5) {
+            const throttles = (event.throttles ?? 0) + 1;
+            await enqueue({ ...event, throttles }, 30 * 2 ** throttles);
+            return;
+          }
           throw error;
         }
       } finally {

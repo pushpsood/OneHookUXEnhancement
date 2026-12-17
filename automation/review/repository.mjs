@@ -66,6 +66,19 @@ export function repository(gh, azure, s, save, live) {
           if (file.type !== 'file' || file.encoding !== 'base64' || file.size > 15000) return;
           regression = Buffer.from(file.content, 'base64').toString('utf8');
         }
+        const failed = s.failed && (await inspectSource(gh, s.failed.head, c.scenario));
+        // The full original source is already present. Only send changed lines from a failed
+        // attempt so a second copy of a large module can't exhaust the deployment's quota.
+        const changes = {};
+        for (const [path, text] of Object.entries(failed ?? {})) {
+          if (text === files[path]) continue;
+          const original = new Set(files[path].split('\n'));
+          changes[path] = text
+            .split('\n')
+            .filter((line) => !original.has(line))
+            .join('\n')
+            .slice(0, 800);
+        }
         // Only this explicit projection is visible to the code model.
         const evidence = {
           scenario: c.scenario,
@@ -75,9 +88,7 @@ export function repository(gh, azure, s, save, live) {
           expected: c.expected,
           regression,
           ...(s.failed && {
-            failedAttempt: await inspectSource(gh, s.failed.head, c.scenario).then((old) =>
-              Object.fromEntries(Object.entries(old).filter(([path, text]) => text !== files[path])),
-            ),
+            failedAttempt: changes,
             diagnosis:
               'The original fails the immutable regression. The last candidate failed verification. Trace the failing input through each conditional in the ORIGINAL files. Replace the actual failing logic in those files. Do not repeat the failed edit.',
           }),
@@ -85,7 +96,10 @@ export function repository(gh, azure, s, save, live) {
             constraint:
               'Trace the selection matcher for a pending refinement. Allow a trailing polite qualifier with optional comma for that choice only. Keep the match anchored. Preserve the existing no-save handling and cancellation.',
           }),
-          files,
+          files:
+            c.journey === 'both_please'
+              ? Object.fromEntries(Object.entries(files).filter(([path]) => path.endsWith('/discover.ts')))
+              : files,
         };
         let patch;
         for (let attempt = 0; attempt < 2 && !patch; attempt++) {
@@ -105,13 +119,8 @@ export function repository(gh, azure, s, save, live) {
           }
           if (Array.isArray(answer?.edits) && !answer.edits.length) return;
           try {
-            patch = buildCandidate(c, files, { ...answer, test: regression ?? answer.test });
-            if (
-              evidence.failedAttempt &&
-              Object.keys(files).every(
-                (path) => (patch[path] ?? files[path]) === (evidence.failedAttempt[path] ?? files[path]),
-              )
-            )
+            patch = buildCandidate(c, evidence.files, { ...answer, test: regression ?? answer.test });
+            if (failed && Object.keys(files).every((path) => (patch[path] ?? files[path]) === failed[path]))
               patch = undefined;
           } catch {
             /* Retry malformed output once. No partial patch is published. */
