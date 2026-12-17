@@ -1,0 +1,58 @@
+# Queued by the isolated review identity. No deployment or production credentials.
+trigger: none
+pr: none
+parameters:
+  - name: revision
+    type: string
+    default: unset
+variables:
+  - group: gamma-review-clients
+jobs:
+  - ${{ each platform in split('Web,Android,iOS', ',') }}:
+    - job: ${{ platform }}
+      timeoutInMinutes: 55
+      pool:
+        ${{ if eq(platform, 'iOS') }}:
+          vmImage: macOS-26
+        ${{ else }}:
+          vmImage: ubuntu-24.04
+      steps:
+        - checkout: self
+          persistCredentials: false
+        - task: NodeTool@0
+          inputs:
+            versionSpec: '24.x'
+        - task: DownloadSecureFile@1
+          name: tests
+          inputs:
+            secureFile: oh-checks.tgz
+        - ${{ if ne(platform, 'Web') }}:
+          - task: DownloadSecureFile@1
+            name: first
+            inputs:
+              secureFile: oh-clients-f3e54a9-aa
+          - task: DownloadSecureFile@1
+            name: second
+            inputs:
+              secureFile: oh-clients-f3e54a9-ab
+        - bash: bash automation/review/test-client.sh prepare
+          displayName: Prepare pinned client sources and test code
+          env:
+            CHECKS: $(tests.secureFilePath)
+            ${{ if ne(platform, 'Web') }}:
+              FIRST: $(first.secureFilePath)
+              SECOND: $(second.secureFilePath)
+        - bash: node automation/review/login.mjs
+          displayName: Sign in to the synthetic gamma account
+          env:
+            GAMMA_CLIENT: $(GAMMA_CLIENT)
+            GAMMA_ACCOUNT: $(GAMMA_ACCOUNT)
+            GAMMA_LOGIN: $(GAMMA_LOGIN)
+            EXPECT_REVISION: ${{ parameters.revision }}
+        - bash: bash automation/review/test-client.sh run
+          displayName: Verify ${{ platform }} Discover refinement
+          env:
+            EXPECT_REVISION: ${{ parameters.revision }}
+        - bash: rm -f "$AGENT_TEMPDIRECTORY/qa.json"
+          displayName: Remove ephemeral gamma credentials
+          condition: always()
