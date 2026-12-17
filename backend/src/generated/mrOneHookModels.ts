@@ -86,6 +86,8 @@ export interface ChatNextStep {
   expiresAt: string;
   topics?: string[];
   alternative?: string[];
+  /** Retain an explicit no-save choice while clarifying a search. Never authorizes a write. */
+  browseOnly?: boolean;
   code?: string;
   replies?: string[];
 }
