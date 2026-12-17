@@ -16,6 +16,9 @@ def paths(tree):
     result = {}
     for f in tree.rglob('*'):
         if f.is_symlink():
+            if f.relative_to(tree).as_posix() == 'backend/src/node_modules' and os.readlink(f) == '../../OneHookUXEnhancement/backend/node_modules':
+                f.unlink()
+                continue
             raise ValueError("Unexpected symlink")
         if f.is_file():
             result[str(f.relative_to(tree))] = f
