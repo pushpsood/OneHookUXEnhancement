@@ -1,0 +1,24 @@
+# Exercise the automation with no release identity, ticket access or client credentials.
+trigger:
+  branches:
+    include: [main]
+  paths:
+    include: [automation/review/**]
+pr: none
+pool:
+  vmImage: ubuntu-24.04
+steps:
+  - checkout: self
+    persistCredentials: false
+  - task: NodeTool@0
+    inputs:
+      versionSpec: '22.x'
+  - bash: |
+      set -euo pipefail
+      bash automation/review/package.sh "$(Build.ArtifactStagingDirectory)/review.zip"
+      for template in resources email; do
+        az bicep build --file "automation/review/$template.bicep" --stdout >/dev/null
+      done
+    displayName: Verify event handling, package the Function and compile both templates
+  - publish: $(Build.ArtifactStagingDirectory)
+    artifact: gamma-review
