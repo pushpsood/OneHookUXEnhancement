@@ -88,7 +88,16 @@ test('live release verification', { timeout: 300_000 }, async t => {
   const say = (message, extra = {}, token = owner) => request(memberPath, 200, { message, ...extra }, token);
   await t.test('separate Cognito members have the expected plans', async () => {
     assert.equal((await say('What is my plan?')).plan, 'PRO');
-    assert.equal((await say('What is my plan?', {}, other)).plan, 'FREE');
+    const free = await say('What is my plan?', {}, other);
+    assert.equal(free.plan, 'FREE');
+    assert.equal(free.nextStep?.kind, 'plans');
+    assert.match(free.reply, /separate Pro subscription upgrades chat only/);
+    const options = await say('Does Super include Mr OneHook Pro?');
+    assert.equal(options.nextStep?.kind, 'plans');
+    assert.match(options.reply, /Super does not include Pro/);
+    assert.match(options.reply, /Infinity includes Mr OneHook Pro/);
+    assert.match(options.reply, /Saving for Discover requires Super or Infinity/);
+    assert.equal(options.matchSuggestion, undefined);
   });
   await t.test('personalization, private connection context, AWS matching policy and memory erasure', async () => {
     try {

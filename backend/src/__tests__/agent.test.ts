@@ -7,7 +7,7 @@ import { ActionStore } from '../agent/actions';
 import { BlobTurnJournal } from '../agent/turnJournal';
 import { runTurn, type TurnServices } from '../agent/runTurn';
 import { discoverRequest } from '../agent/discover';
-import { planAnswer } from '../knowledge/plans';
+import { contradictsPlanRules, planAnswer, planRules } from '../knowledge/plans';
 import { productGuide } from '../knowledge/product';
 import { loadContextualFeatureConfig } from '../contextConfig';
 import { parseContextualChatInput, type AiVisibleMatchContext } from '../contextTypes';
@@ -137,6 +137,23 @@ test('plan questions use verified information and never a model-generated checko
   for (const unrelated of ['Plan a date', 'How do I plan a date on OneHook?', 'I have a super date tonight',
     'Help me cancel Mr OneHook Pro', 'Find me someone who likes superheroes']) assert.equal(planAnswer(unrelated), undefined);
   assert.equal(counts.calls, 0);
+});
+
+test('known misleading provider upsells are replaced before storage or delivery', async () => {
+  for (const text of ['Super includes Mr.OneHook Pro', 'Upgrade to Super to have Mr. OneHook find people for you.',
+    'Mr OneHook Pro is only available with Infinity', 'Standalone Pro unlocks web Discover', 'Mr OneHook Pro includes unlimited files']) {
+    assert.equal(contradictsPlanRules(text), true, text);
+  }
+  assert.equal(contradictsPlanRules(planRules), false);
+  const { services, counts } = fixture();
+  const agent = new OneHookAgent({ complete: async () => JSON.stringify({
+    reply: 'Super includes Mr.OneHook Pro', mood: 'Happy',
+  }) }, async () => '');
+  const result = await runTurn(config, services, agent, { subject: 'tester', memberToken: 'token', retryable: false,
+    requestId: randomUUID(), plan: 'FREE', input: turn('Can you explain my options?').input });
+  assert.equal(result.nextStep?.kind, 'plans');
+  assert.equal(result.reply, planRules);
+  assert.equal(counts.writes, 0);
 });
 
 test('a standalone Pro subscription never grants Discover saves and a paid membership can preview without Pro', async () => {

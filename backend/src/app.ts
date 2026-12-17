@@ -1,4 +1,4 @@
-import { checkCompletion, FilteredCompletion, withheld } from './agent/guardrails';
+import { checkCompletion, FilteredCompletion, unsafe, withheld } from './agent/guardrails';
 import { join } from 'node:path';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import cors from 'cors';
@@ -8,7 +8,7 @@ import { createContextualRouter, type ContextualServices } from './contextRoutes
 import { isAttachmentUpload, isChatTurn } from './attachmentRoutes';
 import { turnChannel } from './agent/channel';
 import { urgentSupport } from './agent/support';
-import { planRules } from './knowledge/plans';
+import { contradictsPlanRules, planRules } from './knowledge/plans';
 import { productAnswer } from './knowledge/product';
 import { parseContextualModelResponse } from './contextPrompt';
 import type { PublicChatMessage, PublicProductChatRequestContent } from './generated/mrOneHookModels';
@@ -203,7 +203,8 @@ Ensure the output is strictly valid JSON.`;
       const responseText = result.choices[0]?.message?.content;
       if (responseText) {
           const { reply, mood } = parseContextualModelResponse(responseText);
-          channel.success({ reply, mood });
+          const verified = !unsafe(reply) && contradictsPlanRules(reply) ? planRules : reply;
+          channel.success({ reply: verified, mood });
       } else {
           throw new Error("No response content");
       }

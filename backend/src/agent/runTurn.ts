@@ -1,6 +1,6 @@
 import { guardDraft, FilteredCompletion, withheld, unsafe } from './guardrails';
 import type { FeedbackPort } from '../feedback/inbox';
-import { myPlan, planAnswer, planRules } from '../knowledge/plans';
+import { browseRules, contradictsPlanRules, myPlan, planAnswer, planRules } from '../knowledge/plans';
 import type { ContextualFeatureConfig } from '../contextConfig';
 import type { ContextualChatInput } from '../contextTypes';
 import type { MrOneHookPlan, ProductConnectionChatResponseContent as Answer } from '../generated/mrOneHookModels';
@@ -159,8 +159,10 @@ export async function runTurn(
       if (error instanceof FilteredCompletion) return localAnswer(withheld);
       throw error;
     });
-    const answer = guardDraft(draft);
-    let options = answer.reply === withheld ? undefined : preview?.step ?? step;
+    const safe = guardDraft(draft);
+    const corrected = calls > 0 && contradictsPlanRules(safe.reply);
+    const answer = corrected ? localAnswer(planRules).answer : safe;
+    let options = answer.reply === withheld ? undefined : corrected ? nextStep('plans', {}) : preview?.step ?? step;
     if (preview?.usedHistory) {
       contextUsed.chatSession = true;
       contextUsed.sessionMessageCount = 2;
@@ -201,7 +203,7 @@ export async function runTurn(
           // Keep the existing browse contract for older apps. No confirmation code or pending write.
           if (prior?.code) await services.actions.discard(subject, input.sessionId, prior.code);
           options = nextStep('browse', { topics: preview!.step!.topics! });
-          text.reply = suggestion.reasoning + ' Browse once without saving. ' + planRules;
+          text.reply = suggestion.reasoning + ' ' + browseRules;
         } else {
           const id = input.persistSession ? input.sessionId ?? requestId : undefined;
           const code = await services.actions.propose(subject, id, suggestion, mode.generation);
