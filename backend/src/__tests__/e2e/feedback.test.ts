@@ -8,7 +8,7 @@ import { receiptKey } from '../../feedback/receipt';
 import { restoredFeedback } from '../../feedback/turn';
 import { PlaintextChatSessionStore } from '../../plaintextChatSessionStore';
 
-test('Azurite: restored vote survives chat deletion, two restarted workers create one sanitized ticket, erasure wins', async () => {
+test('Azurite: a vote survives deletion and a fresh chat, two restarted workers publish one ticket, erasure wins', async () => {
   const container = BlobServiceClient.fromConnectionString(process.env.AZURITE_CONNECTION_STRING!).getContainerClient('review' + Date.now());
   await container.create();
   const sessionStore = new PlaintextChatSessionStore(container);
@@ -32,6 +32,15 @@ test('Azurite: restored vote survives chat deletion, two restarted workers creat
   await Promise.all(Array.from({ length: 12 }, () => inbox.submit(subject, vote)));
   await sessionStore.delete(subject, exchangeId);
   assert.ok(!await sessionStore.get(subject, exchangeId));
+  // Start another conversation before either worker runs. Never re-submit
+  // the original vote until after the ticket has been independently verified.
+  const next = randomUUID();
+  await sessionStore.appendExchange({ subject, exchangeId: next, userMessage: 'Weekly check-in',
+    assistantMessage: 'What was a good moment?', assistantMood: 'Happy',
+    policy: { maxSessions: 1, maxMessages: 10, retentionDays: 1 } });
+  assert.deepEqual((await sessionStore.list(subject)).map(s => s.sessionId), [next]);
+  const fresh = await sessionStore.get(subject, next);
+  assert.deepEqual(fresh?.messages.map(m => m.content), ['Weekly check-in', 'What was a good moment?']);
   const replicas = await Promise.all([make(), make()]);
   await Promise.all(replicas.map(worker => worker.drain()));
   assert.equal(count, 1);
@@ -41,6 +50,8 @@ test('Azurite: restored vote survives chat deletion, two restarted workers creat
   }
   assert.equal(rows.length, 1);
   assert.equal(rows[0]?.ticket?.finding, 'confusing');
+  assert.ok(!await sessionStore.get(subject, exchangeId));
+  assert.deepEqual(await sessionStore.get(subject, next), fresh);
   assert.doesNotMatch(JSON.stringify(rows), /synthetic review|Find me a match|sealed/);
   assert.equal(await inbox.submit(subject, vote), true);
   const desk = new TicketDesk(container, new BlobInbox(container), await receiptKey(container));

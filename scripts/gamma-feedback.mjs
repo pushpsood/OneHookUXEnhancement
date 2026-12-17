@@ -96,12 +96,31 @@ try {
   await request(session, 204, undefined, { method: 'DELETE' });
 }
 await request(session, 404);
-for (let attempt = 0; attempt < 15; attempt++) {
-  await sleep(attempt < 3 ? 10000 : 25000);
-  const receipt = await request(feedback, 200, vote);
-  if (receipt.reviewed === true) {
-    console.log('Gamma passed owner checks, deletion, background analysis and durable ticket acknowledgement');
-    process.exit(0);
-  }
+const fresh = await request(chat, 200, { message: 'Help me apologize', sessionOptions: { persist: true } }, { stream: true });
+const nextId = fresh.session?.sessionId;
+assert.ok(nextId && nextId !== id);
+const nextPath = chat + '/sessions/' + nextId;
+try {
+  const current = await request(nextPath, 200);
+  const messages = current.session.messages;
+  assert.ok(messages.length === 2 && messages[0].content === 'Help me apologize' && messages[1].content === fresh.reply);
+  assert.ok(!fresh.contextUsed.chatSession && fresh.nextStep?.kind === 'repair');
+  const { sessions } = await request(chat + '/sessions', 200);
+  assert.ok(sessions.some(s => s.sessionId === nextId) && !sessions.some(s => s.sessionId === id));
+  await confirmReview();
+  await request(session, 404);
+  const after = await request(nextPath, 200);
+  assert.ok(after.session.messages.length === 2 && after.session.messages.at(-1).content === fresh.reply);
+  console.log('Gamma verified deletion, independent new chat and durable review ticket');
+} finally {
+  await request(nextPath, 204, undefined, { method: 'DELETE' });
 }
-throw new Error('Review did not reach a durable ticket within the test window');
+
+async function confirmReview() {
+  for (let attempt = 0; attempt < 15; attempt++) {
+    await sleep(attempt < 3 ? 10000 : 25000);
+    const receipt = await request(feedback, 200, vote);
+    if (receipt.reviewed === true) return;
+  }
+  throw new Error('Review did not reach a durable ticket within the test window');
+}
