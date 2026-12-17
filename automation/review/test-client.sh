@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+runner="$PWD/automation/review/test-ios.py"
 export ONEHOOK_GAMMA_TEST_FILE="$AGENT_TEMPDIRECTORY/qa.json"
 export CHECKS_DIR="$AGENT_TEMPDIRECTORY/checks"
 cd "$AGENT_TEMPDIRECTORY"
@@ -18,13 +19,12 @@ if [[ "$1" == prepare ]]; then
   echo "28518cfb20f3e106769abfce6c04c6aad273f07732fc3f4ec6a477e2d126c5a3  mobile.tar.gz" | shasum -a 256 -c -
   tar -xzf mobile.tar.gz
   node scripts/sync-api-specs.mjs --ensure
-  if [[ "$2" == iOS ]]; then
+  if [[ "$2" == BuildSimulator ]]; then
     cp checks/ios-check.swift ios/OneHookTests/Features/MrOneHook/MrOneHookGammaTests.swift
     cd ios
     xcodebuild -version
-    device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(v["udid"] for os,devices in reversed(list(json.load(sys.stdin)["devices"].items())) if "iOS-26" in os for v in devices if "iPhone" in v["name"]))')
-    echo "platform=iOS Simulator,id=$device" > ../destination
-    xcodebuild -project OneHook.xcodeproj -scheme 'OneHook Gamma' -destination "$(cat ../destination)" \
+    device=$(python3 "$runner" device)
+    xcodebuild -project OneHook.xcodeproj -scheme 'OneHook Gamma' -destination "platform=iOS Simulator,id=$device" \
       -derivedDataPath ../xcode -skipPackagePluginValidation -skipMacroValidation \
       CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO DEBUG_INFORMATION_FORMAT=dwarf \
       -onlyUsePackageVersionsFromResolvedFile build-for-testing > ../build.log 2>&1 || {
@@ -49,6 +49,6 @@ result=ET.parse(file).getroot()
 assert result.get('tests')=='1' and all(result.get(x)=='0' for x in ['failures','errors','skipped'])
 PY
     ;;
-  iOS) export DESTINATION="$(cat destination)"; python3 checks/run-ios.py "$EXPECT_REVISION" ;;
+  iOS) python3 "$runner" test ;;
   *) exit 1 ;;
 esac
