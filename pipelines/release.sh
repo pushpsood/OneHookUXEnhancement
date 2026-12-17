@@ -37,6 +37,16 @@ url=$(terraform output -raw chatbot_url)
 if [[ "$stage" == gamma ]]; then
   worker=$(terraform output -raw feedback_function_name)
   [[ "$worker" == mr-onehook-feedback-gamma-ag8rob ]]
+  # AzureRM 4.81 injects an empty-key connection string on Flex writes.
+  # A single connection string shadows the identity-based host settings.
+  settings=$(az functionapp config appsettings list -g "$group" -n "$worker" --query '[].name' -o tsv)
+  for key in accountName clientId credential; do
+    grep -Fxq "AzureWebJobsStorage__$key" <<<"$settings" || { echo "Missing host identity setting"; exit 1; }
+  done
+  if grep -Fxq AzureWebJobsStorage <<<"$settings"; then
+    az functionapp config appsettings delete -g "$group" -n "$worker" \
+      --setting-names AzureWebJobsStorage --output none --only-show-errors
+  fi
   az functionapp deployment source config-zip --resource-group "$group" --name "$worker" \
     --src "$artifact/feedback.zip" --build-remote false --timeout 300 --only-show-errors --output none
   for attempt in {1..24}; do

@@ -70,3 +70,16 @@ Run the SDK build, manifest check, backend suites and live checks described in [
 For a live check, set `ONEHOOK_GAMMA_TEST_FILE` and `ONEHOOK_GAMMA_OTHER_FILE` to two different mode-0600 fixture files. Each must have a short-lived gamma ID token under `token` for a disposable synthetic member and `feedbackOnly` set to true. These accounts must be safe to create and replace sessions on. Optionally set `EXPECT_REVISION` to the full release commit. Run `node scripts/gamma-feedback.mjs`. The script verifies stream framing, cross-account rejection, the admin boundary, note length, session deletion and durable acknowledgement. It does create a synthetic review ticket. Remove the fixtures and synthetic accounts after testing.
 
 Use the same private fixture format with the web gamma journey. Native opt-in tests use `ONEHOOK_GAMMA_FEEDBACK_FILE` and an additional synthetic UUID in `match` on iOS. The Android instrumentation test consumes and removes the debug app's private `cache/mr-feedback.json`. Never use a real member or a production credential.
+
+### Live fault checks for gamma
+
+Run the following tests only with a disposable `mr-onehook-qa-` member from the gamma pool. Create a private fixture with mode 0600 containing the ID token in `token` and `feedbackOnly` set to true. Install backend dependencies and sign in to the Azure CLI. The temporary test identity needs blob read and write permission scoped to `aisessions/feedback/<base64url SHA-256 of the test subject>/` and message sender on the work queue. It needs no permission on the receipt key, session data or production. Revoke the test grants and remove the account and fixture when done.
+
+```sh
+export ONEHOOK_GAMMA_TEST_FILE=/path/to/private-fixture.json
+export EXPECT_REVISION="$(git rev-parse HEAD)"  # from the deployed checkout
+node scripts/gamma-feedback-queue.mjs
+node scripts/gamma-feedback-queue.mjs --recovery
+```
+
+Each test races three requests for a fresh exchange, deletes the conversation and checks for a 404. The first holds a 38-second lease on that exchange alone, verifies host redelivery with one successful claim, reinserts three copies of the event and checks the final ETag. Run against a warm host to ensure the first delivery occurs before lease expiry. The second simulates a crashed worker with an expired claim. Allow up to nine minutes for the monitored timer, queue delivery and processing. Both tests reject a worker revision different from the API revision.
