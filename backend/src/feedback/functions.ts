@@ -1,5 +1,6 @@
 import { app } from '@azure/functions';
 import { getBearerTokenProvider, ManagedIdentityCredential } from '@azure/identity';
+import { QueueClient } from '@azure/storage-queue';
 import { ContainerClient } from '@azure/storage-blob';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -29,8 +30,11 @@ async function initialize() {
   });
   const agent = new FeedbackAgent(new AzureChatModel(client, deployment));
   const revision = readFileSync(join(__dirname, '../revision'), 'utf8').trim();
+  const engineering = new QueueClient('https://ohreviewgammaag8rob.queue.core.windows.net/review-events', credential);
   return new FeedbackWorker(new BlobInbox(container), keys, agent,
-    new AzureReviewQueue(required('FEEDBACK_QUEUE_ACCOUNT'), credential), Date.now, revision);
+    new AzureReviewQueue(required('FEEDBACK_QUEUE_ACCOUNT'), credential), Date.now, revision, async ref => {
+      await engineering.sendMessage(JSON.stringify({ kind:'intake', ref }), { abortSignal: AbortSignal.timeout(4000) });
+    });
 }
 
 let active: Promise<FeedbackWorker> | undefined;

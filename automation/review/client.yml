@@ -8,7 +8,11 @@ parameters:
   - name: suite
     type: string
     default: all
-    values: [all, simulator]
+    values: [all, simulator, warmup, exercise]
+  - name: journey
+    type: string
+    default: discover
+    values: [discover, both_please, datePlan, repair, checkIn, support, product, memory, commonGround, opener, files, general]
 variables:
   - group: gamma-review-clients
 jobs:
@@ -17,8 +21,9 @@ jobs:
       timeoutInMinutes: 55
       ${{ if eq(platform, 'iOS') }}:
         dependsOn: BuildSimulator
+        condition: and(succeeded(), ne('${{ parameters.suite }}', 'warmup'))
       ${{ if in(platform, 'Web', 'Android') }}:
-        condition: eq('${{ parameters.suite }}', 'all')
+        condition: in('${{ parameters.suite }}', 'all', 'exercise')
       pool:
         ${{ if in(platform, 'iOS', 'BuildSimulator') }}:
           vmImage: macOS-26
@@ -39,7 +44,7 @@ jobs:
           # The script contains the exact SHA-256 pins for both protected source bundles.
           - task: Cache@2
             inputs:
-              key: '"ios-products-v1" | "$(toolchain)" | automation/review/test-client.sh'
+              key: '"ios-products-v1" | "$(toolchain)" | automation/review/test-client.sh | automation/review/exercise.py'
               path: $(Agent.TempDirectory)/xcode/Build/Products
               cacheHitVar: IOS_READY
             displayName: Restore pinned simulator binaries
@@ -82,6 +87,8 @@ jobs:
           - bash: bash automation/review/test-client.sh run ${{ platform }}
             displayName: Verify ${{ platform }} Discover refinement
             env:
+              OH_EXERCISE: ${{ parameters.suite }}
+              OH_JOURNEY: ${{ parameters.journey }}
               EXPECT_REVISION: ${{ parameters.revision }}
           - bash: rm -f "$AGENT_TEMPDIRECTORY/qa.json"
             displayName: Remove ephemeral gamma credentials

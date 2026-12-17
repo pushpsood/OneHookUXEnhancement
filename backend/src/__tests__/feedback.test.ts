@@ -109,3 +109,29 @@ test('specialists have distinct tool budgets and explicit, bounded handoffs', as
   assert.throws(() => new SpecialistRouter([...team(), ...team()]));
   assert.throws(() => new SpecialistRouter([{ ...team()[0]!, delegate: 'product' }]));
 });
+
+test('typed ownership routes cross-repository work before evidence is discarded', async () => {
+  const reviewer = new FeedbackAgent({ complete: async () =>
+    '{"finding":"action","components":["android","backend"],"symptom":"missing_control"}' });
+  const { inbox, vote, row } = fixture(reviewer);
+  await inbox.submit('a', { ...vote, detail: 'On Android the action is missing. private text' });
+  await inbox.drain();
+  assert.equal(row().ticket.engineering.action, 'handoff');
+  assert.deepEqual(row().ticket.engineering.components, ['android','backend']);
+  assert.match(row().ticket.review, /Android.*OneHook backend/);
+  assert.doesNotMatch(JSON.stringify(row()), /private text|sealed|pending/);
+});
+
+test('mixed ownership, unclear feedback and safety concerns cannot authorize a code change', async () => {
+  for (const [finding, components, action] of [
+    ['wrong_intent', ['mr','ios'], 'handoff'], ['confusing', ['web'], 'handoff'],
+    ['unsafe', ['mr'], 'investigate'], ['other', ['unknown'], 'investigate'],
+    ['lost_context', ['mr'], 'fix'], ['useful', ['mr'], 'praise'],
+  ] as const) {
+    const {inbox,vote,row} = fixture(new FeedbackAgent({ complete: async () =>
+      JSON.stringify({finding,components,symptom:'follow_up'}) }));
+    await inbox.submit('a', { ...vote, helpful: finding === 'useful', detail: 'synthetic example' });
+    await inbox.drain();
+    assert.equal(row().ticket.engineering.action, action);
+  }
+});

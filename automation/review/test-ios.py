@@ -42,6 +42,8 @@ def configure(products, fixture):
         raise RuntimeError("No app test target in simulator products")
     for target in targets:
         target.setdefault("EnvironmentVariables", {})["ONEHOOK_GAMMA_FEEDBACK_FILE"] = str(fixture)
+        for key in ["OH_PROMPT", "OH_EXPECT", "OH_JOURNEY", "OH_EXERCISE"]:
+            target["EnvironmentVariables"][key] = os.environ[key]
     output = products / "refinement.xctestrun"
     output.write_bytes(plistlib.dumps(data))
     return output

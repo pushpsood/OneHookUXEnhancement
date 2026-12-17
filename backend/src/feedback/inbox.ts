@@ -39,7 +39,8 @@ export class BlobInbox implements InboxStore {
     try {
       await this.container.getBlockBlobClient(path).uploadData(Buffer.from(JSON.stringify(data)), {
         conditions: etag ? { ifMatch: etag } : { ifNoneMatch: '*' },
-        metadata: { due: String(data.pending?.due ?? 0), status: data.pending ? 'pending' : data.ticket!.status },
+        metadata: { due: String(data.pending?.due ?? 0),
+          dispatch: data.ticket?.engineering?.action === 'praise' ? 'complete' : 'pending', status: data.pending ? 'pending' : data.ticket!.status },
       });
       return true;
     } catch (error) {
@@ -49,7 +50,9 @@ export class BlobInbox implements InboxStore {
   }
   async *due(now: number) {
     for await (const item of this.container.listBlobsFlat({ prefix: 'feedback/', includeMetadata: true })) {
-      if (!item.metadata || (item.metadata.status === 'pending' && Number(item.metadata.due) <= now)) yield item.name;
+      if (item.metadata?.status === 'open' && item.metadata.dispatch !== 'complete'
+        && Number(item.metadata.due ?? 0) <= now) yield item.name;
+      else if (!item.metadata || (item.metadata.status === 'pending' && Number(item.metadata.due) <= now)) yield item.name;
     }
   }
 }

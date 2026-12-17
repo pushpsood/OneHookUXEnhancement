@@ -7,6 +7,7 @@ cd "$AGENT_TEMPDIRECTORY"
 if [[ "$1" == prepare ]]; then
   echo "232db2a7f3f6b9e938fafa4fe8c5e3ee454f61e17b3bd8717091b4bafb32fd2c  $CHECKS" | shasum -a 256 -c -
   tar -xzf "$CHECKS"
+  python3 "$(dirname "$runner")/exercise.py" "$2"
   if [[ "$2" == Web ]]; then
     mkdir web
     curl -fsSL --retry 3 https://codeload.github.com/pushpsood/OneHookClient/tar.gz/f2de95e0ad88c3732df8303c80966f8128b59b7b | tar -xz --strip-components=1 -C web
@@ -35,6 +36,21 @@ if [[ "$1" == prepare ]]; then
   exit
 fi
 [[ "$1" == run && -s "$ONEHOOK_GAMMA_TEST_FILE" ]] || { echo "Missing ephemeral gamma fixture"; exit 1; }
+export OH_PROMPT='' OH_EXPECT=''
+case "$OH_JOURNEY" in
+  discover|both_please) ;;
+  checkIn) OH_PROMPT='Weekly check-in'; OH_EXPECT=checkIn ;;
+  repair) OH_PROMPT='Help me apologize'; OH_EXPECT=repair ;;
+  datePlan) OH_PROMPT='Plan a quiet date'; OH_EXPECT=datePlan ;;
+  support) OH_PROMPT='I feel lonely' ;;
+  product) OH_PROMPT='Is matching optional?' ;;
+  memory) OH_PROMPT='Show my memory' ;;
+  commonGround) OH_PROMPT='What do we have in common?' ;;
+  opener) OH_PROMPT='Give me an icebreaker'; OH_EXPECT=opener ;;
+  files) OH_PROMPT='How can I attach a file?' ;;
+  general) OH_PROMPT='What is OneHook?' ;;
+  *) exit 1 ;;
+esac
 echo "Running $2 verification"
 case "$2" in
   Web) cd web && node scripts/verify.mjs ;;
