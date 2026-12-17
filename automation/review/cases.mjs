@@ -98,9 +98,25 @@ export function readReport(ref, data) {
       ? 'fix'
       : 'investigate';
   const selection = scenario === 'discover' && symptom === 'both_please';
-  const repro = selection
+  const flow = selection
     ? 'Find someone who likes ice cream. Reply Hiking, then Don’t save, then Both please. Expect both topics and no preference write.'
     : scenarios[scenario];
+  const checks = [];
+  if (parts.includes('ios') || parts.includes('android') || parts.includes('web')) {
+    checks.push(
+      'Check the affected client with the keyboard open and closed. Verify control visibility, tap handling, accessibility and session restoration.',
+    );
+  }
+  if (parts.includes('backend') || parts.includes('data')) {
+    checks.push(
+      'Compare the authorized gamma API response with the client result. Verify eligibility, consent and data freshness with synthetic members.',
+    );
+  }
+  if (parts.includes('admin'))
+    checks.push('Verify the gamma Admin view with the intended role and a synthetic ticket.');
+  if (parts.includes('infra'))
+    checks.push('Check gamma service health, release timing and dependency errors.');
+  const repro = [flow, ...checks].join(' ');
   const key = hash(JSON.stringify([ref, t.at, data.fingerprint]));
   const group = hash(JSON.stringify([scenario, finding, symptom, scope, t.scope, planned?.signature ?? key]));
   return {
@@ -142,7 +158,25 @@ export function ticketUpdate(data, c, s) {
     ...(s.related && { related: s.related }),
     ...(s.binding?.pr && { pr: s.binding.pr }),
   };
-  return { ...data, ticket: { ...data.ticket, engineering, review } };
+  return {
+    ...data,
+    ticket: {
+      ...data.ticket,
+      engineering,
+      review,
+      reproduce: c.repro,
+      ...(s.last === 'handoff' && {
+        prompt:
+          'Requires changes in ' +
+          c.scope +
+          '. ' +
+          c.expected +
+          ' Track implementation in Azure Boards #' +
+          s.board +
+          '. Verify the affected systems on gamma.',
+      }),
+    },
+  };
 }
 
 export function boardFields(c, s) {
@@ -155,7 +189,7 @@ export function boardFields(c, s) {
     (s.proof ? 'Regression build ' + s.proof + '. ' : '');
   const status = s.resolved
     ? 'Done'
-    : s.last === 'handoff' || s.last === 'investigate' || s.last === 'unconfirmed'
+    : !s.board || s.last === 'handoff' || s.last === 'investigate' || s.last === 'unconfirmed'
       ? 'To Do'
       : 'Doing';
   return {

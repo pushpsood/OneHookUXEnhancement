@@ -176,6 +176,7 @@ test('replay after a lost Boards reply finds the same private work item', async 
   const api = boards(async (path, method, body) => {
     if (path === 'wit/wiql') return { workItems: creates ? [{ id: 92 }] : [] };
     if (path === 'wit/workitems/$Issue') {
+      assert.equal(body.find((op) => op.path === '/fields/System.State').value, 'To Do');
       creates++;
       throw Error('Connection lost');
     }

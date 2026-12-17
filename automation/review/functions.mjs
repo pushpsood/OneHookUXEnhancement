@@ -119,7 +119,7 @@ app.http('inspectReview', {
           Object.entries({
             'System.AreaPath': area,
             'System.Title': 'Mr OneHook status probe',
-            'System.State': 'Doing',
+            'System.State': 'To Do',
           }).map(([k, value]) => ({ op: 'add', path: '/fields/' + k, value })),
           { 'Content-Type': 'application/json-patch+json' },
         );
