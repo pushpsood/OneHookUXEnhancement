@@ -25,13 +25,42 @@ if [[ "$1" == prepare ]]; then
     cd ios
     xcodebuild -version
     device=$(python3 "$runner" device)
-    xcodebuild -project OneHook.xcodeproj -scheme 'OneHook Gamma' -destination "platform=iOS Simulator,id=$device" \
+    # Use a job-local Git configuration. SwiftPM's full AWS history is very
+    # large. Accept the shallow mirror only if the tag resolves to the lock SHA.
+    export GIT_CONFIG_GLOBAL="$AGENT_TEMPDIRECTORY/hosted-gitconfig"
+    git config --global http.version HTTP/1.1
+    git config --global http.maxRequests 3
+    lock=OneHook.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+    aws=https://github.com/awslabs/aws-sdk-swift
+    rev=$(jq -er --arg url "$aws" '.pins[] | select(.location==$url) | .state.revision' "$lock")
+    tag=$(jq -er --arg url "$aws" '.pins[] | select(.location==$url) | .state.version' "$lock")
+    [[ "$rev" =~ ^[0-9a-f]{40}$ && "$tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+    mirror="$AGENT_TEMPDIRECTORY/aws-sdk-swift"
+    git init --bare -q "$mirror"
+    for attempt in 1 2 3; do
+      if git -C "$mirror" fetch -q --depth=1 "$aws" "refs/tags/$tag:refs/tags/$tag"; then
+        [[ "$(git -C "$mirror" rev-parse "refs/tags/$tag^{commit}")" == "$rev" ]] || exit 1
+        git -C "$mirror" update-ref refs/heads/pinned "$rev"
+        git -C "$mirror" symbolic-ref HEAD refs/heads/pinned
+        git config --global "url.file://$mirror.insteadOf" "$aws"
+        git config --global --add "url.file://$mirror.insteadOf" "$aws.git"
+        echo "Verified pinned Swift SDK tag"
+        break
+      fi
+    done
+    compile_simulator() {
+      xcodebuild -scmProvider system -project OneHook.xcodeproj -scheme 'OneHook Gamma' -destination "platform=iOS Simulator,id=$device" \
       -derivedDataPath ../xcode -skipPackagePluginValidation -skipMacroValidation \
       CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO DEBUG_INFORMATION_FORMAT=dwarf \
-      -onlyUsePackageVersionsFromResolvedFile build-for-testing > ../build.log 2>&1 || {
-        grep -E 'error:|BUILD FAILED|Could not resolve' ../build.log |tail -12 | cut -c1-190
-        exit 1
-      }
+      -onlyUsePackageVersionsFromResolvedFile build-for-testing > ../build.log 2>&1
+    }
+    if ! compile_simulator; then
+      grep -E 'error:|BUILD FAILED|Could not resolve' ../build.log |tail -8 |cut -c1-190 || true
+      grep -Eq 'Could not resolve package dependencies|Failed to clone repository' ../build.log || exit 1
+      # Retry with the canonical remote and the same immutable package versions.
+      git config --global --unset-all "url.file://$mirror.insteadOf" || true
+      compile_simulator || { grep -E 'error:|BUILD FAILED|Could not resolve' ../build.log |tail -10 |cut -c1-190; exit 1; }
+    fi
   fi
   exit
 fi

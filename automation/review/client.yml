@@ -21,7 +21,10 @@ jobs:
       timeoutInMinutes: 55
       ${{ if eq(platform, 'iOS') }}:
         dependsOn: BuildSimulator
-        condition: and(succeeded(), ne('${{ parameters.suite }}', 'warmup'))
+        condition: and(not(canceled()), eq(dependencies.BuildSimulator.result, 'Succeeded'), ne('${{ parameters.suite }}', 'warmup'))
+      ${{ if and(eq(platform, 'BuildSimulator'), eq(parameters.suite, 'exercise')) }}:
+        dependsOn: [Web, Android]
+        condition: not(canceled())
       ${{ if in(platform, 'Web', 'Android') }}:
         condition: in('${{ parameters.suite }}', 'all', 'exercise')
       pool:
