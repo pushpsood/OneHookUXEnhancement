@@ -8,6 +8,8 @@ service (`backend/`) on **Azure App Service** that answers with an **Azure OpenA
 stage by **[Azure Pipelines](docs/azure-pipelines.md)** using workload identity federation.
 GitHub hosts the source. CI tests the release before and after deploying to gamma. Production access remains disabled.
 
+[Investigating gamma failures](docs/gamma-monitoring.md) explains how to follow a request across the API and feedback worker, interpret Azure alerts and check email delivery.
+
 Try the [gamma product guide](https://chatbot.gamma.onehook.club/guide/) in a browser. In a signed-in personal chat, send “What can you do?” to explore the member tools.
 
 [How the agent works](docs/agent.md) covers fast local answers, model-assisted turns, verified connection context and the separate Discover write path.

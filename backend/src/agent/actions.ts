@@ -65,7 +65,6 @@ export class ActionStore {
       if ([409, 412].includes((error as {statusCode?: number}).statusCode ?? 0)) return false;
       throw error;
     }
-    console.info('Member reply feedback', { helpful });
     return true;
   }
 

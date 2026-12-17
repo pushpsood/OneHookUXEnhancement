@@ -1,3 +1,4 @@
+import { dependencyFault } from './telemetry';
 import { createHash } from 'node:crypto';
 import { odata, type TableClient } from '@azure/data-tables';
 
@@ -84,7 +85,8 @@ export class TableChatQuota implements ChatQuota {
       }
       throw new Error('Too much contention on the quota row');
     } catch (error) {
-      throw new QuotaUnavailableError(error instanceof Error ? error.message : 'quota store failed');
+      dependencyFault('storage.quota', error);
+      throw new QuotaUnavailableError('Quota store failed');
     }
   }
 
@@ -101,10 +103,13 @@ export class TableChatQuota implements ChatQuota {
           return;
         } catch (error) {
           if (statusOf(error) === 412) continue;
+          dependencyFault('storage.quota', error, 'degraded');
           return;
         }
       }
-    } catch {
+      dependencyFault('storage.quota', { code: 'ConditionNotMet' }, 'degraded');
+    } catch (error) {
+      dependencyFault('storage.quota', error, 'degraded');
       // Best effort: a failed release only costs the member one message.
     }
   }

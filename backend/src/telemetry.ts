@@ -19,14 +19,15 @@ const operations = [
   'matching.review', 'matching.apply', 'agent.run', 'agent.route', 'agent.validate', 'agent.repair',
   'product.search', 'product.refresh', 'forecast.fetch', 'model.call', 'model.decode', 'model.retry',
   'model.fallback', 'session.save', 'onehook.sign', 'onehook.request', 'telemetry.loss',
-  'action.resume', 'action.consume', 'action.propose', 'action.pause', 'journal.finish', 'quota.release',
+  'storage.quota', 'storage.pro', 'storage.usage', 'storage.cleanup', 'matching.check', 'matching.write',
+  'auth.keys', 'pro.notice.write', 'action.resume', 'action.consume', 'action.propose', 'action.pause', 'journal.finish', 'quota.release',
 ] as const;
 type Operation = typeof operations[number];
 const faults = [
   'exception', 'http', 'timeout', 'abort', 'rejected', 'malformed', 'retry', 'fallback', 'unavailable',
   'output.json', 'output.context', 'output.tool', 'output.reply', 'output.mood', 'throttle',
   'type', 'range', 'syntax', 'network', 'dns', 'reset', 'refused', 'access', 'conflict', 'storage',
-  'quota', 'certificate', 'entitlement', 'match.context', 'attachment', 'export', 'filter',
+  'quota', 'certificate', 'entitlement', 'match.context', 'attachment', 'export', 'filter', 'deployment', 'invalid.schema', 'provider.auth',
 ] as const;
 type Fault = typeof faults[number];
 type Outcome = 'ok' | 'failed' | 'rejected' | 'degraded' | 'aborted';
@@ -42,7 +43,7 @@ const local = new AsyncLocalStorage<Context>();
 const id = (size: number) => randomBytes(size).toString('hex');
 const statusOf = (n: unknown) => typeof n === 'number' && Number.isInteger(n) && n >= 100 && n <= 599 ? n : 0;
 const sources = new Set(('app index auth contextRoutes contextPrompt memberRouting model channel runTurn orchestrator ' +
-  'memberOutput actions memory turnJournal turnStorage turnContext guardrails router product forecast feedback ' +
+  'memberOutput memberControls actions memory turnJournal turnStorage turnContext guardrails router product forecast feedback ' +
   'worker functions reviewer queue inbox receipt admin attachmentProcessor attachmentRoutes attachmentAi attachmentUsage ' +
   'attachmentStore oneHookApiClient oneHookDataClient matchingStatusClient matchingSuggestionClient stateMembershipClient ' +
   'plaintextChatSessionStore chatQuota messageCertificates proStore proSubscriptionService proRoutes proHandoverWorker ' +
@@ -60,8 +61,9 @@ function frame(error: unknown) {
 }
 function classify(error: unknown, status: number): Fault {
   const e = error as { code?: string; reason?: string; name?: string; cause?: { code?: string } } | undefined;
-  switch (e?.reason) {
-    case 'json': case 'reply': case 'context': case 'tool': return ('output.' + e.reason) as Fault;
+  const reason = e?.reason;
+  switch (reason) {
+    case 'json': case 'reply': case 'context': case 'tool': return ('output.' + reason) as Fault;
   }
   switch (e?.cause?.code ?? e?.code) {
     case 'ETIMEDOUT': case 'UND_ERR_CONNECT_TIMEOUT': return 'timeout';
@@ -72,7 +74,10 @@ function classify(error: unknown, status: number): Fault {
     case 'AuthorizationPermissionMismatch': case 'AccessDenied': return 'access';
     case 'ConditionNotMet': case 'PreconditionFailed': return 'conflict';
     case 'BlobNotFound': case 'ContainerNotFound': case 'TableNotFound': return 'storage';
-    case 'content_filter': return 'filter';
+    case 'DeploymentNotFound': case 'model_not_found': return 'deployment';
+    case 'invalid_json_schema': case 'invalid_function_parameters': return 'invalid.schema';
+    case 'InvalidAuthenticationToken': case 'AuthenticationFailed': return 'provider.auth';
+    case 'content_filter': case 'content_policy_violation': case 'ResponsibleAIPolicyViolation': return 'filter';
   }
   if (e?.name === 'TimeoutError' || e?.name === 'APIConnectionTimeoutError' || status === 408 || status === 504) return 'timeout';
   if (e?.name === 'AbortError') return 'abort';
@@ -112,6 +117,15 @@ export function recordError(error: unknown, fault?: Fault, outcome: Outcome = 'f
     row.Fault = fault && faults.includes(fault) ? fault : classify(error, status);
     row.Source = frame(error);
   } catch { row.Outcome = outcome; row.Fault = 'exception'; }
+}
+// Emit the original cause before a caller wraps it or returns a fallback. The
+// enclosing span records elapsed time, the instantaneous event carries the upstream status.
+export function dependencyFault(operation: Operation, error: unknown, outcome: 'failed' | 'degraded' = 'failed') {
+  const parent = local.getStore();
+  if (!parent) return;
+  const ctx = begin(parent.write, parent.row.Service, parent.row.Revision, operation, traceparent());
+  local.run(ctx, () => recordError(error, undefined, outcome));
+  finish(ctx);
 }
 function setStatus(row: TraceRow, status: number) {
   row.Status = statusOf(status);
@@ -185,7 +199,8 @@ export class BatchWriter {
   private queue: TraceRow[] = [];
   private pending: Promise<void> | undefined;
   private dropped = false;
-  constructor(private send: (batch: TraceRow[], signal: AbortSignal) => Promise<void>) {}
+  private retryAfter = 0;
+  constructor(private send: (batch: TraceRow[], signal: AbortSignal) => Promise<void>, private now = Date.now) {}
   readonly add = (row: TraceRow) => {
     if (this.queue.length >= 2048) { this.dropped = true; return; }
     this.queue.push(row);
@@ -194,6 +209,7 @@ export class BatchWriter {
     return this.pending ??= this.drain().finally(() => { this.pending = undefined; });
   }
   private async drain() {
+    if (this.now() < this.retryAfter) return;
     const signal = AbortSignal.timeout(4000);
     while (this.queue.length && !signal.aborted) {
       const batch = this.queue.splice(0, 200);
@@ -211,7 +227,11 @@ export class BatchWriter {
       }
       if (!sent) {
         console.warn('Telemetry export unavailable');
-        this.dropped = true;
+        // Keep the failed batch for transient outages. Bound memory and avoid a tight retry loop.
+        this.retryAfter = this.now() + 5000;
+        const keep = batch.filter(row => row.Operation !== 'telemetry.loss');
+        this.dropped = keep.length !== batch.length || keep.length + this.queue.length > 2048;
+        this.queue = keep.concat(this.queue).slice(0, 2048);
         break;
       }
     }

@@ -1,3 +1,4 @@
+import { dependencyFault } from './telemetry';
 import { RowChangedError, RowExistsError, type ProStore } from './proStore';
 
 /**
@@ -112,7 +113,8 @@ export class AttachmentUsageLedger {
     try {
       return await this.store.read(userId, `usage:${month}`, parseUsage);
     } catch (error) {
-      throw new AttachmentUsageUnavailableError(error instanceof Error ? error.message : 'usage read failed');
+      dependencyFault('storage.usage', error);
+      throw new AttachmentUsageUnavailableError('usage read failed');
     }
   }
 
@@ -133,7 +135,8 @@ export class AttachmentUsageLedger {
         return decision;
       } catch (error) {
         if (error instanceof RowChangedError || error instanceof RowExistsError) continue;
-        throw new AttachmentUsageUnavailableError(error instanceof Error ? error.message : 'usage write failed');
+        dependencyFault('storage.usage', error);
+        throw new AttachmentUsageUnavailableError('usage write failed');
       }
     }
     throw new AttachmentUsageUnavailableError('Too much contention on the usage row');

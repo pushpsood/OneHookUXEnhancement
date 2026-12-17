@@ -1,3 +1,4 @@
+import { dependencyFault } from './telemetry';
 import { createHash } from 'node:crypto';
 import type { ContainerClient } from '@azure/storage-blob';
 import type { ChatSessionPlanPolicy } from './contextConfig';
@@ -219,7 +220,7 @@ export class PlaintextChatSessionStore {
   private async sessionDeleted(subject: string, session: ChatSession): Promise<void> {
     const ids = sessionAttachmentIds(session);
     if (ids.length === 0 || !this.options.onSessionDeleted) return;
-    await this.options.onSessionDeleted(subject, ids).catch(() => undefined);
+    await this.options.onSessionDeleted(subject, ids).catch(error => dependencyFault('storage.cleanup', error, 'degraded'));
   }
 
   private sessionBlobName(subject: string, sessionId: string): string {
@@ -329,7 +330,7 @@ export class PlaintextChatSessionStore {
       }
       if (Date.parse(record.session.expiresAt) <= Date.now()) {
         await this.sessionDeleted(subject, record.session);
-        await blob.deleteIfExists().catch(() => undefined);
+        await blob.deleteIfExists().catch(error => dependencyFault('storage.cleanup', error, 'degraded'));
         continue;
       }
       sessions.push({ record, ...(properties.etag ? { etag: properties.etag } : {}) });

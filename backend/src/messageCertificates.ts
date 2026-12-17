@@ -1,4 +1,4 @@
-import { recordError } from './telemetry';
+import { dependencyFault } from './telemetry';
 import { createHash, createPublicKey, timingSafeEqual, verify, type KeyObject } from 'node:crypto';
 import {
   CertifiedMessageKind,
@@ -197,13 +197,13 @@ export class FetchedKeySource implements KeySource {
         this.keys = keys;
         this.fetchedAt = this.now();
       } catch (error: unknown) {
+        dependencyFault('auth.keys', error, this.keys ? 'degraded' : 'failed');
         if (!this.keys) {
           throw new MessageCertificateKeysUnavailableError(
             `Message certificate keys could not be loaded: ${error instanceof Error ? error.name : 'unknown error'}`);
         }
         // Keep the keys we have; try again on the next miss or after the cache period.
         this.fetchedAt = this.now();
-        recordError(error, 'certificate', 'degraded');
       } finally {
         this.inflight = undefined;
       }

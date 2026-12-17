@@ -1,3 +1,4 @@
+import { span } from '../telemetry';
 import { restoredFeedback } from '../feedback/turn';
 import { myPlan, planRules } from '../knowledge/plans';
 import type { ContextualChatInput } from '../contextTypes';
@@ -38,7 +39,7 @@ export async function memberControl(
   }
   if (input.matchId) return;
   if (memberToken && services.reviewDiscovery && reviewQuestion.test(message)) {
-    const details = await services.reviewDiscovery({ userId: subject, idToken: memberToken }).catch(() => undefined);
+    const details = await span('matching.check', () => services.reviewDiscovery!({ userId: subject, idToken: memberToken })).catch(() => undefined);
     if (details) return details;
     // A partial profile or unavailable member view must not invent capacity,
     // filters or saved preferences. The signed State read can verify mode alone.

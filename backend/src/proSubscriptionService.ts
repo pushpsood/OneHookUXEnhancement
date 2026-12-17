@@ -1,4 +1,4 @@
-import { recordError } from './telemetry';
+import { dependencyFault, recordError } from './telemetry';
 import { createHash, randomUUID } from 'node:crypto';
 import type { SubscriptionTier } from 'onehook-api-client';
 import { includesMrOneHookPro } from 'onehook-api-client/membership';
@@ -266,9 +266,6 @@ export interface ProServiceOptions {
   logger?: ProServiceLogger;
 }
 
-function errorType(error: unknown): string {
-  return error instanceof Error ? error.name : 'UnknownError';
-}
 
 /** Short stable id for notices and ledger keys (no member data in it). */
 function shortHash(value: string): string {
@@ -1086,7 +1083,8 @@ export class ProSubscriptionService {
     } catch (error) {
       if (error instanceof RowExistsError) return;
       // A notice is never worth failing the money movement it describes.
-      this.logger.warn({ event: 'pro.notice_failed', kind, errorType: errorType(error) });
+      dependencyFault('pro.notice.write', error, 'degraded');
+      this.logger.warn({ event: 'pro.notice_failed', kind });
     }
   }
 

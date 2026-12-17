@@ -1,3 +1,4 @@
+import { span, dependencyFault } from './telemetry';
 import type { RequestSigner } from './oneHookDataClient';
 import type { MatchingStatusReader } from './matchingStatusClient';
 
@@ -75,7 +76,7 @@ export class MatchingSuggestionClient implements SuggestionRecorder {
     this.api = createOneHookApiClient({ baseUrl, signer, timeoutMs, fetchImpl });
   }
 
-  mode(subject: string) { return this.matchingStatus.get(subject); }
+  mode(subject: string) { return span('matching.check', () => this.matchingStatus.get(subject)); }
 
   async record(member: SuggestionMember, suggestion: MatchSuggestion, generation?: number): Promise<SuggestionStatus> {
     if (!member.idToken || !member.userId) return 'UNAVAILABLE';
@@ -100,6 +101,7 @@ export class MatchingSuggestionClient implements SuggestionRecorder {
         if (code === 'PREMIUM_REQUIRED') return 'PREMIUM_REQUIRED';
         if (code === 'MATCHING_OFF') return 'MATCHING_OFF';
       }
+      dependencyFault('matching.write', error, 'degraded');
       return 'UNAVAILABLE';
     }
   }

@@ -284,13 +284,8 @@ Keyframes need no setting: every video a Pro member sends is also looked at, fra
 ffmpeg starts on the server. A video with speech is read from both its sound and its frames; a silent video
 is read from its frames alone, which makes it the clearest test.
 
-1. **Optional: check that ffmpeg is there.** Azure Portal, App Service `onehook-chatbot-api` (resource
-   group `onehook-chatbot-rg`), **Log stream** (or `az webapp log tail --resource-group onehook-chatbot-rg
-   --name onehook-chatbot-api`), then restart the app. If the stream says application logging is off, turn
-   on **App Service logs**, **Application logging: File System** first. The line
-   `[WARN] Video frames are off (no ffmpeg)` must NOT appear, and neither must
-   `[WARN] Audio and video attachments are off` (videos also need the transcription deployment, which gamma
-   has). Step 5 is the real test, so this step can be skipped.
+1. **Check the gamma release.** Follow the [monitoring guide](gamma-monitoring.md) to locate
+   the upload trace. Keep the API running and leave general request logging disabled.
 2. **Be Pro on gamma.** Use a member whose membership includes Pro (Infinity), or buy Pro in the app: gamma
    uses the fake payment provider, so no money moves.
 3. **Make a short test video**, at most 5 MiB, as mp4, mov or webm. A phone clip of 3 to 5 seconds is fine
@@ -303,9 +298,9 @@ is read from its frames alone, which makes it the clearest test.
    - Mr OneHook names the writing: keyframes work.
    - A silent clip shows **Failed**: no frames were read, so check step 1.
    - A clip with speech answers only from what is said: frames were not read, so check step 1.
-6. **Optional check in the logs.** In the Log stream, `attachment.processed` with `"kind":"video"` and
-   `"status":"READY"` is logged for each video; `costMilli` is higher when frames were described, because
-   the frames go through the vision model.
+6. **Check the trace in Azure Monitor.** Look for `attachment.process`, `attachment.frames`
+   and `attachment.vision` on the upload trace. A failed frame step points to extraction. A missing
+   frame step can mean ffmpeg was unavailable. Verify the release package and transcription configuration.
 
 Each video costs part of the member's monthly processing allowance (frames through vision, plus the
 transcription per minute). A video that fails costs nothing.

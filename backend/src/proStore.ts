@@ -1,3 +1,4 @@
+import { dependencyFault } from './telemetry';
 import { createHash } from 'node:crypto';
 import { odata, type TableClient } from '@azure/data-tables';
 
@@ -76,7 +77,8 @@ export class AzureProTable implements ProTable {
       return toRow(entity);
     } catch (error) {
       if (statusOf(error) === 404) return undefined;
-      throw new ProStoreUnavailableError(errorMessage(error));
+      dependencyFault('storage.pro', error);
+      throw new ProStoreUnavailableError('Pro table failure');
     }
   }
 
@@ -86,7 +88,8 @@ export class AzureProTable implements ProTable {
       return result.etag ?? '';
     } catch (error) {
       if (statusOf(error) === 409) throw new RowExistsError(rowKey);
-      throw new ProStoreUnavailableError(errorMessage(error));
+      dependencyFault('storage.pro', error);
+      throw new ProStoreUnavailableError('Pro table failure');
     }
   }
 
@@ -102,7 +105,8 @@ export class AzureProTable implements ProTable {
     } catch (error) {
       const status = statusOf(error);
       if (status === 412 || status === 404) throw new RowChangedError(rowKey);
-      throw new ProStoreUnavailableError(errorMessage(error));
+      dependencyFault('storage.pro', error);
+      throw new ProStoreUnavailableError('Pro table failure');
     }
   }
 
@@ -111,7 +115,8 @@ export class AzureProTable implements ProTable {
       await this.table.deleteEntity(partitionKey, rowKey);
     } catch (error) {
       if (statusOf(error) === 404) return;
-      throw new ProStoreUnavailableError(errorMessage(error));
+      dependencyFault('storage.pro', error);
+      throw new ProStoreUnavailableError('Pro table failure');
     }
   }
 
@@ -127,7 +132,8 @@ export class AzureProTable implements ProTable {
       }
       return rows;
     } catch (error) {
-      throw new ProStoreUnavailableError(errorMessage(error));
+      dependencyFault('storage.pro', error);
+      throw new ProStoreUnavailableError('Pro table failure');
     }
   }
 
@@ -144,7 +150,8 @@ export class AzureProTable implements ProTable {
       }
       return out;
     } catch (error) {
-      throw new ProStoreUnavailableError(errorMessage(error));
+      dependencyFault('storage.pro', error);
+      throw new ProStoreUnavailableError('Pro table failure');
     }
   }
 
@@ -160,7 +167,8 @@ export class AzureProTable implements ProTable {
       }
       return out;
     } catch (error) {
-      throw new ProStoreUnavailableError(errorMessage(error));
+      dependencyFault('storage.pro', error);
+      throw new ProStoreUnavailableError('Pro table failure');
     }
   }
 }
@@ -174,9 +182,6 @@ function toRow(entity: Entity): ProTableRow | undefined {
   };
 }
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : 'Pro table failure';
-}
 
 export interface Stored<T> {
   value: T;

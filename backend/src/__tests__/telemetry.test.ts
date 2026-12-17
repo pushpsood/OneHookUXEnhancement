@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { TableChatQuota } from '../chatQuota';
+import { AzureProTable } from '../proStore';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import express from 'express';
@@ -104,20 +106,41 @@ test('gamma only, pinned ingestion host, no synchronous exports, bounded batches
   assert.equal(monitor('api', revision, credential, { ...env, ONEHOOK_STAGE: 'gamma',
     ONEHOOK_TRACE_ENDPOINT: env.ONEHOOK_TRACE_ENDPOINT + '.example.test' }), undefined);
   const sent: TraceRow[] = [];
-  let attempts = 0;
+  let attempts = 0, now = 0;
   const writer = new BatchWriter(async batch => {
     attempts++;
     if (attempts < 3) throw Error(secret);
     assert.ok(batch.length <= 201);
     sent.push(...batch);
-  });
+  }, () => now);
   const tracer = new Tracer('api', secret, writer.add);
   for (let i = 0; i < 2200; i++) await tracer.task('api.health', async () => {});
   assert.equal(attempts, 0);
   await Promise.all([writer.flush(), writer.flush()]);
   assert.equal(attempts, 2);
   await writer.flush();
-  assert.equal(sent.filter(row => row.Operation === 'api.health').length, 1848);
+  assert.equal(attempts, 2);
+  now += 5000;
+  await writer.flush();
+  assert.equal(sent.filter(row => row.Operation === 'api.health').length, 2048);
   assert.ok(sent.some(row => row.Operation === 'telemetry.loss'));
   assert.ok(!JSON.stringify(sent).includes(secret));
+});
+
+test('original storage failures survive error mapping without exposing provider messages or keys', async () => {
+  const { tracer, rows } = setup();
+  const table = { getEntity: async () => {
+    throw Object.assign(new Error(secret), { code: 'AuthorizationPermissionMismatch', statusCode: 403 });
+  } };
+  const quota = new TableChatQuota(table as never);
+  const pro = new AzureProTable(table as never);
+  await assert.rejects(tracer.task('quota.consume', () => quota.consume(secret)), /Quota store failed/);
+  await assert.rejects(tracer.task('auth.plan', () => pro.get(secret, secret)), /Pro table failure/);
+  assert.deepEqual(rows.map(row => row.Operation), ['storage.quota', 'quota.consume', 'storage.pro', 'auth.plan']);
+  for (const i of [0, 2]) {
+    assert.equal(rows[i]?.Status, 403);
+    assert.equal(rows[i]?.Fault, 'access');
+    assert.equal(rows[i]?.ParentId, rows[i + 1]?.SpanId);
+  }
+  assert.ok(!JSON.stringify(rows).includes(secret));
 });
