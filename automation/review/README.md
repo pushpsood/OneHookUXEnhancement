@@ -1,26 +1,51 @@
-# Gamma feedback review
+# Mr. OneHook feedback in gamma
 
-GitHub remains the source of truth for commits and reviews. The automation runs in the Azure resource group `oh-review-gamma-rg`. It needs no local agent, GitHub Actions runner, personal token or running developer machine.
+[Shared developer queue](https://dev.azure.com/onehookclub/OneHook/_queries/query/0ec08d28-bd84-40c3-9f93-2ebee65dfee8/) · [OneHook Admin](https://admin.onehook.club/onehook/gamma/_feedback)
 
-## Events and authorization
+The intake Function evaluates the rating before deleting its encrypted evidence. Its output is a finding, a list of affected components and a symptom selected from controlled vocabularies. The independent engineering Function receives an opaque record reference on Azure Queue Storage. A private Azure Boards issue tracks each actionable case. Readers, Contributors and OneHook Team can see the area without access to the Admin portal.
 
-- The repository sends pull request, review, inline review comment and check completion events to the Function's `/api/events/github` endpoint. Verify the raw request body with HMAC-SHA256 before parsing. The separate Azure DevOps service hook uses HTTPS Basic authentication at `/api/events/azure` for completed builds. Only pipeline 1 and the pinned client pipeline can wake the worker.
-- Events contain no instructions for the worker. Put a digest or build number on the private `review-events` queue. Re-read GitHub and Azure DevOps under a renewable lease. Concurrent messages are deferred. Repeated events reconcile against the persisted head, merge, ticket version and email operation ID.
-- Each instance processes one privately enrolled case. The binding includes the repository ID, PR number, bot ID, allowed human reviewer IDs, reviewed branch, initial head and base, ticket blob, full ticket ID, original ETag and a unique operation UUID. No other PR can elect itself by editing a title, label, branch, comment or webhook.
-- A formal change request from a trusted reviewer on the current head can trigger a bounded Azure OpenAI revision. It receives only the relevant public source and review remarks. The model gets no credentials or tool access. Literal edits must match a unique location in the permitted Discover sources and tests. Unsupported edits stop at manual revision. A new commit is pushed without force and requires fresh validation and human approval. Generated code remains untrusted. Never expose release credentials to a validation build.
-- The worker verifies a successful Azure validation run at the same Git commit and the corresponding Azure Pipelines GitHub check. Only the exact GitHub SDK billing refusal is waived. Other failures, stale approvals, changed bases and unresolved requests block the merge. Re-read the review before submitting a SHA-conditional normal GitHub merge.
-- A main-branch gamma deployment must succeed for the exact merge commit. Require its live tests and post-deployment suites. Queue the pinned client definition for that same revision. Require successful web, Android and iOS tasks, then check the running gamma revision again. A baseline run on the old release cannot count.
-- Resolve only the enrolled open, unchanged negative ticket with an ETag-conditional write and read back the resolution proof. The record uses the same status and metadata as OneHook Admin. A machine resolution records the PR, build IDs and merge commit on the private ticket. It does not impersonate a portal user. Azure Communication Services sends a single summary to the configured gamma alert mailbox after resolution. Retries look up the original operation. Investigate an ambiguous dispatch before any manual resend.
+```mermaid
+flowchart TD
+  Ticket[Published gamma ticket] --> Queue[review-events]
+  Queue --> Verify[Read current version and ownership]
+  Verify --> Board[Private Azure Boards issue]
+  Board -->|External or mixed ownership| External[Open handoff with affected systems]
+  Board -->|Unclear, unsafe or access sensitive| Human[Developer investigation]
+  Board -->|Mr. OneHook| Repro[Prepare scoped patch and regression]
+  Repro --> Proof[Azure runs the regression on both commits]
+  Proof -->|Unconfirmed| Human
+  Proof -->|Fails before and passes after| PR[Bot pull request]
+  PR -->|Requested changes| Revision[Revise under the same restrictions]
+  Revision --> Proof
+  PR -->|Human approval and validation| Merge[Merge approved head]
+  Merge --> Release[Run gamma deployment and live tests]
+  Release --> Clients[Chrome, Android JVM and iOS Simulator]
+  Clients --> Confirm[Verify revision and conditional ticket update]
+  Confirm --> Mail[Resolve board and notify gamma mailbox]
+```
 
-## Infrastructure and secrets
+## Ownership and evidence
 
-1. Use the isolated gamma resource group, a user-assigned identity called `oh-review-gamma` and the dedicated RBAC vault `ohreviewgammaag8rob`. Import the private GitHub App RSA signing key as a non-exportable sign/verify key named `github`. The worker signs short-lived installation credentials through Key Vault. Install the app only on the target repository with metadata and checks read, contents and pull requests write.
-2. Deploy [resources.bicep](resources.bicep) and [email.bicep](email.bicep) in that group. Restrict communication service permissions to the dedicated sender resource, Azure OpenAI User to the gamma model service, and blob read/write to the exact enrolled feedback object with a path condition. Never grant this identity read access to transcripts or the feedback receipt key. The worker has no infrastructure deployment role.
-3. In the OneHook Azure DevOps project the managed identity needs build read and queue rights on the two relevant definitions. Grant **Edit queue build configuration** only on the client definition so the worker can specify the revision to test. Authorize only the client definition to read its synthetic gamma variable group and secure files. These resources also require the approved client branch. The pipeline uses existing hosted job capacity. Keep the pinned ref available while a case is active.
-4. The private Key Vault secret `review-config` supplies `binding`, `github.id`, `github.install`, `hook`, `azure`, `clients.id`, `clients.sha`, `clients.branch`, the Communication Services `endpoint`, `sender` and `recipient`, and the boolean `enable`. Use independent random secrets for both ingress paths. Start disabled. Keep private settings and the secure test bundle outside this public repository.
-5. Run `bash automation/review/package.sh /absolute/path/review.zip` in a trusted build environment, then deploy the resulting package to the dedicated Flex app. The client definition uses [client.yml](client.yml) and checks pinned SHA-256 values before unpacking. Its private test bundle supplies a real web composer, an Android JVM client test and an iOS simulator test. Refresh the protected secure files and pins together when updating clients.
-6. Use authenticated GET on `/api/review/status` to verify access and inspect progress. When Azure DevOps denies a build operation, the `denied` field shows the operation and permission keywords. The mail probe checks authentication without sending anything. Enable only after verifying the binding. An authenticated POST to the same endpoint re-reads authoritative state after an outage or setup. Inspect `review-events-poison` for delivery failures. Redeliver a missed event at its source. There is no scheduled device check.
+- [Intake](../../backend/src/feedback/worker.ts) commits the sanitized report and deletes raw evidence atomically. Praise alone stays in the Admin inbox. A missed dispatch, stalled case or existing open report is discovered by the intake recovery pass. Older tickets without reliable ownership go to developer investigation.
+- [Case routing](cases.mjs) accepts only current Mr OneHook reports from gamma. The worker re-reads authoritative state on every delivery. The record path, timestamp and fingerprint identify a rating version. Matching evidence can share an investigation while it is active. A new report after closure can start a new investigation.
+- [Azure Boards](board.mjs) projects the case into the private Mr OneHook Feedback area. A stable marker repairs a lost create response. The title and Admin review field show the status, affected components and work item reference. No message, member identifier, feedback token or original note goes on the board or GitHub. An external handoff stays open for the owning developers. Editing the board cannot authorize a PR, deployment or resolution.
+- [Proposal generation](proposal.mjs) consumes a typed diagnosis, a synthetic reproduction and relevant public source files. The model receives no secrets or tools. Only the listed behavior modules in this repository can change. Each proposal adds one independent regression. Tests already in the repository, other repositories, authentication, pipelines, infrastructure and deployment configuration are excluded from automated edits.
+- [Proof](reproduce.sh) runs on a disposable hosted agent without a service connection, secure files or member credentials. The original and candidate sources must compile. The original must fail an assertion and the same test must pass on the candidate. Missing evidence leaves the report open. A failed proof can leave a candidate branch for investigation.
+- Signed GitHub webhooks and authenticated Azure DevOps build completions wake only indexed cases. The worker independently checks bot identity, repository, branch, base, head, reviewer and the Azure result. A formal change request may produce a non-forced commit and requires fresh review. Only the specific SDK billing refusal can be waived after successful equivalent Azure checks. Changes to the base, approval, evidence or tested revision stop automatic completion.
+- The release must pass the live API, concurrency, unit, integration, stress and browser suites for the exact merged revision. The hosted clients exercise the no-save flow and a capability-specific conversation check. The generated regression covers the defect itself. The Android runner uses the real JVM client and action selection. The iOS runner exercises UIKit in a simulator. Physical-device and full-screen interaction tests remain separate.
+- Resolution requires all three client tasks, the live revision, a conditional write and a matching readback. The private ticket records PR and build IDs. The mail operation uses a stable UUID. A retry checks the original send before recording completion. Investigate ambiguous sends before resending.
 
-## Hosted simulator checks
+## Running and maintaining the workflow
 
-BuildSimulator compiles the signed-off iOS inputs on a clean hosted Mac. The pipeline caches only the simulator products, keyed by the toolchain and the script containing the source and test checksums. A fresh worker boots iOS before login and runs the actual XCTest live for every release. The short-lived credential file lives outside the cache and the generated test configuration is removed after use. A missing cache, a timeout, a skipped test or a gamma revision change blocks resolution. Run the optional `simulator` suite to diagnose iOS in isolation. It cannot meet the three-client release requirement.
+1. Keep the gamma-only identities separate. The intake identity needs Storage Queue Data Message Sender on `ohreviewgammaag8rob/review-events`. The review identity uses its own storage, the gamma model and dedicated email sender. Limit its access to the `aisessions` container with the following Azure role condition. The condition excludes listing, deleting, transcript access and the receipt key.
+
+```
+((ActionMatches{'Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read'} AND NOT SubOperationMatches{'Blob.List'}) OR ActionMatches{'Microsoft.Storage/storageAccounts/blobServices/containers/blobs/write'}) AND @Resource[Microsoft.Storage/storageAccounts/blobServices/containers/blobs:path] StringLike 'feedback/*'
+```
+
+2. Install the feedback GitHub App only on `pushpsood/OneHookUXEnhancement`. Use a non-exportable signing key named `github` in the dedicated Azure Key Vault. Request metadata and checks read, contents and pull requests write. The private `review-config` secret provides the repository and bot IDs, trusted human reviewer IDs, installation ID, webhook secrets, sender, recipient and enable switch. Old per-ticket configuration fields are ignored.
+3. In the private Azure project, grant the managed identity work item read and write on the dedicated area only. Grant build read, definition read and queue permissions on pipeline 1 for validation and pipelines 3 and 4 for client checks and proof. Allow editing queue configuration on 3 and 4 to set pinned revisions. Scope the synthetic variable group and secure files to pipeline 3. Keep the dedicated `codex/mr-feedback-tests` runner ref and the reviewed SHA pins in [services.mjs](services.mjs) available. Update pins only after reviewing the corresponding fixture and YAML changes.
+4. Deploy the intake ZIP from a passing trusted build and the [review package](package.sh) to their respective gamma Functions. Verify `GET /api/review/status?probe=board` with a Function key. It validates without creating an issue. The authenticated status route supports pagination and an optional case key. A POST with a case key requests reconciliation after a failure. It cannot create a ticket or supply instructions. Inspect both poison queues and resolve permission or configuration issues before replay.
+5. Run `npm ci --ignore-scripts && npm test` here. The client pipeline's `warmup` mode only compiles the simulator, `exercise` submits duplicate synthetic votes then deletes sessions, and `simulator` isolates iOS. Only `all` with the expected journey and revision counts toward release. The cache contains compiled simulator products only. Login occurs after simulator startup. The synthetic member has matching disabled.
+
+There is no scheduled device check or automatic production release.

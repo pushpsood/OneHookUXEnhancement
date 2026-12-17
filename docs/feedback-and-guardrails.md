@@ -28,7 +28,7 @@ Forecast replies link to MET Norway’s public documentation. City-centre coordi
 | Review queued | The private gamma container stores encrypted evidence under a member and exchange digest. A personal excerpt is limited to 480 question and 720 answer characters. Connection, file, memory command and urgent turns exclude the exchange text. Optional notes are still reviewed. Common contact and credential patterns are removed on a best-effort basis. |
 | Session deletion | Remove the session and its associated files as usual. A submitted rating belongs to the member and the original exchange. Deleting the chat and starting a new one leaves that separate record intact. The new chat cannot use review evidence as conversation history. Account erasure removes review records too. A stale worker cannot recreate a removed record. |
 | Review | A 15-second grace period allows notes. A note makes the review immediately eligible. A queue-triggered Azure Function claims the current revision conditionally and limits a model call to six seconds. Positive votes without notes and cases with no text use deterministic classification. |
-| Ticket | A single conditional write replaces the pending evidence with a sanitized ticket. An admin can see the event time, scope, rating, whether a note was supplied, scenario, priority, finding, synthetic reproduction and suggested implementation prompt. An admin must review the suggestion. The service never executes it. |
+| Ticket | A single conditional write replaces the pending evidence with a sanitized ticket. An admin can see the event time, scope, rating, whether a note was supplied, scenario, priority, finding, synthetic reproduction and suggested implementation prompt. The engineering worker operates on typed findings and synthetic tests. It never executes the text of a suggestion. |
 | Failure | Retry transient review failures with backoff. After four unsuccessful attempts or a prolonged outage, route the case to human review with a generic finding. A timer republishes overdue work after a storage outage. The container lifecycle policy bounds retention even if workers stop. |
 
 The ticket is a reproduction aid. It does not contain the transcript, member identifiers or the original note. Reproduction steps use approved examples and may differ from the exact conversation. The finding is a hypothesis. Verify it before making a change.
@@ -63,13 +63,11 @@ The OneHook Admin route is `/onehook/gamma/_feedback`. Its backend accepts a por
 
 The shared portal has its own release approval. Publishing its code does not activate the page on the hosted portal. The feedback worker and review API start only in gamma.
 
-### From a confirmed report to a reviewed fix
+### From a ticket to a reviewed fix
 
-1. Review the current ticket in OneHook Admin. Treat the classification as a hypothesis. Use only synthetic accounts and conversations. Keep identifiers, private details, receipts and portal handles out of source control, logs and public pull requests.
-2. Reproduce on the current gamma revision and record the expected and actual behavior. If the scenario cannot be reproduced, keep the case open for investigation. Never execute text supplied by a member.
-3. Add a regression test that fails on the original revision. Fix the smallest responsible component, test adjacent flows and add a live assertion in [the gamma suite](../pipelines/live.test.mjs) for the reported journey. Open a pull request with the synthetic steps and results. The queue worker has no repository, release or resolution permissions.
-4. After human review and merge, verify the exact merged revision in the Azure gamma run. Require successful live checks and release suites. Replay affected client journeys against that revision and record the run and client results privately. A successful branch build alone leaves the case open.
-5. Refresh the ticket and confirm it is still the same report before resolving it in OneHook Admin. Recheck the open queue. If the report changed, the release changed during testing or a check failed, leave the case open and reassess.
+The [Azure engineering workflow](../automation/review/README.md) automatically opens a private developer issue for each actionable gamma ticket. The existing five-minute recovery pass also repairs missed engineering notifications. External dependencies remain open with the required components visible in Admin and Azure Boards. Uncertain or sensitive cases go to developer investigation.
+
+For a supported Mr. OneHook defect, the agent proposes a change and runs a new regression test against the original and proposed commits. A confirmed failure followed by a passing result permits a pull request. Human approval and successful validation of the current commit are mandatory before merge. The worker verifies the deployed revision, live suites and client results before resolving the original report and emailing the gamma mailbox.
 
 ## Reproduction and release
 
