@@ -4,6 +4,7 @@ import { resolveCity } from '../knowledge/geography';
 import { CityForecast, requestCity } from '../knowledge/forecast';
 import { parseContextualChatInput } from '../contextTypes';
 import { OneHookAgent } from '../agent/orchestrator';
+import { guardDraft, unsafe } from '../agent/guardrails';
 import { scanSdkCalls } from './contract/sourceScan';
 
 const start = Date.parse('2026-12-15T11:22:00Z');
@@ -31,6 +32,10 @@ test('live date plans share a public city read, include local time and source, a
     assert.match(answer.reply, /Delhi.*16:30.*19°C.*2 mm/s);
     assert.match(answer.reply, /indoor/i);
     assert.match(answer.reply, /MET Norway/);
+    assert.equal(guardDraft(answer).reply, answer.reply);
+    assert.equal(unsafe(answer.reply), false);
+    assert.doesNotMatch(answer.reply, /[?&](lat|lon)=/);
+    assert.ok(unsafe('https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=28.6&lon=77.2'));
   }
   assert.equal(requests, 1);
   await forecast.answer('Weather in New Delhi');

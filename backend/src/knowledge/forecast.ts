@@ -149,8 +149,10 @@ export class CityForecast {
     const night = timed && (moment.localHour >= 21 || moment.localHour < 6);
     const shelter = !!fresh && (slot.rain >= 0.5 || slot.degrees >= 32 || slot.degrees < 8);
     const plan = kind === 'date' ? outing(city, details, context, shelter, night) : '';
+    // The request URL contains coordinates. Cite the public product page so
+    // neither location parameters nor arbitrary query strings enter chat.
     const credit = 'GeoNames · https://www.geonames.org/' + city.id +
-      (fresh ? '\nAdapted from MET Norway · updated ' + time.format(report.updated) + ' local time\n' + endpoint + coordinates(city) : '') +
+      (fresh ? '\nAdapted from MET Norway · updated ' + time.format(report.updated) + ' local time\nhttps://api.met.no/weatherapi/locationforecast/2.0/documentation' : '') +
       '\nCC BY 4.0 · https://creativecommons.org/licenses/by/4.0/';
     return { turns, reply: [[label(city), sky].filter(Boolean).join(' · '), plan, credit].filter(Boolean).join('\n\n') };
   }
