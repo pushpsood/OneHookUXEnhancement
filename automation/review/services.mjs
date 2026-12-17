@@ -16,7 +16,7 @@ const pipeline = 1;
 export const pins = {
   branch: 'refs/heads/codex/mr-feedback-tests',
   proof: '3cafb63d3ef8d15ad391ede7ca033e38c22d8dcd',
-  clients: '753ab38cbc4d9467fcea1ed0c55d5aa7228a359b',
+  clients: '6130d2edddcae8394c6e0a247752abd815637e77',
 };
 const vault = 'https://' + account + '.vault.azure.net';
 const devops = '499b84ac-1321-427f-aa17-267ca6975798/.default';
