@@ -10,7 +10,9 @@ export function deniedOperation(url, method, error) {
   if (!/^(?:build\/builds|pipelines)(?:\/\d+)?(?:\/timeline|\/runs)?$/.test(action ?? '')) return;
   const words = String(error.message ?? '')
     .replace(/[a-z0-9_+=-]{28,}/gi, ' ')
-    .match(/\b(?:use|view|read|queue|manage|create|authorize|administer|edit|permissions?|access|denied|pipeline|definition|library|environment|variable|group|agent|pool|build|service|endpoint|connection|protected|resource|file|secure|repository|project|check|branch|run|[a-z]+(?:builds|definition|permissions|resource|pipeline|file|variablegroup))\b/gi);
+    .match(
+      /\b(?:use|view|read|queue|manage|create|authorize|administer|edit|permissions?|access|denied|pipeline|definition|library|environment|variable|group|agent|pool|build|service|endpoint|connection|protected|resource|file|secure|repository|project|check|branch|run|[a-z]+(?:builds|definition|permissions|resource|pipeline|file|variablegroup))\b/gi,
+    );
   return [method, action, ...(words ?? []).slice(0, 18)].join(' ');
 }
 
@@ -76,10 +78,21 @@ export async function checksOK(checks, sha, azurePassed, annotations) {
 // Never apply a model-generated diff using a shell. Review edits can touch
 // only specific source and test files already present in the pinned commit.
 export const editable = [
-  'backend/src/agent/discover.ts',
-  'backend/src/agent/runTurn.ts',
-  'backend/src/__tests__/agent.test.ts',
-  'backend/src/__tests__/e2e/mrOneHookPro.test.ts',
+  ...[
+    'discover',
+    'topics',
+    'discoveryReview',
+    'followUp',
+    'support',
+    'capabilities',
+    'conversation',
+    'specialists',
+    'restoredPlans',
+    'memberOutput',
+    'orchestrator',
+    'runTurn',
+  ].map((n) => 'backend/src/agent/' + n + '.ts'),
+  ...['product', 'plans', 'dateIntent', 'dates', 'outings'].map((n) => 'backend/src/knowledge/' + n + '.ts'),
 ];
 export function planEdit(files, edits) {
   if (!Array.isArray(edits) || !edits.length || edits.length > 5) throw Error('Manual revision needed');

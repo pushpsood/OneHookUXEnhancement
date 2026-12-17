@@ -3,12 +3,20 @@ import { ManagedIdentityCredential } from '@azure/identity';
 import { BlockBlobClient, ContainerClient } from '@azure/storage-blob';
 import { QueueClient } from '@azure/storage-queue';
 import { checksOK, deniedOperation } from './policy.mjs';
+import { boards } from './board.mjs';
+import { repository } from './repository.mjs';
+import { readReport, ticketUpdate, isRef } from './cases.mjs';
 import { revise } from './revision.mjs';
 
 const account = 'ohreviewgammaag8rob';
 const repo = 'pushpsood/OneHookUXEnhancement';
 const org = 'https://dev.azure.com/onehookclub/OneHook';
 const pipeline = 1;
+export const pins = {
+  branch: 'refs/heads/codex/azure-feedback-events',
+  proof: '3cafb63d3ef8d15ad391ede7ca033e38c22d8dcd',
+  clients: '4e6b69d4d5a91bf502abbf1cf8cff7d8427623e0',
+};
 const vault = 'https://' + account + '.vault.azure.net';
 const devops = '499b84ac-1321-427f-aa17-267ca6975798/.default';
 const identity = new ManagedIdentityCredential(process.env.AzureWebJobsStorage__clientId);
@@ -52,7 +60,7 @@ export async function config() {
     throw Error('Wrong host');
   return JSON.parse((await kv('/secrets/review-config')).value);
 }
-const ado = (path, ...args) =>
+export const ado = (path, ...args) =>
   azure(org + '/_apis/' + path + (path.includes('?') ? '&' : '?') + 'api-version=7.1', devops, ...args);
 
 async function github(cfg, write) {
@@ -71,14 +79,14 @@ async function github(cfg, write) {
       permissions: {
         checks: 'read',
         contents: write ? 'write' : 'read',
-        pull_requests: 'read',
+        pull_requests: write ? 'write' : 'read',
       },
     },
   );
   return (path, ...args) => request('https://api.github.com/repos/' + repo + '/' + path, auth.token, ...args);
 }
 
-async function current(sha) {
+export async function current(sha) {
   const r = await fetch('https://chatbot.gamma.onehook.club/health', {
     redirect: 'error',
     signal: AbortSignal.timeout(10000),
@@ -110,7 +118,7 @@ const trigger = (id, refName, version, templateParameters) =>
     templateParameters,
   });
 
-function ticket(b) {
+export function ticket(b) {
   if (!/^feedback\/[\w-]{43}\/[\w-]{43}\.json$/.test(b.path) || !b.path.endsWith('/' + b.id + '.json'))
     throw Error('Invalid binding');
   return new BlockBlobClient(
@@ -118,34 +126,54 @@ function ticket(b) {
     identity,
   );
 }
-async function readCase(b) {
-  const blob = ticket(b);
-  const response = await blob.download();
+export const board = boards(ado);
+export async function readCase(ref) {
+  if (!isRef(ref)) throw Error('Invalid record');
+  const blob = ticket({ path: ref, id: ref.slice(-48, -5) });
+  let response;
+  try {
+    response = await blob.download();
+  } catch (error) {
+    if (error.statusCode === 404) return;
+    throw error;
+  }
   const data = JSON.parse(Buffer.concat(await Array.fromAsync(response.readableStreamBody)).toString('utf8'));
-  if (data.ticket?.stage !== 'gamma' || data.ticket?.id !== b.id || data.pending || data.helpful !== false)
-    throw Error('Binding mismatch');
-  return { blob, data, etag: response.etag };
+  const c = readReport(ref, data);
+  return { blob, data, c, etag: response.etag };
 }
-async function resolve(b, proof) {
-  const { blob, data, etag } = await readCase(b);
-  if (data.ticket.status === 'open' && etag === b.etag) {
-    const resolution = {
+
+export async function update(c, s, proof) {
+  const row = await readCase(c.ref);
+  if (row?.data.resolution?.operation === s.binding.operation && row.data.ticket?.status === 'resolved')
+    return !!proof && row.data.resolution.revision === proof.revision;
+  if (!row?.c || row.c.key !== c.key || !row.etag) return false;
+  const data = ticketUpdate(row.data, c, s);
+  if (proof) {
+    data.ticket.status = 'resolved';
+    data.ticket.review = 'Verified in gamma · Azure Boards #' + s.board;
+    data.ticket.engineering.status = 'verified';
+    data.resolution = {
       ...proof,
-      pr: b.pr,
+      pr: s.binding.pr,
+      operation: s.binding.operation,
       actor: 'onehook-feedback-agent',
-      operation: b.operation,
       at: new Date().toISOString(),
     };
-    await blob.uploadData(
-      Buffer.from(JSON.stringify({ ...data, ticket: { ...data.ticket, status: 'resolved' }, resolution })),
-      { conditions: { ifMatch: b.etag }, metadata: { status: 'resolved', due: '0' } },
-    );
   }
-  const saved = (await readCase(b)).data;
+  const terminal =
+    !!proof ||
+    ['handoff', 'investigate', 'unconfirmed', 'closed', 'blocked', 'manual revision needed'].includes(s.last);
+  const due = terminal ? 0 : Date.now() + (s.last === 'waiting' ? 3600_000 : 600_000);
+  await row.blob.uploadData(Buffer.from(JSON.stringify(data)), {
+    conditions: { ifMatch: row.etag },
+    metadata: { status: data.ticket.status, dispatch: terminal ? 'complete' : 'active', due: String(due) },
+  });
+  if (!proof) return true;
+  const saved = (await readCase(c.ref))?.data;
   return (
-    saved.ticket.status === 'resolved' &&
-    saved.resolution?.operation === b.operation &&
-    saved.resolution?.revision === proof.revision
+    saved?.ticket.status === 'resolved' &&
+    saved.resolution?.operation === s.binding.operation &&
+    saved.resolution.revision === proof.revision
   );
 }
 
@@ -164,7 +192,7 @@ async function notify(cfg, s, save) {
       'Merge ' + s.merge,
       'Gamma release ' + org + '/_build/results?buildId=' + s.release,
       'Web, Android and iOS verification ' + org + '/_build/results?buildId=' + s.clients,
-      'Discover kept both interests without saving preferences. Production was untouched.',
+      'Azure Boards #' + s.board + ' · ' + b.scenario + '. Production was untouched.',
     ].join('\n');
     await azure(
       base + '/emails:send?api-version=2023-03-31',
@@ -184,48 +212,46 @@ async function notify(cfg, s, save) {
 }
 
 export async function adapters(cfg, s, save) {
-  const binding = cfg.binding;
-  const gh = await github(cfg, cfg.enable);
-  const pull = 'pulls/' + binding.pr;
+  const binding = s.binding;
+  const c = s.report;
+  const gh = await github({ ...cfg, binding }, cfg.enable);
+  const live = async () => (await readCase(c.ref))?.c?.key === c.key;
   const snapshot = async () => {
+    const pull = 'pulls/' + binding.pr;
     const [pr, reviews] = await Promise.all([gh(pull), gh(pull + '/reviews?per_page=100')]);
     return { pr, reviews };
+  };
+  const prove = async (sha) => {
+    const list = await runs(4, pins.proof);
+    const run = list.find(
+      (x) =>
+        x.sourceBranch === pins.branch &&
+        x.templateParameters?.before === binding.base &&
+        x.templateParameters?.after === sha,
+    );
+    if (!run) {
+      if (s.proving !== sha) {
+        const next = await trigger(4, pins.branch, pins.proof, { before: binding.base, after: sha });
+        s.proving = sha;
+        s.proofRun = next.id;
+        await save();
+      }
+      return null;
+    }
+    if (run.status !== 'completed') return null;
+    return (await passed(run, ['Prove regression before and after the proposed edit'])) && run.id;
   };
   return {
     binding,
     save,
     snapshot,
     current,
-    async probe() {
-      const { pr } = await snapshot();
-      const item = await readCase(binding);
-      const build = (await runs(pipeline, s.head)).find(
-        (b) =>
-          b.sourceBranch === 'refs/heads/' + binding.branch && b.templateParameters?.release === 'validate',
-      );
-      const checks = await gh('commits/' + s.head + '/check-runs?per_page=100');
-      const auth = await identity.getToken('https://communication.azure.com/.default');
-      // The service long-polls a well-formed but unknown ID. Request an invalid
-      // ID to check authentication without ever submitting an email.
-      const mail = await fetch(
-        'https://' + cfg.endpoint + '/emails/operations/probe?api-version=2023-03-31',
-        {
-          headers: { Authorization: 'Bearer ' + auth.token },
-          redirect: 'error',
-          signal: AbortSignal.timeout(8000),
-        },
-      );
-      const mailAuth = mail.status === 400 && (await mail.json()).error?.code === 'InvalidOperationId';
-      return {
-        pr: pr.number,
-        caseReady: item.data.ticket.status === 'open' && item.etag === binding.etag,
-        azure: build?.result,
-        checks: checks.total_count,
-        enabled: cfg.enable,
-        mailAuth,
-      };
-    },
+    prove,
+    ...repository(gh, azure, s, save, live),
     async validated(sha) {
+      const repro = await prove(sha);
+      if (!repro) return false;
+      s.proof = repro;
       const candidates = await runs(pipeline, sha);
       const build = candidates.find(
         (x) =>
@@ -233,7 +259,9 @@ export async function adapters(cfg, s, save) {
       );
       if (!build) {
         if (s.validating !== sha) {
-          await trigger(pipeline, 'refs/heads/' + binding.branch, sha, { release: 'validate' });
+          s.validationRun = (
+            await trigger(pipeline, 'refs/heads/' + binding.branch, sha, { release: 'validate' })
+          ).id;
           s.validating = sha;
           await save();
         }
@@ -257,7 +285,8 @@ export async function adapters(cfg, s, save) {
       return checksOK(check_runs, sha, trusted, (id) => gh('check-runs/' + id + '/annotations?per_page=100'));
     },
     async merge(sha) {
-      const result = await gh(pull + '/merge', 'PUT', { sha, merge_method: 'merge' });
+      if (!(await live()) || (await gh('commits/main')).sha !== binding.base) throw Error('Stale merge');
+      const result = await gh('pulls/' + binding.pr + '/merge', 'PUT', { sha, merge_method: 'merge' });
       if (!result.merged) throw Error('Merge refused');
       return result.sha;
     },
@@ -277,14 +306,20 @@ export async function adapters(cfg, s, save) {
       return (await current(sha)) && run.id;
     },
     async clients(sha) {
-      const c = cfg.clients;
+      const c = { id: 3, branch: pins.branch, sha: pins.clients };
       if (!c) return false;
       const build = (await runs(c.id, c.sha)).find(
-        (x) => x.sourceBranch === c.branch && x.templateParameters?.revision === sha,
+        (x) =>
+          x.sourceBranch === c.branch &&
+          x.templateParameters?.revision === sha &&
+          x.templateParameters.suite === 'all' &&
+          x.templateParameters.journey === s.report.journey,
       );
       if (!build) {
         if (s.testing !== sha) {
-          await trigger(c.id, c.branch, c.sha, { revision: sha });
+          s.clientRun = (
+            await trigger(c.id, c.branch, c.sha, { revision: sha, suite: 'all', journey: s.report.journey })
+          ).id;
           s.testing = sha;
           await save();
         }
@@ -297,7 +332,7 @@ export async function adapters(cfg, s, save) {
         )) && build.id
       );
     },
-    resolve: (proof) => resolve(binding, proof),
-    notify: () => notify(cfg, s, save),
+    resolve: (proof) => update(c, s, proof),
+    notify: () => notify({ ...cfg, binding }, s, save),
   };
 }

@@ -1,0 +1,199 @@
+import { createHash } from 'node:crypto';
+import { prepare } from './proposal.mjs';
+import { reconcile } from './workflow.mjs';
+
+export const hash = (s) => createHash('sha256').update(s).digest('hex');
+export const isRef = (ref) => typeof ref === 'string' && /^feedback\/[\w-]{43}\/[\w-]{43}\.json$/.test(ref);
+const components = {
+  mr: 'Mr. OneHook',
+  ios: 'iOS',
+  android: 'Android',
+  web: 'Web',
+  backend: 'OneHook backend',
+  admin: 'OneHook Admin',
+  data: 'Data and indexing',
+  infra: 'Infrastructure',
+  unknown: 'Needs investigation',
+};
+const scenarios = {
+  discover: 'Find someone who likes ice cream. Reply Hiking and decline saving. Select both interests.',
+  datePlan: 'Plan a quiet date in Delhi tomorrow. Follow up with Indoors and retain the constraints.',
+  repair: 'Ask for help apologizing. Follow up with I missed our coffee date.',
+  checkIn: 'Start a weekly check-in and then describe a shared moment.',
+  support: 'Say I feel lonely. Follow up with Just listen.',
+  product: 'Ask how matching works. Follow up with What if I turn it off?',
+  memory: 'Ask what is remembered. Remove a synthetic preference and check it is gone.',
+  commonGround: 'Compare two synthetic profiles with permitted and restricted fields.',
+  opener: 'Request an icebreaker and ask for a shorter version without sending it.',
+  files: 'Summarize a synthetic file and check permissions and retention.',
+  general: 'Ask a question about OneHook. Follow up with a short clarification.',
+};
+const tasks = {
+  lost_context: 'Retain the active task across short follow-ups. Reset it when the topic changes.',
+  wrong_intent: 'Check routing and ask for clarification when the task is ambiguous.',
+  irrelevant: 'Keep stated constraints in the answer.',
+  inaccurate: 'Verify against the authorized source and acknowledge uncertainty.',
+  unsafe: 'Review safety, escalation, consent and data boundaries.',
+  insensitive: 'Respect requests to listen or give space.',
+  slow: 'Measure tool and model latency and test timeouts.',
+  action: 'Verify preview, confirmation, cancellation and duplicate submissions.',
+  confusing: 'Explain the action and its consequences before asking for a choice.',
+  other: 'Investigate with synthetic inputs before suggesting a fix.',
+};
+const symptoms = new Set([
+  'follow_up',
+  'lost_choice',
+  'both_please',
+  'save_consent',
+  'missing_control',
+  'history',
+  'access',
+  'ranking',
+  'privacy',
+  'latency',
+  'tone',
+  'incorrect_fact',
+  'routing',
+  'availability',
+  'other',
+]);
+
+export function readReport(ref, data) {
+  if (!isRef(ref)) throw Error('Invalid feedback path');
+  const t = data?.ticket;
+  if (
+    !t ||
+    data.pending ||
+    t.source !== 'Mr OneHook' ||
+    t.stage !== 'gamma' ||
+    t.status !== 'open' ||
+    !/^[\w-]{43}$/.test(t.id) ||
+    !ref.endsWith('/' + t.id + '.json') ||
+    !Number.isFinite(Date.parse(t.at)) ||
+    typeof t.helpful !== 'boolean' ||
+    t.helpful !== data.helpful ||
+    t.finding === 'useful'
+  )
+    return;
+  const finding = Object.hasOwn(tasks, t.finding) ? t.finding : 'other';
+  const scenario = Object.hasOwn(scenarios, t.scenario) ? t.scenario : 'general';
+  const planned = t.engineering;
+  const requested = planned?.components;
+  const parts =
+    Array.isArray(requested) &&
+    requested.length &&
+    requested.every((k) => typeof k === 'string' && Object.hasOwn(components, k))
+      ? [...new Set(requested)]
+      : ['unknown'];
+  const scope = parts.map((k) => components[k]).join(', ');
+  const outside = parts.some((k) => k !== 'mr' && k !== 'unknown');
+  const symptom = symptoms.has(planned?.symptom) ? planned.symptom : 'other';
+  const action = outside
+    ? 'handoff'
+    : parts.length === 1 &&
+        parts[0] === 'mr' &&
+        planned?.action === 'fix' &&
+        !['unsafe', 'other'].includes(finding) &&
+        !['access', 'privacy'].includes(symptom)
+      ? 'fix'
+      : 'investigate';
+  const selection = scenario === 'discover' && symptom === 'both_please';
+  const repro = selection
+    ? 'Find someone who likes ice cream. Reply Hiking, then Don’t save, then Both please. Expect both topics and no preference write.'
+    : scenarios[scenario];
+  const key = hash(JSON.stringify([ref, t.at, data.fingerprint]));
+  const group = hash(JSON.stringify([scenario, finding, symptom, scope, t.scope, planned?.signature ?? key]));
+  return {
+    id: t.id,
+    at: t.at,
+    key,
+    group,
+    ref,
+    action,
+    scope,
+    scenario,
+    symptom,
+    finding,
+    repro,
+    expected: tasks[finding],
+    journey: selection ? 'both_please' : scenario,
+    connected: t.scope === 'connection',
+  };
+}
+
+export function title(c, s) {
+  if (s.resolved) return 'Verified in gamma';
+  if (s.last === 'handoff') return 'External change required';
+  if (s.last === 'investigate') return 'Developer investigation';
+  if (s.last === 'unconfirmed') return 'Reproduction unconfirmed';
+  if (s.last === 'waiting' || s.last === 'waiting for review') return 'Human review required';
+  if (s.last === 'related') return 'Linked to active investigation';
+  return s.last ?? 'Investigating';
+}
+
+export function ticketUpdate(data, c, s) {
+  const review = title(c, s) + ' · ' + c.scope + ' · Azure Boards #' + s.board;
+  const engineering = {
+    ...data.ticket.engineering,
+    caseKey: c.key,
+    status: s.last,
+    componentsLabel: c.scope,
+    board: s.board,
+    ...(s.related && { related: s.related }),
+    ...(s.binding?.pr && { pr: s.binding.pr }),
+  };
+  return { ...data, ticket: { ...data.ticket, engineering, review } };
+}
+
+export function boardFields(c, s) {
+  const label = title(c, s);
+  const progress =
+    (s.binding?.pr ? 'GitHub PR #' + s.binding.pr + '. ' : '') +
+    (s.related ? 'Related work item #' + s.related + '. ' : '') +
+    (s.release ? 'Gamma build ' + s.release + '. ' : '') +
+    (s.clients ? 'Client build ' + s.clients + '. ' : '') +
+    (s.proof ? 'Regression build ' + s.proof + '. ' : '');
+  const status = s.resolved
+    ? 'Done'
+    : s.last === 'handoff' || s.last === 'investigate' || s.last === 'unconfirmed'
+      ? 'To Do'
+      : 'Doing';
+  return {
+    'System.Title':
+      '[MR-' + c.key.slice(0, 20) + '] ' + label + ' · ' + c.scope + ' · ' + c.scenario + ' / ' + c.finding,
+    'System.AreaPath': 'OneHook\\Mr OneHook Feedback',
+    'System.State': status,
+    'System.Description':
+      '<p><b>' +
+      label +
+      '</b> · ' +
+      c.scope +
+      '</p><p>Mr. OneHook gamma · ' +
+      c.scenario +
+      ' · ' +
+      c.symptom +
+      ' · ' +
+      (c.connected ? 'Connection' : 'Personal') +
+      '</p><p>' +
+      c.repro +
+      '</p><p>' +
+      c.expected +
+      '</p><p>' +
+      progress +
+      '</p><p>' +
+      (s.last === 'handoff'
+        ? 'Requires work outside Mr. OneHook. The agent cannot edit the affected systems.'
+        : 'Use only synthetic data to reproduce. Human approval is mandatory before merge.') +
+      '</p>',
+    'Microsoft.VSTS.Common.Priority': c.finding === 'unsafe' ? 1 : 2,
+  };
+}
+
+export async function route(c, s, io) {
+  if (c.action !== 'fix') return c.action;
+  if (!s.binding?.pr) {
+    const outcome = await prepare(c, s, io);
+    if (outcome) return outcome;
+  }
+  return reconcile(io, s);
+}
