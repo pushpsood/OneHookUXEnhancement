@@ -32,7 +32,17 @@ async function login(n) {
   return token;
 }
 
+// The member API shares one 20/min window across chat and saved sessions.
+// Pace the synthetic journey before it reaches the limit. Unexpected 429s still fail.
+const exhausted = Symbol('verified daily limit');
+const windows = new Map();
 async function request(path, status, body, token, options = {}) {
+  if (token) {
+    const last = windows.get(token) ?? [];
+    if (last.length >= 20) await delay(Math.max(0, last.shift() + 61_000 - Date.now()));
+    last.push(Date.now());
+    windows.set(token, last);
+  }
   const r = await fetch(base + path, {
     signal: AbortSignal.timeout(16_000), redirect: 'error',
     method: options.method ?? (body ? 'POST' : 'GET'),
@@ -40,6 +50,13 @@ async function request(path, status, body, token, options = {}) {
       ...(token && { Authorization: 'Bearer ' + token }) },
     ...(body && { body: JSON.stringify(body) }),
   });
+  if (options.checkFreeAllowance && r.status === 402) {
+    assert.equal(r.headers.get('x-onehook-revision'), revision);
+    const problem = await r.json();
+    assert.equal(problem.error, 'MESSAGE_LIMIT_REACHED');
+    assert.equal(problem.remainingMessages, 0);
+    return exhausted;
+  }
   assert.equal(r.status, status, 'Unexpected response to ' + (options.method ?? (body ? 'POST' : 'GET')) + ' ' + path.split('/sessions/')[0]);
   assert.equal(r.headers.get('x-onehook-revision'), revision, 'Wrong release served');
   if (options.stream) {
@@ -87,12 +104,12 @@ test('live release verification', { timeout: 300_000 }, async t => {
   const pair = required('GAMMA_PAIR_ID');
   const say = (message, extra = {}, token = owner) => request(memberPath, 200, { message, ...extra }, token);
   await t.test('separate Cognito members have the expected plans', async () => {
-    assert.equal((await say('What is my plan?')).plan, 'PRO');
     const free = await say('What is my plan?', {}, other);
     assert.equal(free.plan, 'FREE');
     assert.equal(free.nextStep?.kind, 'plans');
     assert.match(free.reply, /separate Pro subscription upgrades chat only/);
     const options = await say('Does Super include Mr OneHook Pro?');
+    assert.equal(options.plan, 'PRO');
     assert.equal(options.nextStep?.kind, 'plans');
     assert.match(options.reply, /Super does not include Pro/);
     assert.match(options.reply, /Infinity includes Mr OneHook Pro/);
@@ -118,19 +135,35 @@ test('live release verification', { timeout: 300_000 }, async t => {
     }
     assert.doesNotMatch((await say('Show my memory')).reply, /gardening/);
   });
-  await t.test('the free member can refine an interest while matching is off, with no pending save', async () => {
-    const first = await say('Find me someone who enjoys icecreams', { sessionOptions: { persist: true } }, other);
-    const id = first.session?.sessionId;
-    assert.ok(id);
-    try {
-      assert.equal(first.matchSuggestion?.status, 'MATCHING_OFF');
-      assert.deepEqual(first.nextStep?.topics, ['ice cream']);
-      const change = await say('Hiking', { sessionOptions: { persist: true, sessionId: id } }, other);
-      assert.deepEqual(change.nextStep?.alternative, ['hiking']);
-      assert.ok(!change.nextStep?.code && !change.matchSuggestion && change.contextUsed.chatSession);
-    } finally {
-      await request(memberPath + '/sessions/' + id, 204, undefined, other, { method: 'DELETE' });
+  await t.test('refine an interest while matching is off, with no pending save', async () => {
+    // Several releases a day can use the free fixture's allowance. Verify its
+    // exact refusal, then run the full journey with the second synthetic member.
+    for (const member of [other, owner]) {
+      const send = (message, sessionId) => request(memberPath, 200,
+        { message, sessionOptions: { persist: true, sessionId } }, member, { checkFreeAllowance: member === other });
+      const first = await send('Find me someone who enjoys icecreams');
+      if (first === exhausted) {
+        console.log('Free daily allowance exhausted. Verified the refusal, using the Pro fixture for refinement.');
+        continue;
+      }
+      const id = first.session?.sessionId;
+      assert.ok(id);
+      try {
+        assert.equal(first.matchSuggestion?.status, 'MATCHING_OFF');
+        assert.deepEqual(first.nextStep?.topics, ['ice cream']);
+        const change = await send('Hiking', id);
+        if (change === exhausted) {
+          assert.equal(first.remainingMessages, 0);
+          continue;
+        }
+        assert.deepEqual(change.nextStep?.alternative, ['hiking']);
+        assert.ok(!change.nextStep?.code && !change.matchSuggestion && change.contextUsed.chatSession);
+        return;
+      } finally {
+        await request(memberPath + '/sessions/' + id, 204, undefined, member, { method: 'DELETE' });
+      }
     }
+    assert.fail('Missing completed refinement');
   });
   await t.test('session persistence, network retry, cross-account denial and deletion', async () => {
     const key = randomUUID();
