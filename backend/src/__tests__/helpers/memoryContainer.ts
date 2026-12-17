@@ -1,4 +1,5 @@
 import type { ContainerClient } from '@azure/storage-blob';
+import { Readable } from 'node:stream';
 
 /**
  * An in-memory blob container with the conditional-write semantics the stores rely on (ifNoneMatch '*',
@@ -19,6 +20,12 @@ export class MemoryContainer {
     const missing = () => Object.assign(new Error('BlobNotFound'), { statusCode: 404 });
     return {
       exists: async () => { this.fail(name); return this.blobs.has(name); },
+      download: async () => {
+        this.fail(name);
+        const data = this.blobs.get(name);
+        if (!data) throw missing();
+        return { etag: this.etags.get(name), readableStreamBody: Readable.from([Buffer.from(data)]) };
+      },
       downloadToBuffer: async () => {
         this.fail(name);
         const blob = this.blobs.get(name);

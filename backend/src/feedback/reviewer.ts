@@ -88,6 +88,9 @@ export class FeedbackAgent implements Reviewer {
       if (/web|browser|chrome|safari/i.test(detail)) components.add('web');
     }
     if (/onehook backend|aws backend|database schema/i.test(detail)) components.add('backend');
+    if (/(?:both please|both, please)/i.test(detail) && /lost|loses?|forgot|keep|drop|ignor/i.test(detail) && !input.helpful && r.finding !== 'unsafe') {
+      return {finding:'lost_context',components:[...components].sort(),symptom:'both_please'};
+    }
     return {finding:r.finding,components:[...components].sort(),symptom:r.symptom};
   }
 }
@@ -98,7 +101,7 @@ export function disposition(assessment: Assessment, fallback: boolean) {
   const action = finding === 'useful' ? 'praise' : external ? 'handoff'
     : fallback || finding === 'unsafe' || finding === 'other' || components.includes('unknown') ? 'investigate' : 'fix';
   const owner = components.map(k => owners[k]).join(', ');
-  return { action, components, symptom, owner };
+  return { action, components, symptom, owner } as {action:string; components:Owner[]; symptom:string; owner:string; signature?:string};
 }
 
 export function report(id: string, at: number, event: Evidence, finding: Finding, fallback: boolean, assessment?: Assessment) {
@@ -106,7 +109,7 @@ export function report(id: string, at: number, event: Evidence, finding: Finding
   return {
     engineering,
     id, at: new Date(at).toISOString(), status: 'open', stage: 'gamma', source: 'Mr OneHook',
-    scenario: event.scenario, scope: event.connected ? 'connection' : 'personal',
+    scenario: engineering.symptom === 'both_please' ? 'discover' : event.scenario, scope: event.connected ? 'connection' : 'personal',
     helpful: event.helpful, hasDetail: !!event.detail, finding, review: fallback ? 'needs human review' : engineering.action === 'handoff'
       ? 'Needs changes in ' + engineering.owner : 'triaged',
     priority: finding === 'unsafe' ? 'urgent' : event.helpful ? 'low' : 'normal',

@@ -26,9 +26,13 @@ export class BlobInbox implements InboxStore {
   async read(path: string) {
     const blob = this.container.getBlockBlobClient(path);
     try {
-      const { etag } = await blob.getProperties();
-      if (!etag) throw new Error('No inbox ETag');
-      const bytes = await blob.downloadToBuffer(0, undefined, { conditions: { ifMatch: etag } });
+      // A second reviewer can claim the job between HEAD and GET. One download
+      // returns a coherent version and body while writes still require its ETag.
+      const { etag, readableStreamBody } = await blob.download();
+      if (!etag || !readableStreamBody) throw new Error('Incomplete inbox read');
+      const chunks: Buffer[] = [];
+      for await (const chunk of readableStreamBody) chunks.push(Buffer.from(chunk));
+      const bytes = Buffer.concat(chunks);
       return { data: JSON.parse(bytes.toString('utf8')) as Record, etag };
     } catch (error) {
       if ((error as {statusCode:number}).statusCode !== 404) throw error;

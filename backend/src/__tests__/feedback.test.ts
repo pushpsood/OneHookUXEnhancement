@@ -135,3 +135,26 @@ test('mixed ownership, unclear feedback and safety concerns cannot authorize a c
     assert.equal(row().ticket.engineering.action, action);
   }
 });
+
+test('the grade survives a missed dispatch and a fresh worker recovers it without raw text', async () => {
+  const db = new MemoryContainer();
+  const store = new BlobInbox(db.asContainer());
+  const keys = new Receipts(randomBytes(32));
+  const jobs: ReviewEvent[] = [];
+  const queue = { send: async (job:ReviewEvent) => { jobs.push(job); } };
+  const inbox = new FeedbackInbox(store,keys,queue);
+  const notices: string[] = [];
+  const create = (down:boolean) => new FeedbackWorker(store, keys, { review: async () => 'confusing' }, queue, Date.now, 'test', async ref=>{
+    if (down) throw Error('Transient failure');
+    notices.push(ref);
+  });
+  await inbox.submit('member',{feedbackToken:inbox.issue('member',exchange),helpful:false,detail:'private note'});
+  await create(true).deliver(jobs[0]);
+  await create(false).recover();
+  assert.deepEqual(notices,[jobs[0]!.ref]);
+  assert.doesNotMatch(JSON.stringify(notices),/private|note|prompt/);
+  const old=await store.read(notices[0]!);
+  assert.ok(old);
+  assert.equal(await store.write(notices[0]!,old.data,old.etag),true);
+  assert.equal(await store.write(notices[0]!,old.data,old.etag),false);
+});

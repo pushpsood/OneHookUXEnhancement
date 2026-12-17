@@ -1,3 +1,4 @@
+import { stableReference } from '../plaintextChatSessionStore';
 import type { InboxStore } from './inbox';
 import type { Receipts } from './receipt';
 import { eventFor, parseReview, type ReviewQueue } from './queue';
@@ -57,9 +58,13 @@ export class FeedbackWorker {
       finding = 'other' as const;
     }
     const ticket = report(path.split('/').at(-1)!.slice(0, -5), leased.at, event, finding, fallback, assessment);
+    // Exact duplicate evidence shares a private digest. Never deduplicate on a broad topic alone.
+    const signature = stableReference(JSON.stringify([event.connected,event.scenario,
+      event.prompt?.trim().toLowerCase(),event.detail?.trim().toLowerCase(), event.answer?.trim().toLowerCase(),
+      !event.detail && !event.prompt ? ticket.id : undefined]));
     const { pending: _discard, ...rest } = claim.data;
     const delivery = { attempts: leased.attempts, dequeueCount, revision: this.revision };
-    if (await this.store.write(path, { ...rest, ticket, delivery }, claim.etag)) {
+    if (await this.store.write(path, { ...rest, ticket: {...ticket,engineering:{...ticket.engineering,signature}}, delivery }, claim.etag)) {
       if (this.dispatch && ticket.engineering.action !== 'praise') {
         try { await this.dispatch(path); } catch { console.warn('Engineering notification deferred'); }
       }
