@@ -87,6 +87,7 @@ app.http('inspectReview', {
           merge: status.merge,
           last: status.last,
           failure: status.failure,
+          denied: status.denied,
           event: status.event,
           at: status.at,
           done: !!status.done,
@@ -145,8 +146,10 @@ app.storageQueue('processReview', {
         try {
           s.last = cfg.enable ? await reconcile(io, s) : 'disabled';
           delete s.failure;
+          delete s.denied;
         } catch (error) {
           s.failure = diagnostic(error);
+          s.denied = error.operation;
           s.last = 'delivery failed';
           s.at = new Date().toISOString();
           await save();

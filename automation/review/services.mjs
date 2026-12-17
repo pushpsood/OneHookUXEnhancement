@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { ManagedIdentityCredential } from '@azure/identity';
 import { BlockBlobClient, ContainerClient } from '@azure/storage-blob';
 import { QueueClient } from '@azure/storage-queue';
-import { checksOK } from './policy.mjs';
+import { checksOK, deniedOperation } from './policy.mjs';
 import { revise } from './revision.mjs';
 
 const account = 'ohreviewgammaag8rob';
@@ -36,7 +36,9 @@ async function request(url, token, method = 'GET', body, headers = {}) {
   if (!res.ok || res.headers.get('link')?.includes('rel="next"')) {
     const detail = await res.json().catch(() => ({}));
     const category = /^[a-zA-Z]{1,80}$/.test(detail?.typeKey ?? '') ? ' ' + detail.typeKey : '';
-    throw Error(new URL(url).hostname + ' status ' + res.status + category);
+    const failure = Error(new URL(url).hostname + ' status ' + res.status + category);
+    failure.operation = deniedOperation(url, method, detail);
+    throw failure;
   }
   return res.status === 204 ? undefined : res.json();
 }

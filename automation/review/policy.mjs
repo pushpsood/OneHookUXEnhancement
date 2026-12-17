@@ -1,5 +1,19 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
+// Keep an actionable permission name without persisting the provider response,
+// identities, query parameters or any supplied build inputs.
+export function deniedOperation(url, method, error) {
+  if (error?.typeKey !== 'AccessDeniedException') return;
+  const target = new URL(url);
+  if (target.hostname !== 'dev.azure.com') return;
+  const action = target.pathname.split('/_apis/')[1];
+  if (!/^(?:build\/builds|pipelines)(?:\/\d+)?(?:\/timeline|\/runs)?$/.test(action ?? '')) return;
+  const words = String(error.message ?? '')
+    .replace(/[a-z0-9_+=-]{28,}/gi, ' ')
+    .match(/\b(?:use|view|read|queue|manage|create|authorize|administer|edit|permissions?|access|denied|pipeline|definition|library|environment|variable|group|agent|pool|build|service|endpoint|connection|protected|resource|file|secure|repository|project|check|branch|run|[a-z]+(?:builds|definition|permissions|resource|pipeline|file|variablegroup))\b/gi);
+  return [method, action, ...(words ?? []).slice(0, 18)].join(' ');
+}
+
 export function validSignature(bytes, signature, secret) {
   if (!secret || !/^sha256=[0-9a-f]{64}$/.test(signature ?? '')) return false;
   const expected = createHmac('sha256', secret).update(bytes).digest();

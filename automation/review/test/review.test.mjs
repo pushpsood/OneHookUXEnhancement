@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { decide, checksOK, validSignature, planEdit } from '../policy.mjs';
+import { decide, checksOK, validSignature, planEdit, deniedOperation } from '../policy.mjs';
 import { reconcile } from '../workflow.mjs';
 
 const sha = 'a'.repeat(40);
@@ -158,4 +158,15 @@ test('mail retry cannot resolve twice and a revised head needs fresh approval', 
   assert.equal(re.state.head, merge);
   await reconcile(re.io, re.state);
   assert.deepEqual(re.calls, []);
+});
+
+test('build denial diagnostics exclude project, query, identity, file names and input values', () => {
+  const endpoint = 'https://dev.azure.com/org/SecretProject/_apis/pipelines/3/runs?token=sensitive';
+  const detail = {
+    typeKey: 'AccessDeniedException',
+    message: 'Access denied. PrivateAgent needs Use permissions on secure file private.tgz.',
+  };
+  assert.equal(deniedOperation(endpoint, 'POST', detail), 'POST pipelines/3/runs Access denied Use permissions secure file');
+  assert.equal(deniedOperation(endpoint, 'POST', { ...detail, typeKey: 'Unknown' }), undefined);
+  assert.equal(deniedOperation('https://example.com/', 'POST', detail), undefined);
 });
