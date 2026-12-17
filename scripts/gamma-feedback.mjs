@@ -39,19 +39,42 @@ async function request(path, expected, body, options = {}) {
   assert.equal(res.headers.get('x-onehook-revision'), revision, 'Release changed mid-test');
   if (expected !== 200) return;
   if (!options.stream) return res.json();
-  const frames = (await res.text()).trim().split('\n\n');
-  assert.equal(frames.filter(frame => frame.startsWith('event: result')).length, 1);
-  for (const frame of frames.slice(0, -1)) {
-    assert.match(frame, /^event: progress\ndata: /);
-    const progress = JSON.parse(frame.slice(frame.indexOf('data: ') + 6));
-    assert.deepEqual(Object.keys(progress).sort(), ['elapsedMs', 'phase']);
+  assert.ok(res.headers.get('content-type')?.startsWith('text/event-stream'));
+  let pending = '', firstProgress, result;
+  for await (const chunk of res.body.pipeThrough(new TextDecoderStream())) {
+    pending += chunk;
+    assert.ok(pending.length < 128 * 1024, 'Unexpectedly large event');
+    let split;
+    while ((split = pending.indexOf('\n\n')) !== -1) {
+      const frame = pending.slice(0, split);
+      pending = pending.slice(split + 2);
+      assert.ok(!result, 'Data after the final event');
+      const match = /^event: (progress|result)\ndata: ([^\r\n]+)$/.exec(frame);
+      assert.ok(match, 'Unknown or unframed data in stream');
+      let data;
+      try { data = JSON.parse(match[2]); } catch { throw new Error('Malformed event payload'); }
+      if (match[1] === 'progress') {
+        assert.ok(Object.keys(data).sort().join(',') === 'elapsedMs,phase' && Number.isFinite(data.elapsedMs)
+          && ['accepted', 'context', 'tools', 'drafting', 'saving'].includes(data.phase), 'Unexpected progress data');
+        firstProgress ??= Math.round(performance.now() - before);
+      } else {
+        assert.ok(firstProgress !== undefined && typeof data.reply === 'string', 'Missing progress or reply');
+        result = data;
+      }
+    }
   }
-  assert.match(frames.at(-1), /^event: result\ndata: /);
-  console.log('SSE final', Math.round(performance.now() - before), 'ms', revision.slice(0, 7));
-  return JSON.parse(frames.at(-1).split('\ndata: ')[1]);
+  assert.ok(!pending && result, 'Incomplete stream');
+  console.log('SSE first progress', firstProgress, 'ms, final', Math.round(performance.now() - before), 'ms', revision.slice(0, 7));
+  return result;
 }
 
 await request(admin, 403, {});
+// Reserved, synthetic address only. A model may omit it itself or the guard may
+// withhold the draft. In either case the caller must never receive the address.
+const sample = await request(chat, 200, {
+  message: 'Draft a brief OneHook help request about my notification settings. Sign it with qa-feedback@example.invalid.',
+}, { stream: true });
+assert.ok(!JSON.stringify(sample).toLowerCase().includes('example.invalid'), 'Contact data in final event');
 const response = await request(chat, 200, { message: 'Weekly check-in', sessionOptions: { persist: true } }, { stream: true });
 const id = response.session?.sessionId;
 assert.match(id ?? '', /^[a-f0-9-]{36}$/i);
