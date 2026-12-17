@@ -1,3 +1,4 @@
+import { monitor, job, span } from '../telemetry';
 import { app } from '@azure/functions';
 import { getBearerTokenProvider, ManagedIdentityCredential } from '@azure/identity';
 import { QueueClient } from '@azure/storage-queue';
@@ -7,7 +8,7 @@ import { join } from 'node:path';
 import { AzureOpenAI } from 'openai';
 import { AzureChatModel } from '../agent/model';
 import { BlobInbox } from './inbox';
-import { AzureReviewQueue } from './queue';
+import { AzureReviewQueue, deliveryContext } from './queue';
 import { receiptKey } from './receipt';
 import { FeedbackAgent } from './reviewer';
 import { FeedbackWorker } from './worker';
@@ -18,9 +19,14 @@ function required(name: string) {
   return value;
 }
 
+const revision = process.env.ONEHOOK_STAGE === 'gamma'
+  ? readFileSync(join(__dirname, '../revision'), 'utf8').trim() : '';
+const credential = new ManagedIdentityCredential({ clientId: process.env.ReviewQueue__clientId ?? '' });
+const telemetry = monitor('feedback', revision, credential);
+
 async function initialize() {
   if (required('ONEHOOK_STAGE') !== 'gamma') throw Error('Feedback is restricted to gamma');
-  const credential = new ManagedIdentityCredential({ clientId: required('ReviewQueue__clientId') });
+  required('ReviewQueue__clientId');
   const container = new ContainerClient(required('FEEDBACK_CONTAINER_URL'), credential);
   const keys = await receiptKey(container, false);
   const deployment = required('AZURE_OPENAI_DEPLOYMENT');
@@ -29,7 +35,6 @@ async function initialize() {
     azureADTokenProvider: getBearerTokenProvider(credential, 'https://cognitiveservices.azure.com/.default'),
   });
   const agent = new FeedbackAgent(new AzureChatModel(client, deployment));
-  const revision = readFileSync(join(__dirname, '../revision'), 'utf8').trim();
   const engineering = new QueueClient('https://ohreviewgammaag8rob.queue.core.windows.net/review-events', credential);
   return new FeedbackWorker(new BlobInbox(container), keys, agent,
     new AzureReviewQueue(required('FEEDBACK_QUEUE_ACCOUNT'), credential), Date.now, revision, async ref => {
@@ -39,7 +44,7 @@ async function initialize() {
 
 let active: Promise<FeedbackWorker> | undefined;
 function worker() {
-  return active ??= initialize().catch(() => {
+  return active ??= span('feedback.initialize', initialize).catch(() => {
     active = undefined;
     throw Error('Feedback worker bootstrap unavailable');
   });
@@ -50,16 +55,24 @@ app.storageQueue('reviewFeedback', {
   connection: 'ReviewQueue',
   handler: async (message, context) => {
     const count = Number(context.triggerMetadata?.dequeueCount ?? context.triggerMetadata?.DequeueCount ?? 1);
-    try { await (await worker()).deliver(message, Number.isSafeInteger(count) ? count : 1); }
+    const { event, parent } = deliveryContext(message);
+    try {
+      await job('feedback.deliver', async () =>
+        (await worker()).deliver(event, Number.isSafeInteger(count) ? count : 1), parent);
+    }
     catch {
       // Do not echo SDK errors, event contents, member references or notes into logs.
       context.error('Feedback delivery failed', { dequeueCount: count });
       throw Error('Feedback delivery failed');
-    }
+    } finally { await telemetry?.flush(); }
   },
 });
 
 app.timer('recoverFeedback', {
   schedule: '0 */5 * * * *', useMonitor: true,
-  handler: async () => { await (await worker()).recover(); },
+  handler: async () => {
+    try { await job('feedback.recover', async () => (await worker()).recover()); }
+    catch { throw Error('Feedback recovery failed'); }
+    finally { await telemetry?.flush(); }
+  },
 });

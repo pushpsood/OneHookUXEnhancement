@@ -1,3 +1,4 @@
+import { span } from '../telemetry';
 import { restoredPlans } from './restoredPlans';
 import { guardDraft, isFilterError, withheld, unsafeAssistant } from './guardrails';
 import type { FeedbackPort } from '../feedback/inbox';
@@ -83,8 +84,8 @@ export async function runTurn(
   const lookupId = input.sessionId ?? (retryable && input.persistSession ? requestId : undefined);
   if (input.matchId || lookupId) progress?.('context');
   const [match, session] = await Promise.all([
-    input.matchId ? services.dataClient.getAiVisibleMatch(subject, input.matchId) : undefined,
-    lookupId ? store.get(subject, lookupId) : undefined,
+    input.matchId ? span('match.read', () => services.dataClient.getAiVisibleMatch(subject, input.matchId!)) : undefined,
+    lookupId ? span('session.load', () => store.get(subject, lookupId)) : undefined,
   ]);
   if ((input.sessionId && !session) || (session && session.matchId !== input.matchId)) {
     throw new Refusal(404, 'CHAT_SESSION_NOT_FOUND');
@@ -95,7 +96,7 @@ export async function runTurn(
   let committed = false;
   try {
     if (retryable && services.journal) {
-      const entry = await services.journal.begin(subject, requestId, input);
+      const entry = await span('journal.begin', () => services.journal!.begin(subject, requestId, input));
       if ('finish' in entry) claim = entry;
       else {
         // Reuse only an answer the member can still read from a live session.
@@ -117,13 +118,13 @@ export async function runTurn(
     if (session && (!input.sessionId || session.messages.some(m => m.exchangeId === requestId))) {
       throw new TurnConflict('TURN_ALREADY_COMPLETED');
     }
-    const { attachments, excerpts, promptAttachments, verifiedMessageCount } = await turnContext(subject, input, match, config, services);
+    const { attachments, excerpts, promptAttachments, verifiedMessageCount } = await span('member.context', () => turnContext(subject, input, match, config, services));
     const command = decision(input);
     if ((input.contextRequestId || command) && !services.actions) throw new Refusal(503, 'ACTIONS_NOT_CONFIGURED');
     if (input.contextRequestId && !match?.messageHistoryAllowed) throw new Refusal(403, 'MESSAGE_CONTEXT_NOT_ALLOWED');
     const personal = !input.matchId && !input.contextRequestId && !input.attachmentIds.length;
     const prior = latest(session?.messages ?? []);
-    const reply = await memberControl(input, subject, plan, session, services, memberToken);
+    const reply = await span('member.control', () => memberControl(input, subject, plan, session, services, memberToken));
     if (reply) {
       committed = true;
       const { answer, contextUsed } = localAnswer(reply);
@@ -131,33 +132,33 @@ export async function runTurn(
         : personal && reviewQuestion.test(input.message) ? nextStep('review', { replies: ['Find a match', 'Is matching optional?'] })
         : personal && memoryCommand(input.message) ? nextStep('memory', { replies: ['Show my memory', 'Preview my saved interests for Discover'] }) : undefined;
       const result = { reply, mood: answer.mood, contextUsed, requestId, plan, ...(options && { nextStep: options }) };
-      await claim?.finish(result);
+      if (claim) await span('journal.finish', () => claim!.finish(result));
       return result;
     }
     const requested = discoverRequest(input);
-    const memory = !command && !requested && personal ? services.memory?.read(subject).catch(() => undefined) : undefined;
+    const memory = !command && !requested && personal && services.memory ? span('memory.read', () => services.memory!.read(subject)).catch(() => undefined) : undefined;
     if (!command && plan === 'FREE') {
-      const decision = await quota.consume(subject);
+      const decision = await span('quota.consume', () => quota.consume(subject));
       if (!decision.allowed) throw new Refusal(402, 'MESSAGE_LIMIT_REACHED');
       remainingMessages = decision.remaining;
     }
 
-    if (input.contextRequestId) await services.actions!.resume(subject, input, verifiedMessageCount);
+    if (input.contextRequestId) await span('action.resume', () => services.actions!.resume(subject, input, verifiedMessageCount));
     const start = performance.now();
     const preferences = await memory;
     const preview = personal && !command && !planAnswer(input.message)
-      ? await reviewInterests(input.message, prior, preferences?.interests, agent.classifyInterests?.bind(agent)) : undefined;
+      ? await span('matching.review', () => reviewInterests(input.message, prior, preferences?.interests, agent.classifyInterests?.bind(agent))) : undefined;
     const suggestion = preview?.suggestion;
     if (personal && !command && !suggestion && prior?.code && prior.code !== preview?.step?.code) {
       await services.actions?.discard(subject, input.sessionId, prior.code);
     }
     const { answer: draft, contextUsed, calls, step } = command ? localAnswer('Cancelled. Discover is unchanged.')
-      : preview?.guidance ? localAnswer(preview.guidance) : suggestion ? localAnswer('') : await agent.run({
+      : preview?.guidance ? localAnswer(preview.guidance) : suggestion ? localAnswer('') : await span('agent.run', () => agent.run({
       preferences, progress,
       input, match, excerpts, attachments: promptAttachments,
       history: session && sessionPolicy ? session.messages.slice(-(sessionPolicy.maxMessages - sessionPolicy.maxMessages % 2)) : [],
       contextLimit: config.contextRequestMaxMessages,
-    }).catch(error => {
+    })).catch(error => {
       if (isFilterError(error)) return localAnswer(withheld);
       throw error;
     });
@@ -172,11 +173,11 @@ export async function runTurn(
     const { matchSuggestion: proposed, needsMoreContext, contextRequest, ...text } = answer;
     let outcome: Pick<Answer, 'matchSuggestion'> = {};
     if (command) {
-      const approved = await services.actions!.consume(subject, input);
+      const approved = await span('action.consume', () => services.actions!.consume(subject, input));
       committed = true;
       if (approved) {
-        const applied = await applySuggestion(services.suggestionRecorder ?? disabledSuggestionRecorder,
-          { userId: subject, idToken: memberToken }, approved.proposal, approved.generation);
+        const applied = await span('matching.apply', () => applySuggestion(services.suggestionRecorder ?? disabledSuggestionRecorder,
+          { userId: subject, idToken: memberToken }, approved.proposal, approved.generation));
         text.reply = applied.reply;
         outcome = { matchSuggestion: applied.matchSuggestion };
         if (applied.matchSuggestion.status === 'PREMIUM_REQUIRED') {
@@ -211,7 +212,7 @@ export async function runTurn(
             : suggestion.reasoning + ' ' + browseRules;
         } else {
           const id = input.persistSession ? input.sessionId ?? requestId : undefined;
-          const code = await services.actions.propose(subject, id, suggestion, mode.generation);
+          const code = await span('action.propose', () => services.actions!.propose(subject, id, suggestion, mode.generation));
           options = nextStep('discover', { topics: preview!.step!.topics!, code });
           text.reply = suggestion.reasoning + ' Replace your current Discover preference with this one? Nothing has changed yet.\n\nReply “Confirm ' + code + '” or “Cancel ' + code + '” in this chat within five minutes.';
         }
@@ -219,7 +220,7 @@ export async function runTurn(
     }
     if (needsMoreContext && contextRequest) {
       if (!services.actions) throw new Refusal(503, 'ACTIONS_NOT_CONFIGURED');
-      await services.actions.pause(subject, requestId, input, contextRequest.maxMessages);
+      await span('action.pause', () => services.actions!.pause(subject, requestId, input, contextRequest.maxMessages));
     }
     if (preferences?.nextCheckIn && preferences.nextCheckIn <= Date.now() && !needsMoreContext && !proposed
       && /^(?:plan a date|give me an icebreaker|date ideas?|improve my matches)[!?.]?$/i.test(input.message)
@@ -235,8 +236,8 @@ export async function runTurn(
     answer.reply = text.reply;
     console.info('Agent response', { calls: calls + (preview?.calls ?? 0), durationMs: Math.round(performance.now() - start), resumed: !!input.contextRequestId });
     if (sessionPolicy && !needsMoreContext) progress?.('saving');
-    const { storedSession, evictedSessionIds } = await saveTurn(store, services.attachments?.store,
-      subject, requestId, input, sessionPolicy, answer, attachments, options);
+    const { storedSession, evictedSessionIds } = await span('session.save', () => saveTurn(store, services.attachments?.store,
+      subject, requestId, input, sessionPolicy, answer, attachments, options));
     committed = true;
     const result: Answer = {
       ...text, ...outcome, contextUsed, requestId, plan,
@@ -246,11 +247,11 @@ export async function runTurn(
       ...(storedSession && { session: summary(storedSession) }),
       ...(evictedSessionIds.length > 0 && { evictedSessionIds }),
     };
-    await claim?.finish(result);
+    if (claim) await span('journal.finish', () => claim!.finish(result));
     return result;
   } catch (error) {
     if (!committed) {
-      if (remainingMessages !== undefined) await quota.release(subject);
+      if (remainingMessages !== undefined) await span('quota.release', () => quota.release(subject));
       await claim?.cancel();
     }
     throw error;

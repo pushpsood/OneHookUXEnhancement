@@ -1,3 +1,4 @@
+import { job as backgroundJob, recordError, span, traceparent } from './telemetry';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -130,13 +131,13 @@ export class AttachmentProcessor {
         const image = record.mediaType === 'image/heic'
           ? { mediaType: 'image/jpeg', bytes: await this.heic.toJpeg(bytes).catch(() => { throw new AttachmentExtractionError('UNREADABLE'); }) }
           : { mediaType: record.mediaType, bytes };
-        const result = await this.readers.vision.describe([image], IMAGE_INSTRUCTION);
+        const result = await span('attachment.vision', () => this.readers.vision.describe([image], IMAGE_INSTRUCTION));
         if (!result.text.trim()) throw new AttachmentExtractionError('UNREADABLE');
         return { ...truncate(result.text, MAX_EXTRACTED_CHARACTERS), costMilli: this.visionCost(result) };
       }
       case 'document': {
         if (!this.readers.documents) throw new AttachmentExtractionError('PROCESSING_UNAVAILABLE');
-        const result = await this.readers.documents.read(bytes, this.maxPages);
+        const result = await span('attachment.document', () => this.readers.documents!.read(bytes, this.maxPages));
         if (!result.text.trim()) throw new AttachmentExtractionError('UNREADABLE');
         const cut = truncate(result.text, MAX_EXTRACTED_CHARACTERS);
         return { ...cut, costMilli: Math.ceil(result.pages * this.rates.documentPage * 1000) };
@@ -151,9 +152,9 @@ export class AttachmentProcessor {
         let costMilli = 0;
         let anything = false;
         if (this.readers.frames) {
-          const frames = await this.readers.frames.frames(bytes, record.extension).catch(() => []);
+          const frames = await span('attachment.frames', () => this.readers.frames!.frames(bytes, record.extension)).catch(() => []);
           if (frames.length > 0) {
-            const seen = await this.readers.vision.describe(frames.map((f) => ({ mediaType: 'image/jpeg', bytes: f })), FRAMES_INSTRUCTION);
+            const seen = await span('attachment.vision', () => this.readers.vision.describe(frames.map((f) => ({ mediaType: 'image/jpeg', bytes: f })), FRAMES_INSTRUCTION));
             costMilli += this.visionCost(seen);
             if (seen.text.trim()) { parts.push(`WHAT THE VIDEO SHOWS:\n${seen.text.trim()}`); anything = true; }
           }
@@ -174,7 +175,7 @@ export class AttachmentProcessor {
 
   private async transcribe(bytes: Uint8Array, fileName: string, mediaType: string, sizeBytes: number) {
     if (!this.readers.transcriber) throw new AttachmentExtractionError('PROCESSING_UNAVAILABLE');
-    const result = await this.readers.transcriber.transcribe(bytes, fileName, mediaType);
+    const result = await span('attachment.audio', () => this.readers.transcriber!.transcribe(bytes, fileName, mediaType));
     // The service may not report the duration; then the size at 128 kbit/s is a fair estimate.
     const seconds = result.seconds ?? (sizeBytes * 8) / 128_000;
     return { text: result.text, costMilli: Math.ceil((Math.max(seconds, 1) / 60) * this.rates.transcriptionPerMinute * 1000) };
@@ -260,7 +261,7 @@ const LEASE_MS = 3 * 60_000;
  */
 export class AttachmentProcessingQueue {
   private running = 0;
-  private readonly waiting: Array<{ subject: string; attachmentId: string; owned: boolean }> = [];
+  private readonly waiting: Array<{ subject: string; attachmentId: string; owned: boolean; parent: string | undefined }> = [];
   private readonly queued = new Set<string>();
   private idleWaiters: Array<() => void> = [];
 
@@ -281,7 +282,7 @@ export class AttachmentProcessingQueue {
     const key = `${subject}\u0000${attachmentId}`;
     if (this.queued.has(key)) return;
     this.queued.add(key);
-    this.waiting.push({ subject, attachmentId, owned });
+    this.waiting.push({ subject, attachmentId, owned, parent: traceparent() });
     this.pump();
   }
 
@@ -300,7 +301,7 @@ export class AttachmentProcessingQueue {
     while (this.running < this.concurrency && this.waiting.length > 0) {
       const job = this.waiting.shift()!;
       this.running += 1;
-      void this.process(job.subject, job.attachmentId, job.owned).finally(() => {
+      void backgroundJob('attachment.process', () => this.process(job.subject, job.attachmentId, job.owned), job.parent).finally(() => {
         this.running -= 1;
         this.queued.delete(`${job.subject}\u0000${job.attachmentId}`);
         if (this.running === 0 && this.waiting.length === 0) {
@@ -323,7 +324,8 @@ export class AttachmentProcessingQueue {
       stored = await this.store.update(subject, stored, {
         ...stored.record, leaseUntil: new Date(this.now().getTime() + LEASE_MS).toISOString(), updatedAt: this.now().toISOString(),
       });
-    } catch {
+    } catch (error) {
+      recordError(error);
       return; // changed under us (another instance took it) or storage down: a later status read retries
     }
     const startedAt = Date.now();
@@ -338,18 +340,21 @@ export class AttachmentProcessingQueue {
       const reason: AttachmentFailureReason = error instanceof AttachmentExtractionError
         ? error.reason
         : isClientRefusal(error) ? 'UNREADABLE' : 'PROCESSING_UNAVAILABLE';
+      recordError(error, 'attachment', reason === 'PROCESSING_UNAVAILABLE' ? 'failed' : 'rejected');
       outcome = { ...stored.record, status: 'FAILED', failureReason: reason, costMilli: 0 };
-      this.logger.warn({ event: 'attachment.failed', kind: stored.record.kind, reason, errorType: error instanceof Error ? error.name : 'UnknownError' });
+      this.logger.warn({ event: 'attachment.failed', kind: stored.record.kind, reason });
     }
     const { leaseUntil: _lease, ...finished } = outcome;
     const settled: AttachmentRecord = { ...finished, usage: { ...finished.usage, settled: true }, updatedAt: this.now().toISOString() };
     try {
       await this.store.update(subject, stored, settled);
-    } catch {
+    } catch (error) {
+      recordError(error);
       return; // someone else finished it; they settle the reservation
     }
     if (!stored.record.usage.settled) {
       await this.usage.settle(subject, stored.record.usage.month, stored.record.usage.reservedMilli, settled.costMilli ?? 0).catch((error: unknown) => {
+        recordError(error);
         this.logger.warn({ event: 'attachment.settle_failed', errorType: error instanceof AttachmentUsageUnavailableError ? 'UsageUnavailable' : 'UnknownError' });
       });
     }

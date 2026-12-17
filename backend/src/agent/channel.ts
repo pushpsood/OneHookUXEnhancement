@@ -1,3 +1,4 @@
+import { recordStatus } from '../telemetry';
 import { guardDelivery } from './guardrails';
 import type { Request, Response } from 'express';
 
@@ -35,6 +36,7 @@ export function turnChannel(req: Request, res: Response) {
       }
     },
     failure(status: number, body: { error: string; requestId?: string; remainingMessages?: number }) {
+      recordStatus(status);
       if (stream) {
         emit('failure', { status, ...body });
         res.end();

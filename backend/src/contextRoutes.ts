@@ -1,3 +1,4 @@
+import { recordError, span } from './telemetry';
 import { portalAdmin, ReviewProblem, type AdminInbox } from './feedback/admin';
 import { restoredPlans } from './agent/restoredPlans';
 import { unsafeAssistant, withheld } from './agent/guardrails';
@@ -55,8 +56,9 @@ export function createContextualRouter(
     const actor = await (services.adminAuth ?? portalAdmin)(authorization).catch(() => undefined);
     if (!actor) { res.status(403).json({ error: 'ADMIN_REQUIRED' }); return; }
     try {
-      res.json(await services.desk.review(req.body, actor));
+      res.json(await span('feedback.admin', () => services.desk!.review(req.body, actor)));
     } catch (error) {
+      recordError(error);
       if (error instanceof ReviewProblem) res.status(error.status).json({ error: 'INVALID_REVIEW' });
       else res.status(503).json({ error: 'REVIEW_UNAVAILABLE' });
     }
@@ -95,9 +97,10 @@ export function createContextualRouter(
     createPrincipalRateLimiter(req => req.auth?.subject, 20), async (req, res): Promise<void> => {
       if (!services.feedback) { res.status(404).json({ error: 'ENDPOINT_NOT_FOUND' }); return; }
       try {
-        const reviewed = await services.feedback.submit(req.auth!.subject, req.body);
+        const reviewed = await span('feedback.submit', () => services.feedback!.submit(req.auth!.subject, req.body));
         res.json({ accepted: true, reviewed });
       } catch (error) {
+        recordError(error);
         if (error instanceof InvalidVote) res.status(400).json({ error: 'INVALID_FEEDBACK' });
         else res.status(503).json({ error: 'FEEDBACK_UNAVAILABLE' });
       }
@@ -129,14 +132,14 @@ export function createContextualRouter(
       let phase: 'plan' | 'turn' | 'delivery' | Parameters<Progress>[0] = 'plan';
       const progress: Progress = step => { phase = step; channel.progress(step); };
       try {
-        const { plan } = await planOf(req);
+        const { plan } = await span('auth.plan', () => planOf(req));
         phase = 'turn';
-        const result = await runTurn(config, turnServices, agent, {
+        const result = await span('member.turn', () => runTurn(config, turnServices, agent, {
           // Profile search and saving use membership, independently of chat Pro.
           canSaveDiscover: isPaidSubscriptionTier(req.auth!.membership),
           progress, subject: req.auth!.subject, requestId, plan, input, retryable: !!idempotencyKeyOf(req),
           memberToken: (req.headers.authorization ?? '').slice('Bearer '.length).trim(),
-        });
+        }));
         phase = 'delivery';
         if (!result.needsMoreContext) Object.assign(result, feedbackFields(services.feedback, req.auth!.subject, {
           requestId, question: input.message, reply: result.reply, connected: !!input.matchId,
@@ -145,6 +148,9 @@ export function createContextualRouter(
         }));
         channel.success(result);
       } catch (error: unknown) {
+        recordError(error, error instanceof MatchContextUnavailableError ? 'match.context'
+          : error instanceof QuotaUnavailableError ? 'quota' : error instanceof ProStoreUnavailableError ? 'entitlement'
+          : error instanceof MessageCertificateKeysUnavailableError ? 'certificate' : undefined);
         // Fixed labels only. An SDK error message can include the prompt.
         const failure = error instanceof MemberOutputError ? 'output-' + error.reason
           : error instanceof MatchContextUnavailableError ? 'match-context'
@@ -161,17 +167,17 @@ export function createContextualRouter(
         }
         if (error instanceof MessageCertificateError) {
           // The reason is safe to log (no certificate, text or member id); it helps tell clock skew from forgery.
-          console.info('Message certificate refused', { requestId, reason: error.reason });
+          console.warn('Member request declined', { failure });
           channel.failure(403, { error: 'MESSAGE_CERTIFICATE_INVALID', requestId });
           return;
         }
         if (error instanceof MessageCertificateKeysUnavailableError) {
-          console.error('Message certificate keys unavailable', { requestId });
+          console.warn('Member request declined', { failure });
           channel.failure(503, { error: 'CONTEXT_TEMPORARILY_UNAVAILABLE', requestId });
           return;
         }
         if (error instanceof QuotaUnavailableError || error instanceof ProStoreUnavailableError) {
-          console.error('Chat plan or quota store unavailable', { requestId, errorType: error.name });
+          console.warn('Member request declined', { failure });
           channel.failure(503, { error: 'CHAT_TEMPORARILY_UNAVAILABLE', requestId });
           return;
         }
@@ -188,7 +194,7 @@ export function createContextualRouter(
           return;
         }
         if (error instanceof MatchContextUnavailableError) {
-          console.error('Member context unavailable', { requestId, failure });
+          console.warn('Member request declined', { failure });
           channel.failure(503, { error: 'CONTEXT_TEMPORARILY_UNAVAILABLE', requestId });
           return;
         }
@@ -200,7 +206,7 @@ export function createContextualRouter(
           return;
         }
         console.error('Contextual chat request failed', {
-          requestId, failure, ...(Number.isInteger(status) && status >= 400 && status <= 599 && { upstreamStatus: status }),
+          failure, ...(Number.isInteger(status) && status >= 400 && status <= 599 && { upstreamStatus: status }),
         });
         channel.failure(503, { error: 'CONTEXT_TEMPORARILY_UNAVAILABLE', requestId });
       }
@@ -216,9 +222,7 @@ export function createContextualRouter(
         const sessions = await services.sessionStore.list(req.auth!.subject);
         res.json({ sessions });
       } catch (error: unknown) {
-        console.error('Chat session list failed', {
-          errorType: error instanceof Error ? error.name : 'UnknownError',
-        });
+        recordError(error);
         res.status(503).json({ error: 'CHAT_SESSION_STORAGE_TEMPORARILY_UNAVAILABLE' });
       }
     },
@@ -279,9 +283,7 @@ export function createContextualRouter(
           res.status(404).json({ error: 'CHAT_SESSION_NOT_FOUND' });
           return;
         }
-        console.error('Chat session read failed', {
-          errorType: error instanceof Error ? error.name : 'UnknownError',
-        });
+        recordError(error);
         res.status(503).json({ error: 'CHAT_SESSION_STORAGE_TEMPORARILY_UNAVAILABLE' });
       }
     },
@@ -300,9 +302,7 @@ export function createContextualRouter(
           res.status(404).json({ error: 'CHAT_SESSION_NOT_FOUND' });
           return;
         }
-        console.error('Chat session delete failed', {
-          errorType: error instanceof Error ? error.name : 'UnknownError',
-        });
+        recordError(error);
         res.status(503).json({ error: 'CHAT_SESSION_STORAGE_TEMPORARILY_UNAVAILABLE' });
       }
     },

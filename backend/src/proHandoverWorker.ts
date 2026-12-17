@@ -1,3 +1,4 @@
+import { job, recordError, span } from './telemetry';
 import { EventSources } from 'onehook-api-client/events';
 import type { ErasureLogger, ErasureQueue, QueueMessage } from './uxErasureWorker';
 import { MembershipUnavailableError } from './membershipDirectory';
@@ -56,9 +57,9 @@ export function parseHandoverMessage(body: string): ParsedHandover {
 export type HandoverOutcome = 'settled' | 'duplicate' | 'not-ours' | 'malformed' | 'failed';
 
 const consoleLogger: ErasureLogger = {
-  info: (event) => console.info(JSON.stringify(event)),
-  warn: (event) => console.warn(JSON.stringify(event)),
-  error: (event) => console.error(JSON.stringify(event)),
+  info: (event) => console.info(JSON.stringify({ event: event.event })),
+  warn: (event) => console.warn(JSON.stringify({ event: event.event })),
+  error: (event) => console.error(JSON.stringify({ event: event.event })),
 };
 
 export class ProHandoverWorker {
@@ -92,25 +93,27 @@ export class ProHandoverWorker {
 
   async pollOnce(): Promise<HandoverOutcome[]> {
     const messages = await this.queue.receive(4, this.abort.signal);
-    return Promise.all(messages.map((m) => this.handle(m)));
+    return Promise.all(messages.map((m) => span('pro.handover', () => this.handle(m))));
   }
 
   async handle(message: QueueMessage): Promise<HandoverOutcome> {
     const base = { messageId: message.messageId, receiveCount: message.receiveCount };
     const parsed = parseHandoverMessage(message.body);
     if (parsed.kind === 'malformed') {
+      recordError(undefined, 'malformed');
       this.logger.warn({ event: 'pro_handover.malformed', ...base, reason: parsed.reason });
-      await this.queue.release(message.receiptHandle).catch(() => undefined);
+      await this.queue.release(message.receiptHandle).catch(error => recordError(error));
       return 'malformed';
     }
     if (parsed.kind === 'not-ours') {
-      await this.queue.delete(message.receiptHandle).catch(() => undefined);
+      await this.queue.delete(message.receiptHandle).catch(error => recordError(error));
       return 'not-ours';
     }
     let outcome: 'settled' | 'duplicate';
     try {
       outcome = await this.pro.handleHandover(parsed.userId, parsed.activationId, parsed.eventId);
-    } catch (error) {
+    } catch (error: unknown) {
+      recordError(error);
       const finalAttempt = message.receiveCount >= this.maxReceiveCount;
       const event = {
         event: finalAttempt ? 'pro_handover.failed_final' : 'pro_handover.failed',
@@ -125,7 +128,8 @@ export class ProHandoverWorker {
     }
     try {
       await this.queue.delete(message.receiptHandle);
-    } catch {
+    } catch (error) {
+      recordError(error);
       // Settled and confirmed already; the redelivery is a duplicate and is acknowledged then.
     }
     this.logger.info({ event: `pro_handover.${outcome}`, ...base });
@@ -136,7 +140,7 @@ export class ProHandoverWorker {
     let backoffMs = 0;
     while (!this.stopping) {
       try {
-        await this.pollOnce();
+        await job('pro.poll', () => this.pollOnce());
         backoffMs = 0;
       } catch (error) {
         if (this.stopping) break;
@@ -162,12 +166,12 @@ export class ProRenewalScheduler {
     if (this.timer) return;
     const tick = () => {
       if (this.running) return;
-      this.running = this.pro.runDue()
+      this.running = job('pro.renew', () => this.pro.runDue())
         .then((handled) => {
           if (handled > 0) console.info(JSON.stringify({ event: 'pro.job_ran', handled }));
         })
         .catch((error: unknown) => {
-          console.error(JSON.stringify({ event: 'pro.job_failed', errorType: error instanceof Error ? error.name : 'UnknownError' }));
+          console.error(JSON.stringify({ event: 'pro.job_failed' }));
         })
         .finally(() => { this.running = undefined; });
     };

@@ -1,3 +1,4 @@
+import { monitor } from './telemetry';
 import { memberOutput } from './agent/memberOutput';
 import { AzureReviewQueue } from './feedback/queue';
 import { startFeedback } from './feedback/runtime';
@@ -44,9 +45,11 @@ import { AttachmentUsageLedger } from './attachmentUsage';
 import { AzureDocumentReader, AzureTranscriber, AzureVisionReader } from './attachmentAi';
 import { createMessageCertificateVerifier } from './messageCertificates';
 
-const credential = new DefaultAzureCredential();
-
 dotenv.config();
+const credential = new DefaultAzureCredential();
+const revisionFile = join(__dirname, 'revision');
+const revision = existsSync(revisionFile) ? readFileSync(revisionFile, 'utf8').trim() : '';
+const telemetry = monitor('api', revision, credential);
 
 const corsAllowedOrigins = (process.env.CORS_ALLOWED_ORIGINS ?? '')
   .split(',')
@@ -257,9 +260,9 @@ if (contextualConfig.ready && blobServiceClient) {
 }
 
 // Every route (MrOneHookService), middleware and error handler; see app.ts.
-const revisionFile = join(__dirname, 'revision');
 const app = createApp({
-  ...(existsSync(revisionFile) && { revision: readFileSync(revisionFile, 'utf8').trim() }),
+  revision,
+  ...(telemetry && { tracer: telemetry.tracer }),
   corsAllowedOrigins,
   contextualConfig,
   ...(contextualServices ? { contextualServices } : {}),
@@ -331,7 +334,10 @@ async function shutdown(signal: string): Promise<void> {
   console.info(`Received ${signal}; shutting down`);
   setTimeout(() => process.exit(0), 40_000).unref();
   await Promise.all([erasureWorker?.stop(30_000), handoverWorker?.stop(30_000), renewalScheduler?.stop()]);
-  server.close(() => process.exit(0));
+  server.close(async () => {
+    await telemetry?.flush();
+    process.exit(0);
+  });
 }
 process.on('SIGTERM', () => { void shutdown('SIGTERM'); });
 process.on('SIGINT', () => { void shutdown('SIGINT'); });

@@ -1,4 +1,5 @@
 import { stableReference } from '../plaintextChatSessionStore';
+import { recordError, span } from '../telemetry';
 import type { InboxStore } from './inbox';
 import type { Receipts } from './receipt';
 import { eventFor, parseReview, type ReviewQueue } from './queue';
@@ -42,10 +43,14 @@ export class FeedbackWorker {
 
     let finding, assessment, fallback = false;
     try {
-      assessment = await this.reviewer.assess?.(event);
-      finding = assessment?.finding ?? await this.reviewer.review(event);
+      const outcome = await span('feedback.review', async () => {
+        const assessment = await this.reviewer.assess?.(event);
+        return { assessment, finding: assessment?.finding ?? await this.reviewer.review(event) };
+      });
+      ({ assessment, finding } = outcome);
     }
-    catch {
+    catch (error) {
+      recordError(error, undefined, 'degraded');
       if (leased.attempts < 4 && now - leased.at < 3600000) {
         const due = now + 15000 * 2 ** leased.attempts;
         if (await this.store.write(path, { ...claim.data, pending: { ...leased, due } }, claim.etag)) {
@@ -90,7 +95,7 @@ export class FeedbackWorker {
         if (!pending || pending.due > cutoff) return;
         await this.queue.send(eventFor(path, pending.sealed), pending.due);
         count++;
-      })().catch(() => { rejected++; }));
+      })().catch(error => { recordError(error); rejected++; }));
       if (batch.length >= 8) await Promise.all(batch.splice(0));
     }
     await Promise.all(batch);

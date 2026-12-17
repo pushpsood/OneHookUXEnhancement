@@ -44,7 +44,7 @@ resource "azurerm_function_app_flex_consumption" "feedback" {
     minimum_tls_version = "1.2"
   }
 
-  app_settings = {
+  app_settings = merge(local.telemetry_settings, {
     AzureWebJobsStorage__accountName = local.feedback_host
     AzureWebJobsStorage__credential  = "managedidentity"
     AzureWebJobsStorage__clientId    = data.azurerm_user_assigned_identity.feedback[0].client_id
@@ -56,7 +56,7 @@ resource "azurerm_function_app_flex_consumption" "feedback" {
     FEEDBACK_CONTAINER_URL           = "${azurerm_storage_account.storage.primary_blob_endpoint}${azurerm_storage_container.session_container.name}"
     AZURE_OPENAI_ENDPOINT            = azurerm_cognitive_account.openai.endpoint
     AZURE_OPENAI_DEPLOYMENT          = var.openai_deployment_name
-  }
+  })
 }
 
 output "feedback_function_name" {

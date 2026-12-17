@@ -1,3 +1,4 @@
+import { span } from './telemetry';
 import { createRemoteJWKSet, jwtVerify, type JWTPayload } from 'jose';
 import type { NextFunction, Request, Response } from 'express';
 import type { SubscriptionTier } from 'onehook-api-client';
@@ -36,7 +37,7 @@ export function extractPermissions(payload: JWTPayload): Set<string> {
 // A verified token carrying a tier that is not Must / Super / Infinity is treated as Must (the Free plan)
 // and logged as an error so a developer investigates where the value came from.
 onUnknownSubscriptionTier((raw) => {
-  console.error(new Error(`UnknownSubscriptionTier: token tier '${raw.slice(0, 64)}' treated as Must`));
+  console.error(new Error('UnknownSubscriptionTier: defaulted to Must'));
 });
 
 /**
@@ -69,12 +70,12 @@ export function createJwtAuthenticator(config: ContextualFeatureConfig, audience
 
     try {
       const token = authorization.slice('Bearer '.length);
-      const { payload } = await jwtVerify(token, jwks, {
+      const { payload } = await span('auth.verify', () => jwtVerify(token, jwks, {
         issuer: config.authIssuer,
         audience,
         algorithms: config.authAlgorithms,
         clockTolerance: 5,
-      });
+      }));
       if (typeof payload.sub !== 'string' || payload.sub.length === 0 || payload.sub.length > 256) {
         throw new Error('Missing stable subject');
       }

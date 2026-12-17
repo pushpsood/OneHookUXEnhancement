@@ -1,3 +1,4 @@
+import { job } from '../telemetry';
 import { TicketDesk, type AdminInbox } from './admin';
 import type { ContainerClient } from '@azure/storage-blob';
 import { BlobInbox, FeedbackInbox, type FeedbackPort } from './inbox';
@@ -11,7 +12,7 @@ export function startFeedback(container: ContainerClient, queue: ReviewQueue): F
   let desk: TicketDesk | undefined;
   async function initialize() {
     try {
-      const keys = await receiptKey(container);
+      const keys = await job('feedback.initialize', () => receiptKey(container));
       const store = new BlobInbox(container);
       inbox = new FeedbackInbox(store, keys, queue);
       desk = new TicketDesk(container, store, keys);

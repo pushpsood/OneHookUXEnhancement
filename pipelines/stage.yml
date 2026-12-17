@@ -67,6 +67,18 @@ stages:
                   env:
                     DEPLOY_STAGE: ${{ parameters.stage }}
                     TEST_RESULTS: $(Agent.TempDirectory)/onehook-tests
+                - ${{ if eq(parameters.stage, 'gamma') }}:
+                    - task: AzureCLI@2
+                      displayName: Verify gamma request, model and worker traces in Azure Monitor
+                      inputs:
+                        azureSubscription: ${{ parameters.connection }}
+                        scriptType: bash
+                        scriptLocation: inlineScript
+                        inlineScript: node pipelines/verify-traces.mjs
+                        visibleAzLogin: false
+                      env:
+                        DEPLOY_STAGE: gamma
+                        TEST_RESULTS: $(Agent.TempDirectory)/onehook-tests
                 - template: reports.yml
                   parameters:
                     phase: After ${{ parameters.stage }}

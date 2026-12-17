@@ -1,3 +1,4 @@
+import { recordError } from './telemetry';
 import { createHash, randomUUID } from 'node:crypto';
 import type { SubscriptionTier } from 'onehook-api-client';
 import { includesMrOneHookPro } from 'onehook-api-client/membership';
@@ -684,7 +685,8 @@ export class ProSubscriptionService {
           if (await this.processSubscription(row.partitionKey, now)) handled += 1;
         } else if (await this.processContinuation(row.partitionKey, now)) handled += 1;
       } catch (error) {
-        this.logger.error({ event: 'pro.job_failed', row: row.rowKey, errorType: errorType(error) });
+        recordError(error);
+        this.logger.error({ event: 'pro.job_failed' });
       }
     }
     return handled;
@@ -711,7 +713,8 @@ export class ProSubscriptionService {
   private async defer<T extends { userId: string; leaseUntil?: string }>(stored: Stored<T>, rowKey: string, now: Date, why: string): Promise<void> {
     const { leaseUntil: _lease, ...rest } = stored.value;
     await this.store.replace(stored.value.userId, rowKey, rest, stored.etag, new Date(now.getTime() + RETRY_DEFER_MS).toISOString());
-    this.logger.warn({ event: 'pro.job_deferred', row: rowKey, why });
+    recordError(undefined, 'unavailable', 'degraded');
+    this.logger.warn({ event: 'pro.job_deferred' });
   }
 
   private async processSubscription(partitionKey: string, now: Date): Promise<boolean> {
@@ -852,7 +855,8 @@ export class ProSubscriptionService {
     }
     if (!this.provider || !this.provider.capabilities.serverRefunds || !sub.transactionId) {
       // The rail cannot refund from the server (e.g. the App Store): an operator must. Never mark it issued.
-      this.logger.error({ event: 'pro.refund_manual_required', provider: sub.provider });
+      recordError(undefined, 'unavailable');
+      this.logger.error({ event: 'pro.refund_manual_required' });
       await this.defer(stored, SUBSCRIPTION_ROW, now, 'refund_not_supported');
       return true;
     }

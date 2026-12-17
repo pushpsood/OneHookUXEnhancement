@@ -1,3 +1,4 @@
+import { recordError } from './telemetry';
 import type { NextFunction, Request, Response, Router } from 'express';
 import type { ChatSessionPlanPolicy, ContextualFeatureConfig } from './contextConfig';
 import type { ContextualServices } from './contextRoutes';
@@ -183,6 +184,7 @@ export function registerProRoutes(router: Router, deps: ProRouteDeps): void {
       if (answer === 204) res.status(204).send();
       else res.json(await view(req));
     } catch (error) {
+      recordError(error);
       if (error instanceof ProRequestError) {
         res.status(error.status).json({ error: error.code });
         return;
@@ -191,7 +193,6 @@ export function registerProRoutes(router: Router, deps: ProRouteDeps): void {
         res.status(503).json({ error: 'PRO_TEMPORARILY_UNAVAILABLE' });
         return;
       }
-      console.error('Mr OneHook Pro request failed', { errorType: error instanceof Error ? error.name : 'UnknownError' });
       res.status(503).json({ error: 'PRO_TEMPORARILY_UNAVAILABLE' });
     }
   }

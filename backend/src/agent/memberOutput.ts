@@ -1,3 +1,4 @@
+import { recordError } from '../telemetry';
 import type { OutputContract } from './model';
 import { modelMoods, validateModelResponse } from '../contextPrompt';
 
@@ -43,6 +44,7 @@ export function validateMemberAnswer(value: unknown, limit: number) {
   // Only the avatar depends on mood. Never relax checks on reply text,
   // consent, searches or actions, or pass an arbitrary string to the client.
   const mood = modelMoods.find(item => item === record.mood) ?? 'Neutral';
+  if (mood !== record.mood) recordError(undefined, 'output.mood', 'degraded');
   try {
     return validateModelResponse({ ...record, mood }, limit);
   } catch {

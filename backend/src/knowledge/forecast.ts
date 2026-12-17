@@ -1,3 +1,4 @@
+import { span, recordStatus } from '../telemetry';
 import type { ToolContext } from '../agent/capabilities';
 import type { ChatSessionMessage } from '../plaintextChatSessionStore';
 import { planningRequest } from './dateIntent';
@@ -106,14 +107,15 @@ export class CityForecast {
     if (this.backoff > now || this.starts.length >= 4) return;
     this.starts.push(now);
     if (this.cache.size >= 512) this.cache.delete(this.cache.keys().next().value!);
-    const result = this.load(city).then(response => {
+    const result = span('forecast.fetch', () => this.load(city).then(response => {
+      recordStatus(response.status);
       if (response.status === 429 || response.status === 503) {
         const delay = response.headers.get('retry-after');
         this.backoff = Math.max(this.backoff, this.now() + 60000,
           (delay && /^\d+$/.test(delay) ? this.now() + +delay * 1000 : timestamp(delay)) || 0);
       }
       return read(response);
-    }).catch(() => undefined);
+    })).catch(() => undefined);
     const item = { until: Infinity, result };
     this.cache.set(key, item);
     void result.then(report => { item.until = Math.max(this.now() + 60000, report?.expires || 0); });
