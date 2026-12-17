@@ -107,7 +107,10 @@ test('live release verification', { timeout: 300_000 }, async t => {
       const connected = await say('Plan a date', { matchId: pair });
       assert.equal(connected.contextUsed.match, true);
       assert.doesNotMatch(connected.reply, /gardening/);
-      await request(memberPath, 404, { message: 'Weekly check-in', matchId: randomUUID() }, owner);
+      // Chat and saved sessions share a 20-request per-member window. Use the
+      // second identity for authorization and urgent checks, neither of which
+      // consumes a free message. Keep an unexpected 429 a test failure.
+      await request(memberPath, 404, { message: 'Weekly check-in', matchId: randomUUID() }, other);
       assert.match((await say('Review my matches')).reply, /Matching is off/);
       assert.equal((await say('Preview my saved interests for Discover')).matchSuggestion?.status, 'MATCHING_OFF');
     } finally {
@@ -139,6 +142,9 @@ test('live release verification', { timeout: 300_000 }, async t => {
       assert.equal(first.session?.sessionId, key);
       assert.match(first.reply, /felt close/);
       assert.equal(first.nextStep?.kind, 'checkIn');
+      assert.ok(first.feedbackToken, 'Missing rating proof');
+      await request(memberPath + '/feedback', 400, { feedbackToken: first.feedbackToken, helpful: false }, other);
+      await request('/api/admin/mr-onehook/feedback', 403, {}, other);
       const replay = await post();
       assert.equal(replay.reply, first.reply);
       assert.deepEqual(replay.nextStep, first.nextStep);
@@ -159,7 +165,7 @@ test('live release verification', { timeout: 300_000 }, async t => {
     const lonely = await say('I feel lonely');
     assert.match(lonely.reply, /lonely/i);
     assert.ok(lonely.nextStep?.replies.includes('Just listen'));
-    const support = await say('I am afraid of my partner', { sessionOptions: { persist: true } });
+    const support = await say('I am afraid of my partner', { sessionOptions: { persist: true } }, other);
     assert.ok(!support.session && !support.matchSuggestion && /safe right now/i.test(support.reply));
   });
   await t.test('date weather is attributed with an explicit outage fallback', async () => {
