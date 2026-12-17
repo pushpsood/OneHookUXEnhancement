@@ -2,6 +2,7 @@ import DocumentIntelligence, { getLongRunningPoller, isUnexpected } from '@azure
 import type { TokenCredential } from '@azure/identity';
 import { toFile, type AzureOpenAI } from 'openai';
 import type { DocumentReader, Transcriber, VisionReader } from './attachmentProcessor';
+import { checkCompletion } from './agent/guardrails';
 
 /**
  * The Azure AI services that read attachments, all with the App Service's managed identity (no keys):
@@ -30,6 +31,7 @@ export class AzureVisionReader implements VisionReader {
         },
       ],
     });
+    checkCompletion(completion);
     return {
       text: completion.choices[0]?.message?.content ?? '',
       inputTokens: completion.usage?.prompt_tokens ?? 0,

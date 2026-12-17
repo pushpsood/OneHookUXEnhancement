@@ -1,4 +1,4 @@
-import { checkCompletion, FilteredCompletion, unsafe, withheld } from './agent/guardrails';
+import { checkCompletion, isFilterError, unsafe, withheld } from './agent/guardrails';
 import { join } from 'node:path';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import cors from 'cors';
@@ -210,7 +210,7 @@ Ensure the output is strictly valid JSON.`;
       }
 
     } catch (error: any) {
-      if (error instanceof FilteredCompletion && channel) { channel.success({ reply: withheld, mood: 'Neutral' }); return; }
+      if (isFilterError(error) && channel) { channel.success({ reply: withheld, mood: 'Neutral' }); return; }
       console.error('Chatbot error', {
         errorType: error instanceof Error ? error.name : 'UnknownError',
         status: typeof error?.status === 'number' ? error.status : undefined,

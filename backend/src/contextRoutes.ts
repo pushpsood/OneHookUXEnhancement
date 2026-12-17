@@ -1,5 +1,5 @@
 import { portalAdmin, ReviewProblem, type AdminInbox } from './feedback/admin';
-import { unsafe, withheld } from './agent/guardrails';
+import { unsafeAssistant, withheld } from './agent/guardrails';
 import { InvalidVote } from './feedback/inbox';
 import { feedbackFields, restoredFeedback } from './feedback/turn';
 import { isPaidSubscriptionTier } from 'onehook-api-client/membership';
@@ -238,7 +238,7 @@ export function createContextualRouter(
         const messages = session.messages
           .slice(-(policy.maxMessages - (policy.maxMessages % 2)))
           .map(({ role, content, createdAt, mood, attachments, nextStep }, index, turns) => ({
-            ...(role === 'assistant' && unsafe(content, nextStep) ? { content: withheld } : {
+            ...(role === 'assistant' && unsafeAssistant(content, nextStep) ? { content: withheld } : {
               content, ...restoredFeedback(services.feedback, req.auth!.subject, !!session.matchId, turns, index),
               ...(nextStep && { nextStep }),
             }),

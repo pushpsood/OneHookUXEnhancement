@@ -1,5 +1,7 @@
 # Mr OneHook member turns
 
+See [specialist routing, response checks and feedback](feedback-and-guardrails.md) for the gamma review lifecycle and its privacy boundaries.
+
 The existing `POST /api/member/product-connection-chat` endpoint handles both general help and a single authorized connection. The public homepage mascot has no member tools. Clients can use the same Smithy SDK for short actions and open-ended questions.
 
 ## Try it

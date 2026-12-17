@@ -1,4 +1,4 @@
-import { checkCompletion } from './guardrails';
+import { checkCompletion, FilteredCompletion, isFilterError } from './guardrails';
 import type { AzureOpenAI } from 'openai';
 
 interface RoutingBudget {
@@ -27,6 +27,7 @@ export class ModelRouter implements ChatModel {
     try {
       return await target.complete(system, question, signal);
     } catch (error) {
+      if (isFilterError(error)) throw new FilteredCompletion();
       const status = (error as { status?: number } | null)?.status;
       if (!this.fallback || this.fallback === target || signal.aborted || budget.fallbackUsed ||
         !status || ![408,429,500,502,503,504].includes(status)) throw error;

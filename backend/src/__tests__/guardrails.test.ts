@@ -2,18 +2,44 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
-import { checkCompletion, FilteredCompletion, guardDelivery, guardDraft, unsafe, withheld } from '../agent/guardrails';
+import { checkCompletion, FilteredCompletion, guardDelivery, guardDraft, unsafe, unsafeAssistant, withheld } from '../agent/guardrails';
 import { createApp } from '../app';
 import { loadContextualFeatureConfig } from '../contextConfig';
 import { urgentSupport } from '../agent/support';
+import { ModelRouter } from '../agent/model';
+import { AzureVisionReader } from '../attachmentAi';
 
 test('filter decisions block even a nonempty partial provider response', () => {
-  for (const choice of [{ finish_reason: 'content_filter' }, { content_filter_results: { self_harm: { filtered: true } } },
+  for (const choice of [{ finish_reason: 'content_filter' }, { finish_reason: 'length' },
+    { content_filter_results: { protected_material_text: { detected: true } } },
+    { content_filter_results: { self_harm: { filtered: true } } },
     { content_filter_results: { error: { code: 'unavailable' } } }, { message: { refusal: 'refusal' } }]) {
     assert.throws(() => checkCompletion({ choices: [choice] }), FilteredCompletion);
   }
   assert.throws(() => checkCompletion({ prompt_filter_results: [{ jailbreak: { filtered: true } }] }), FilteredCompletion);
   checkCompletion({ choices: [{ finish_reason: 'stop', content_filter_results: { violence: { filtered: false, severity: 'safe' } } }] });
+});
+
+test('provider moderation cannot be retried on another model or enter chat through a file', async () => {
+  let fallbacks = 0;
+  const router = new ModelRouter({ complete: async () => {
+    throw { status: 503, error: { innererror: { code: 'ResponsibleAIPolicyViolation' } } };
+  } }, undefined, { complete: async () => { fallbacks++; return 'bad'; } });
+  await assert.rejects(router.complete('system', 'q', new AbortController().signal), FilteredCompletion);
+  assert.equal(fallbacks, 0);
+  const client = { chat: { completions: { create: async () => ({
+    choices: [{ finish_reason: 'content_filter', message: { content: 'partial file' } }],
+  }) } } };
+  await assert.rejects(new AzureVisionReader(client as never, 'test').describe([], 'read'), FilteredCompletion);
+});
+
+test('check multimedia links, formatted contacts and suggestions across line breaks', () => {
+  for (const text of ['Call +1 (555) 123-4567', 'tel:123456', '[voice](facetime://user)', 'ftp://outside.test',
+    'https://onehook.club/\u200b?password=test', 'Call १२३४५६७८९०', 'Use mailto:user@example.org']) {
+    assert.equal(unsafe(text), true);
+  }
+  const response = guardDelivery({ reply: 'Here is an idea', matchSuggestion: { reasoning: 'keep texting\nthem until they reply' } });
+  assert.deepEqual(response, { reply: withheld, mood: 'Neutral' });
 });
 
 test('a blocked draft drops tool requests, suggestions, review proofs and side effects', () => {
@@ -43,6 +69,7 @@ test('real HTTP SSE and JSON emit no unsafe fragments or provider annotations', 
     for (choice of [
       { message: { content: '{"reply":"hidden@example.com","mood":"Happy"}' } },
       { finish_reason: 'content_filter', message: { content: '{"reply":"private fragment' } },
+      { finish_reason: 'length', message: { content: '{"reply":"private fragment","mood":"Happy"}' } },
     ]) {
       const res = await fetch('http://127.0.0.1:' + (server.address() as AddressInfo).port + '/api/public/product-chat', {
         method: 'POST', headers: { Accept: accept, 'Content-Type': 'application/json' },
@@ -66,4 +93,8 @@ test('only the exact server-issued Discover code may resemble a phone number', (
   assert.equal(unsafe(reply, nextStep), false);
   const answer = { reply, nextStep };
   assert.equal(guardDelivery(answer), answer);
+  assert.ok(unsafeAssistant(reply, { ...nextStep, alternative: ['tel:123456'] }));
+  assert.ok(unsafeAssistant('Try this', { ...nextStep, topics: ['https://bad.test'] }));
+  assert.ok(unsafeAssistant('Try this', { ...nextStep, code: 'https://bad.test' }));
+  assert.equal(unsafeAssistant(reply, nextStep), false);
 });

@@ -1,4 +1,4 @@
-import { guardDraft, FilteredCompletion, withheld, unsafe } from './guardrails';
+import { guardDraft, isFilterError, withheld, unsafeAssistant } from './guardrails';
 import type { FeedbackPort } from '../feedback/inbox';
 import { browseRules, contradictsPlanRules, myPlan, planAnswer, planRules } from '../knowledge/plans';
 import type { ContextualFeatureConfig } from '../contextConfig';
@@ -156,7 +156,7 @@ export async function runTurn(
       history: session && sessionPolicy ? session.messages.slice(-(sessionPolicy.maxMessages - sessionPolicy.maxMessages % 2)) : [],
       contextLimit: config.contextRequestMaxMessages,
     }).catch(error => {
-      if (error instanceof FilteredCompletion) return localAnswer(withheld);
+      if (isFilterError(error)) return localAnswer(withheld);
       throw error;
     });
     const safe = guardDraft(draft);
@@ -222,7 +222,7 @@ export async function runTurn(
       text.reply += '\n\nReady for your weekly check-in? Say “Weekly check-in” to start or “Disable weekly check-ins” to stop reminders.';
     }
     if (needsMoreContext) options = undefined;
-    if (unsafe(text.reply, options)) {
+    if (unsafeAssistant(text.reply, options)) {
       text.reply = withheld;
       text.mood = 'Neutral';
       options = undefined;
