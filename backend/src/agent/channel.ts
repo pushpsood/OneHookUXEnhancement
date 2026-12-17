@@ -1,3 +1,4 @@
+import { guardDelivery } from './guardrails';
 import type { Request, Response } from 'express';
 
 export type Progress = (phase: 'accepted' | 'context' | 'tools' | 'drafting' | 'saving') => void;
@@ -23,7 +24,8 @@ export function turnChannel(req: Request, res: Response) {
   progress('accepted');
   return {
     progress,
-    success(body: unknown) {
+    success(value: unknown) {
+      const body = guardDelivery(value);
       if (stream) {
         emit('result', body);
         res.end();

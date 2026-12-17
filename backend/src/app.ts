@@ -1,3 +1,4 @@
+import { checkCompletion, FilteredCompletion, withheld } from './agent/guardrails';
 import { join } from 'node:path';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import cors from 'cors';
@@ -194,6 +195,7 @@ Ensure the output is strictly valid JSON.`;
         response_format: { type: "json_object" }, max_tokens: 550,
       }, { maxRetries: 0, signal: AbortSignal.timeout(10000) });
 
+      checkCompletion(result);
       const responseText = result.choices[0]?.message?.content;
       if (responseText) {
           const { reply, mood } = parseContextualModelResponse(responseText);
@@ -203,6 +205,7 @@ Ensure the output is strictly valid JSON.`;
       }
 
     } catch (error: any) {
+      if (error instanceof FilteredCompletion && channel) { channel.success({ reply: withheld, mood: 'Neutral' }); return; }
       console.error('Chatbot error', {
         errorType: error instanceof Error ? error.name : 'UnknownError',
         status: typeof error?.status === 'number' ? error.status : undefined,

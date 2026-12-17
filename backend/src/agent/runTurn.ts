@@ -1,3 +1,4 @@
+import { guardDraft, FilteredCompletion, withheld, unsafe } from './guardrails';
 import type { FeedbackPort } from '../feedback/inbox';
 import type { ContextualFeatureConfig } from '../contextConfig';
 import type { ContextualChatInput } from '../contextTypes';
@@ -145,14 +146,18 @@ export async function runTurn(
     if (personal && !command && !suggestion && prior?.code && prior.code !== preview?.step?.code) {
       await services.actions?.discard(subject, input.sessionId, prior.code);
     }
-    const { answer, contextUsed, calls, step } = command ? localAnswer('Cancelled. Discover is unchanged.')
+    const { answer: draft, contextUsed, calls, step } = command ? localAnswer('Cancelled. Discover is unchanged.')
       : preview?.guidance ? localAnswer(preview.guidance) : suggestion ? localAnswer('') : await agent.run({
       preferences, progress,
       input, match, excerpts, attachments: promptAttachments,
       history: session && sessionPolicy ? session.messages.slice(-(sessionPolicy.maxMessages - sessionPolicy.maxMessages % 2)) : [],
       contextLimit: config.contextRequestMaxMessages,
+    }).catch(error => {
+      if (error instanceof FilteredCompletion) return localAnswer(withheld);
+      throw error;
     });
-    let options = preview?.step ?? step;
+    const answer = guardDraft(draft);
+    let options = answer.reply === withheld ? undefined : preview?.step ?? step;
     if (preview?.usedHistory) {
       contextUsed.chatSession = true;
       contextUsed.sessionMessageCount = 2;
@@ -203,6 +208,11 @@ export async function runTurn(
       text.reply += '\n\nReady for your weekly check-in? Say “Weekly check-in” to start or “Disable weekly check-ins” to stop reminders.';
     }
     if (needsMoreContext) options = undefined;
+    if (unsafe(text.reply)) {
+      text.reply = withheld;
+      text.mood = 'Neutral';
+      options = undefined;
+    }
     answer.reply = text.reply;
     console.info('Agent response', { calls: calls + (preview?.calls ?? 0), durationMs: Math.round(performance.now() - start), resumed: !!input.contextRequestId });
     if (sessionPolicy && !needsMoreContext) progress?.('saving');

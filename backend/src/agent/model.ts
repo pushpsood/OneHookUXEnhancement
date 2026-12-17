@@ -1,3 +1,4 @@
+import { checkCompletion } from './guardrails';
 import type { AzureOpenAI } from 'openai';
 
 interface RoutingBudget {
@@ -48,6 +49,7 @@ export class AzureChatModel implements ChatModel {
       response_format: { type: 'json_object' },
       max_tokens: 900,
     }, { signal, maxRetries: 0 });
+    checkCompletion(result);
     if (result.usage) console.info('Model tokens', { input: result.usage.prompt_tokens, output: result.usage.completion_tokens });
     const text = result.choices[0]?.message?.content;
     if (!text) throw new Error('Missing model response');

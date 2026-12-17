@@ -1,3 +1,4 @@
+import { unsafe, withheld } from './agent/guardrails';
 import { InvalidVote } from './feedback/inbox';
 import { feedbackFields, restoredFeedback } from './feedback/turn';
 import { Router, type Request } from 'express';
@@ -216,11 +217,12 @@ export function createContextualRouter(
         const messages = session.messages
           .slice(-(policy.maxMessages - (policy.maxMessages % 2)))
           .map(({ role, content, createdAt, mood, attachments, nextStep }, index, turns) => ({
-            ...restoredFeedback(services.feedback, req.auth!.subject, !!session.matchId, turns, index),
+            ...(role === 'assistant' && unsafe(content) ? { content: withheld } : {
+              content, ...restoredFeedback(services.feedback, req.auth!.subject, !!session.matchId, turns, index),
+              ...(nextStep && { nextStep }),
+            }),
             role,
-            content,
             createdAt,
-            ...(nextStep && { nextStep }),
             ...(mood ? { mood } : {}),
             // The excerpt is for the model only; the app gets the reference.
             ...(attachments && attachments.length > 0
