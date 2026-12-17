@@ -1,3 +1,4 @@
+import { recordStatus, span } from './telemetry';
 import { OneHook } from 'onehook-api-client';
 import { HttpRequest, HttpResponse } from '@smithy/protocol-http';
 import type { RequestSigner } from './oneHookDataClient';
@@ -62,24 +63,27 @@ export function createOneHookApiClient({ baseUrl, signer, timeoutMs, fetchImpl =
     credentials: async () => ({ accessKeyId: 'unused', secretAccessKey: 'unused' }),
     requestHandler: {
       async handle(request: HttpRequest) {
-        const response = await fetchImpl(urlOf(request).toString(), {
-          method: request.method,
-          redirect: 'error',
-          headers: request.headers,
-          ...(request.body !== undefined && request.body !== null ? { body: request.body as string } : {}),
-          signal: AbortSignal.timeout(timeoutMs),
+        return span('onehook.request', async () => {
+          const response = await fetchImpl(urlOf(request).toString(), {
+            method: request.method,
+            redirect: 'error',
+            headers: request.headers,
+            ...(request.body !== undefined && request.body !== null ? { body: request.body as string } : {}),
+            signal: AbortSignal.timeout(timeoutMs),
+          });
+          recordStatus(response.status);
+          const headers: Record<string, string> = {};
+          response.headers?.forEach?.((value, key) => {
+            headers[key] = value;
+          });
+          return {
+            response: new HttpResponse({
+              statusCode: response.status,
+              headers,
+              body: new Uint8Array(await response.arrayBuffer()),
+            }),
+          };
         });
-        const headers: Record<string, string> = {};
-        response.headers?.forEach?.((value, key) => {
-          headers[key] = value;
-        });
-        return {
-          response: new HttpResponse({
-            statusCode: response.status,
-            headers,
-            body: new Uint8Array(await response.arrayBuffer()),
-          }),
-        };
       },
     },
   });
@@ -91,12 +95,12 @@ export function createOneHookApiClient({ baseUrl, signer, timeoutMs, fetchImpl =
         const headers: Record<string, string> = {};
         for (const [key, value] of Object.entries(request.headers)) if (!SDK_ONLY_HEADERS.test(key)) headers[key] = value;
         try {
-          request.headers = await signer.sign({
+          request.headers = await span('onehook.sign', () => signer.sign({
             method: request.method,
             url: urlOf(request),
             headers,
             ...(typeof request.body === 'string' ? { body: request.body } : {}),
-          });
+          }));
         } catch (error: unknown) {
           throw new OneHookSigningError(`Failed to sign request: ${error instanceof Error ? error.message : 'unknown error'}`);
         }

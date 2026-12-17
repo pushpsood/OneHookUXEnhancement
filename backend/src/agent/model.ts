@@ -1,3 +1,4 @@
+import { span } from '../telemetry';
 import { checkCompletion, FilteredCompletion, isFilterError } from './guardrails';
 import type { AzureOpenAI } from 'openai';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -55,7 +56,8 @@ export class ModelRouter implements ChatModel {
       budget.fallbackUsed = true;
       route = alternate ? 'fallback' : 'retry';
       if (!alternate) await delay(120 + Math.random() * 80, undefined, { signal });
-      return await (alternate ?? target).complete(system, question, signal, budget, format);
+      return await span(alternate ? 'model.fallback' : 'model.retry', () =>
+        (alternate ?? target).complete(system, question, signal, budget, format));
     } finally {
       console.info('Model timing', { route, durationMs: Math.round(performance.now() - start) });
     }
@@ -69,17 +71,18 @@ export class AzureChatModel implements ChatModel {
   async complete(system: string, question: string, signal: AbortSignal, _budget?: RoutingBudget, format?: TurnFormat) {
     const contract = format && this.contract;
     const instructions = contract ? system + '\n' + contract.instructions : system;
-    const result = await this.client.chat.completions.create({
+    const result = await span('model.call', () => this.client.chat.completions.create({
       model: this.deployment,
       messages: [{ role: 'system', content: instructions }, { role: 'user', content: question }],
       response_format: contract && format ? contract.format(format) : { type: 'json_object' },
       max_tokens: 900,
-    }, { signal, maxRetries: 0 });
-    checkCompletion(result);
-    if (result.usage) console.info('Model tokens', { input: result.usage.prompt_tokens, output: result.usage.completion_tokens });
-    const text = result.choices[0]?.message?.content;
-    if (contract) return contract.decode(text ?? '');
-    if (!text) throw new Error('Missing model response');
-    return text;
+    }, { signal, maxRetries: 0 }));
+    return span('model.decode', async () => {
+      checkCompletion(result);
+      const text = result.choices[0]?.message?.content;
+      if (contract) return contract.decode(text ?? '');
+      if (!text) throw new Error('Missing model response');
+      return text;
+    });
   }
 }

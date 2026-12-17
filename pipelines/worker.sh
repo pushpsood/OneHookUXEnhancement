@@ -8,7 +8,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/dist/feedback" "$work/dist/agent"
 cp worker/{package.json,package-lock.json,host.json} "$work/"
-cp dist/{plaintextChatSessionStore.js,revision} "$work/dist/"
+cp dist/{plaintextChatSessionStore.js,telemetry.js,revision} "$work/dist/"
 cp dist/agent/{model,guardrails}.js "$work/dist/agent/"
 cp dist/feedback/{functions,worker,inbox,queue,reviewer,receipt}.js "$work/dist/feedback/"
 (

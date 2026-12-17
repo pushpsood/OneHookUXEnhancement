@@ -1,3 +1,4 @@
+import { span } from '../telemetry';
 import { planAnswer } from './plans';
 
 // Approved product basics from OneHookClient/CRUX.md, section 1. Prices,
@@ -61,12 +62,12 @@ export function productGuide(load: () => Promise<string>, now = Date.now) {
   return async (query: string) => {
     if (now() >= expires) read = undefined;
     if (now() >= nextRefresh) {
-      inflight ??= load().then(text => {
+      inflight ??= span('product.refresh', () => load().then(text => {
         if (!text.trim()) throw new Error('Empty guide');
         read = indexGuide(text);
         expires = now() + 24 * 3600_000;
         nextRefresh = now() + 600_000;
-      }).catch(() => {
+      })).catch(() => {
         nextRefresh = now() + 30_000;
         console.warn('Product guide refresh unavailable');
       }).finally(() => { inflight = undefined; });

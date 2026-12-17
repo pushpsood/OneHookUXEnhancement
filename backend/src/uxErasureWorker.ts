@@ -1,3 +1,4 @@
+import { job, recordError, span } from './telemetry';
 import { EventSources, EventTypes, type UserDeletedDetail } from 'onehook-api-client/events';
 import {
   ChangeMessageVisibilityCommand,
@@ -202,9 +203,9 @@ export interface UxErasureWorkerOptions {
 }
 
 const consoleLogger: ErasureLogger = {
-  info: (event) => console.info(JSON.stringify(event)),
-  warn: (event) => console.warn(JSON.stringify(event)),
-  error: (event) => console.error(JSON.stringify(event)),
+  info: (event) => console.info(JSON.stringify({ event: event.event })),
+  warn: (event) => console.warn(JSON.stringify({ event: event.event })),
+  error: (event) => console.error(JSON.stringify({ event: event.event })),
 };
 
 export class UxErasureWorker {
@@ -258,7 +259,7 @@ export class UxErasureWorker {
   /** One receive + process cycle. Returns the outcomes (exposed for tests). */
   async pollOnce(): Promise<MessageOutcome[]> {
     const messages = await this.queue.receive(this.concurrency, this.abort.signal);
-    return Promise.all(messages.map((message) => this.handle(message)));
+    return Promise.all(messages.map((message) => span('erasure.process', () => this.handle(message))));
   }
 
   /** Handles one message. Never throws. */
@@ -266,6 +267,7 @@ export class UxErasureWorker {
     const base = { messageId: message.messageId, receiveCount: message.receiveCount };
     const parsed = parseUserDeletedMessage(message.body);
     if (parsed.kind === 'malformed') {
+      recordError(undefined, 'malformed');
       this.logger.warn({
         event: 'ux_erasure.malformed', ...base, reason: parsed.reason,
         movesToDlq: message.receiveCount >= this.maxReceiveCount,
@@ -274,6 +276,7 @@ export class UxErasureWorker {
         // Never deleted: redelivered at once so it reaches the DLQ in seconds, not 5 visibility timeouts.
         await this.queue.release(message.receiptHandle);
       } catch (error: unknown) {
+        recordError(error);
         // Left as is: it reaches the DLQ after the normal visibility timeouts.
         this.logger.warn({ event: 'ux_erasure.release_failed', ...base, errorType: errorType(error) });
       }
@@ -287,6 +290,7 @@ export class UxErasureWorker {
     try {
       result = await this.eraser.eraseUser(parsed.userId);
     } catch (error: unknown) {
+      recordError(error);
       const finalAttempt = message.receiveCount >= this.maxReceiveCount;
       const event = {
         event: finalAttempt ? 'ux_erasure.failed_final' : 'ux_erasure.failed',
@@ -308,6 +312,7 @@ export class UxErasureWorker {
       await this.queue.delete(message.receiptHandle);
       return true;
     } catch (error: unknown) {
+      recordError(error);
       // The data is already gone; the redelivery erases nothing new and is acknowledged then.
       this.logger.warn({ event: 'ux_erasure.ack_failed', ...base, errorType: errorType(error) });
       return false;
@@ -318,7 +323,7 @@ export class UxErasureWorker {
     let backoffMs = 0;
     while (!this.stopping) {
       try {
-        await this.pollOnce();
+        await job('erasure.poll', () => this.pollOnce());
         backoffMs = 0;
       } catch (error: unknown) {
         if (this.stopping) break;

@@ -1,4 +1,6 @@
 import { readChat } from '../backend/src/static/guide/stream.mjs';
+import { appendFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -36,6 +38,8 @@ async function login(n) {
 // Pace the synthetic journey before it reaches the limit. Unexpected 429s still fail.
 const exhausted = Symbol('verified daily limit');
 const windows = new Map();
+const fakeParent = 'a'.repeat(32);
+const seen = new Set();
 async function request(path, status, body, token, options = {}) {
   if (token && !path.endsWith('/feedback')) {
     const last = windows.get(token) ?? [];
@@ -46,10 +50,19 @@ async function request(path, status, body, token, options = {}) {
   const r = await fetch(base + path, {
     signal: AbortSignal.timeout(16_000), redirect: 'error',
     method: options.method ?? (body ? 'POST' : 'GET'),
-    headers: { 'Cache-Control': 'no-cache', ...(options.stream && { Accept: 'text/event-stream' }), ...(options.key && { 'Idempotency-Key': options.key }), ...(body && { 'Content-Type': 'application/json' }),
+    headers: { 'Cache-Control': 'no-cache', ...(stage === 'gamma' && { traceparent: '00-' + fakeParent + '-bbbbbbbbbbbbbbbb-01' }), ...(options.stream && { Accept: 'text/event-stream' }), ...(options.key && { 'Idempotency-Key': options.key }), ...(body && { 'Content-Type': 'application/json' }),
       ...(token && { Authorization: 'Bearer ' + token }) },
     ...(body && { body: JSON.stringify(body) }),
   });
+  const trace = r.headers.get('x-onehook-trace-id');
+  if (stage === 'gamma') {
+    assert.ok(trace && /^[a-f0-9]{32}$/.test(trace) && trace !== fakeParent && !seen.has(trace), 'Missing or reused server trace ID');
+    seen.add(trace);
+    if (process.env.TEST_RESULTS) appendFileSync(join(process.env.TEST_RESULTS, 'gamma-traces.txt'), trace + '\n', { mode: 0o600 });
+    if (r.status !== status && !(options.checkFreeAllowance && r.status === 402)) {
+      console.error('Unexpected gamma response', { status: r.status, trace });
+    }
+  }
   if (options.checkFreeAllowance && r.status === 402) {
     assert.equal(r.headers.get('x-onehook-revision'), revision);
     const problem = await r.json();
@@ -58,13 +71,12 @@ async function request(path, status, body, token, options = {}) {
     return exhausted;
   }
   if (stage === 'gamma' && r.status >= 500 && r.status !== status && path === memberPath) {
-    const problem = await r.json().catch(() => null);
     const phase = r.headers.get('x-onehook-failure');
     // Never print a response body, prompt, pair ID, token or provider error.
     console.error('Member chat failure', {
       status: r.status,
       phase: phase && /^(?:plan|turn|context|match-context|tools|drafting|saving|delivery|entitlement|certificate-keys|output-(?:json|reply|context|tool))$/.test(phase) ? phase : 'unknown',
-      requestId: typeof problem?.requestId === 'string' && /^[a-f0-9-]{36}$/i.test(problem.requestId) ? problem.requestId : 'unknown',
+      trace,
     });
   }
   assert.equal(r.status, status, 'Unexpected response to ' + (options.method ?? (body ? 'POST' : 'GET')) + ' ' + path.split('/sessions/')[0]);

@@ -1,3 +1,4 @@
+import { recordError } from '../telemetry';
 import type { ChatSessionPlanPolicy } from '../contextConfig';
 import { ChatSessionLimitError, type PlaintextChatSessionStore, type StoredAttachmentRef } from '../plaintextChatSessionStore';
 import type { StoredAttachment, AttachmentStore } from '../attachmentStore';
@@ -19,7 +20,7 @@ async function makeRoom(store: PlaintextChatSessionStore, subject: string, polic
     await store.delete(subject, old.sessionId);
     evicted.push(old.sessionId);
   }
-  console.info('Replaced least recent chat sessions', { requestId, count: evicted.length });
+  console.info('Replaced least recent chat sessions', { count: evicted.length });
   return evicted;
 }
 
@@ -75,7 +76,7 @@ export async function saveTurn(
         if (keep) await files!.save(subject, stored, storedSession!.sessionId, storedSession!.expiresAt);
         else await files!.delete(subject, stored.record.attachmentId);
       } catch (error) {
-        console.error('Attachment finalize failed', { requestId, errorType: error instanceof Error ? error.name : 'UnknownError' });
+        recordError(error, 'attachment', 'degraded');
       }
     }
   }

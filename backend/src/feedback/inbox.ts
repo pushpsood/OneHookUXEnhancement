@@ -1,3 +1,4 @@
+import { recordError } from '../telemetry';
 import { createHash } from 'node:crypto';
 import type { ContainerClient } from '@azure/storage-blob';
 import { stableReference } from '../plaintextChatSessionStore';
@@ -89,7 +90,7 @@ export class FeedbackInbox implements FeedbackPort {
           // The conditional write is the commit point. Failed or interrupted
           // sends leave a durable, independently recoverable pending record.
           try { await this.queue.send(eventFor(path, pending.sealed), pending.due); }
-          catch { console.warn('Feedback queued for reconciliation'); }
+          catch (error) { recordError(error, undefined, 'degraded'); }
           return false;
         }
       } catch (error) { if (!conflicts(error)) throw error; }

@@ -169,7 +169,8 @@ test('an unknown single tier claim is treated as Must and logged as an error', (
     console.error = original;
   }
   assert.equal(logged.length, 1);
-  assert.match(String(logged[0]), /UnknownSubscriptionTier: token tier 'NOT_A_TIER' treated as Must/);
+  assert.match(String(logged[0]), /UnknownSubscriptionTier: defaulted to Must/);
+  assert.doesNotMatch(String(logged[0]), /NOT_A_TIER/);
 });
 
 test('Pro config: prices default to Rs 799 / Rs 5,999, the fake provider is refused in prod', () => {

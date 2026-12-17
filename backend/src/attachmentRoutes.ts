@@ -1,3 +1,4 @@
+import { recordError } from './telemetry';
 import { randomUUID } from 'node:crypto';
 import express, { type NextFunction, type Request, type Response, type Router } from 'express';
 import type { ContextualFeatureConfig } from './contextConfig';
@@ -107,6 +108,7 @@ export function registerAttachmentRoutes(router: Router, deps: AttachmentRouteDe
       try {
         entitlement = await planOf(req);
       } catch (error) {
+        recordError(error);
         if (error instanceof ProStoreUnavailableError) {
           res.status(503).json({ error: 'ATTACHMENTS_TEMPORARILY_UNAVAILABLE' });
           return;
@@ -132,6 +134,7 @@ export function registerAttachmentRoutes(router: Router, deps: AttachmentRouteDe
       try {
         await new Promise<void>((resolve, reject) => rawBody(req, res, (error?: unknown) => (error ? reject(error) : resolve())));
       } catch (error) {
+        recordError(error);
         const type = (error as { type?: string } | undefined)?.type;
         if (type === 'entity.too.large') {
           res.status(413).json({ error: 'ATTACHMENT_TOO_LARGE' });
@@ -203,6 +206,7 @@ export function registerAttachmentRoutes(router: Router, deps: AttachmentRouteDe
         attachments.queue.enqueue(subject, attachmentId, true);
         res.status(202).json({ attachment: toChatAttachment(record) });
       } catch (error) {
+        recordError(error);
         if (error instanceof MatchContextAccessError) {
           res.status(404).json({ error: 'MATCH_NOT_AVAILABLE' });
           return;
@@ -211,9 +215,6 @@ export function registerAttachmentRoutes(router: Router, deps: AttachmentRouteDe
           res.status(503).json({ error: 'CONTEXT_TEMPORARILY_UNAVAILABLE' });
           return;
         }
-        console.error('Attachment upload failed', {
-          errorType: error instanceof AttachmentUsageUnavailableError ? 'UsageUnavailable' : error instanceof Error ? error.name : 'UnknownError',
-        });
         res.status(503).json({ error: 'ATTACHMENTS_TEMPORARILY_UNAVAILABLE' });
       }
     },
@@ -239,11 +240,11 @@ export function registerAttachmentRoutes(router: Router, deps: AttachmentRouteDe
         if (attachments.queue.isAbandoned(found.record)) attachments.queue.enqueue(req.auth!.subject, attachmentId);
         res.json({ attachment: toChatAttachment(found.record) });
       } catch (error) {
+        recordError(error);
         if (error instanceof AttachmentAccessError) {
           res.status(404).json({ error: 'ATTACHMENT_NOT_FOUND' });
           return;
         }
-        console.error('Attachment read failed', { errorType: error instanceof Error ? error.name : 'UnknownError' });
         res.status(503).json({ error: 'ATTACHMENTS_TEMPORARILY_UNAVAILABLE' });
       }
     },
@@ -274,11 +275,11 @@ export function registerAttachmentRoutes(router: Router, deps: AttachmentRouteDe
           .set('Content-Security-Policy', "default-src 'none'; sandbox")
           .send(bytes);
       } catch (error) {
+        recordError(error);
         if (error instanceof AttachmentAccessError) {
           res.status(404).json({ error: 'ATTACHMENT_NOT_FOUND' });
           return;
         }
-        console.error('Attachment content read failed', { errorType: error instanceof Error ? error.name : 'UnknownError' });
         res.status(503).json({ error: 'ATTACHMENTS_TEMPORARILY_UNAVAILABLE' });
       }
     },

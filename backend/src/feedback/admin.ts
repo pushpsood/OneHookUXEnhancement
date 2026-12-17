@@ -44,7 +44,7 @@ export class TicketDesk implements AdminInbox {
       if (!row?.data.ticket || row.etag !== etag || row.data.ticket.status !== 'open') throw new ReviewProblem(409);
       const ticket = { ...row.data.ticket, status: 'resolved' };
       if (!await this.store.write(path, { ...row.data, ticket }, etag)) throw new ReviewProblem(409);
-      console.info('Admin resolved feedback', { actor, ticket: ticket.id });
+      console.info('Admin resolved feedback');
       return { tickets: [] };
     }
     const continuationToken = cursor === undefined ? undefined : this.decode('cursor', cursor).value;
@@ -65,7 +65,7 @@ export class TicketDesk implements AdminInbox {
       }));
       for (const item of batch) if (item) tickets.push(item);
     }
-    console.info('Admin reviewed feedback', { actor, count: tickets.length });
+    console.info('Admin reviewed feedback', { count: tickets.length });
     return { tickets, ...(value.continuationToken && { cursor: this.keys.seal('admin:cursor', { value: value.continuationToken }) }) };
   }
 }

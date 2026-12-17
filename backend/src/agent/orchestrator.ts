@@ -1,3 +1,4 @@
+import { recordError, span } from '../telemetry';
 import type { AiVisibleMatchContext, ContextualChatInput, MessageExcerpt } from '../contextTypes';
 import type { ChatSessionMessage } from '../plaintextChatSessionStore';
 import { buildContextualSystemPrompt, type ContextualModelResponse, type PromptAttachment } from '../contextPrompt';
@@ -62,9 +63,8 @@ export class OneHookAgent {
     const simple = !attachments.length && !excerpts.length && !input.contextRequestId;
     const permitted: ReadRegistry = Object.fromEntries(Object.entries(this.registry)
       .filter(([, tool]) => !tool.requiresPair || !!match));
-    const { agent, handoff, mission, reads: available, prior, result, step, instruction } =
-      await this.router.dispatch(context, history, permitted, simple, !!match);
-    console.info('Specialist route', { agent, handoff, direct: !!result });
+    const { mission, reads: available, prior, result, step, instruction } =
+      await span('agent.route', () => this.router.dispatch(context, history, permitted, simple, !!match));
     if (result) {
       const turns = result.turns ?? 0;
       const answer: ContextualModelResponse = { reply: result.reply, mood: result.mood ?? 'Happy' };
@@ -77,8 +77,8 @@ export class OneHookAgent {
     progress?.('context');
     const guided = instruction && !/\b(?:OneHook|product|matching|settings|account|subscription|Discover)\b/i.test(question)
       ? instruction : undefined;
-    const guide = guided ? '' : await this.product(step?.kind === 'product' && prior?.kind === 'product'
-      ? [history.at(-2)?.content, question].filter(Boolean).join(' ') : question);
+    const guide = guided ? '' : await span('product.search', () => this.product(step?.kind === 'product' && prior?.kind === 'product'
+      ? [history.at(-2)?.content, question].filter(Boolean).join(' ') : question));
     const { prompt, contextUsed } = buildContextualSystemPrompt(
       match, input, excerpts, recentTurns(history), guide, contextLimit, attachments,
     );
@@ -130,22 +130,22 @@ export class OneHookAgent {
           throw new MemberOutputError('tool');
         }
       }
-      answer = validateMemberAnswer(decision, contextLimit);
+      answer = await span('agent.validate', async () => validateMemberAnswer(decision, contextLimit));
     } catch (error) {
       // Regenerate only an unusable reply. Never replay a tool, change access
       // policy, echo a rejected completion or reset the turn's deadline.
       if (!(error instanceof MemberOutputError) || !['json', 'reply'].includes(error.reason) ||
           signal.aborted || budget.fallbackUsed) throw error;
       budget.fallbackUsed = true;
-      console.warn('Regenerating member reply', { reason: error.reason });
-      const repaired = await complete(system + observations +
+      recordError(error, undefined, 'degraded');
+      const repaired = await span('agent.repair', () => complete(system + observations +
         '\nReturn only a concise reply and an allowed mood. No tools, actions or additional context requests.',
-      { reads: [], answerOnly: true });
+      { reads: [], answerOnly: true }));
       if (isRead(repaired) || (repaired && typeof repaired === 'object' &&
         ('matchSuggestion' in repaired || 'contextRequest' in repaired || 'needsMoreContext' in repaired && repaired.needsMoreContext === true))) {
         throw new MemberOutputError('tool');
       }
-      answer = validateMemberAnswer(repaired, contextLimit);
+      answer = await span('agent.validate', async () => validateMemberAnswer(repaired, contextLimit));
     }
     // A local search is a client operation. An app retry ends the loop, even
     // when the selected messages did not contain the requested information.

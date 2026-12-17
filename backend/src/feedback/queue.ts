@@ -1,3 +1,4 @@
+import { span, traceparent } from '../telemetry';
 import { QueueClient } from '@azure/storage-queue';
 import type { TokenCredential } from "@azure/core-auth";
 import { stableReference } from '../plaintextChatSessionStore';
@@ -23,6 +24,22 @@ export function parseReview(raw: unknown): ReviewEvent {
   return { v: 1, ref: value.ref, rev: value.rev };
 }
 
+// Only internal storage queue messages may continue server-generated trace IDs.
+// Older pending events still use the original strict v1 payload.
+export function deliveryContext(message: unknown) {
+  let value = message;
+  if (typeof message === 'string' && message.length <= 512) {
+    try { value = JSON.parse(message); } catch { /* parseReview reports malformed messages */ }
+  }
+  if (value && typeof value === 'object' && 'traceparent' in value) {
+    const { traceparent: parent, ...event } = value;
+    if (typeof parent === 'string' && /^00-[a-f0-9]{32}-[a-f0-9]{16}-01$/.test(parent)) {
+      return { event, parent };
+    }
+  }
+  return { event: message, parent: undefined };
+}
+
 export class AzureReviewQueue implements ReviewQueue {
   private readonly client: QueueClient;
   constructor(account: string, credential: TokenCredential) {
@@ -31,9 +48,9 @@ export class AzureReviewQueue implements ReviewQueue {
       credential, { retryOptions: { maxTries: 1 } });
   }
   async send(job: ReviewEvent, due: number) {
-    await this.client.sendMessage(JSON.stringify(job), {
+    await span('feedback.enqueue', () => this.client.sendMessage(JSON.stringify({ ...job, traceparent: traceparent() }), {
       visibilityTimeout: Math.max(0, Math.ceil((due - Date.now()) / 1000)),
       abortSignal: AbortSignal.timeout(1800),
-    });
+    }));
   }
 }

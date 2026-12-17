@@ -26,6 +26,7 @@
     "@azure/data-tables": "^13.3.2",
     "@azure/functions": "4.17.1",
     "@azure/identity": "^4.13.1",
+    "@azure/monitor-ingestion": "1.2.0",
     "@azure/storage-blob": "^12.33.0",
     "@azure/storage-queue": "12.32.0",
     "@smithy/protocol-http": "5.6.2",

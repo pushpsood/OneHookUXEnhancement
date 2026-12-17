@@ -1,3 +1,4 @@
+import { recordError, span, type Tracer } from './telemetry';
 import { checkCompletion, isFilterError, unsafe, withheld } from './agent/guardrails';
 import { join } from 'node:path';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
@@ -20,6 +21,7 @@ import type { PublicChatMessage, PublicProductChatRequestContent } from './gener
  */
 export interface AppOptions {
   revision?: string;
+  tracer?: Tracer;
   corsAllowedOrigins: string[];
   contextualConfig: ContextualFeatureConfig;
   /** Absent: the member routes answer 404 (feature off) or 503 (on but not configured). */
@@ -45,6 +47,7 @@ type ChatRequestBody = Partial<PublicProductChatRequestContent>;
 export function createApp(options: AppOptions): Express {
   const { corsAllowedOrigins, contextualConfig, contextualServices, publicChat } = options;
   const app = express();
+  if (options.tracer && contextualConfig.stage === 'gamma') app.use(options.tracer.http);
   if (options.revision && /^[a-f0-9]{40}$/.test(options.revision)) {
     const revision = options.revision;
     app.use((_req, res, next) => {
@@ -57,7 +60,7 @@ export function createApp(options: AppOptions): Express {
       ? { origin: 'https://admin.onehook.club', methods: ['POST'] } : {
     ...(corsAllowedOrigins.length > 0 ? { origin: corsAllowedOrigins } : {}),
     // The attachment download names the file; the browser may read it.
-    exposedHeaders: ['Content-Disposition', 'Server-Timing'],
+    exposedHeaders: ['Content-Disposition', 'Server-Timing', 'X-OneHook-Trace-Id'],
   })));
   // JSON bodies are capped at 32 KB; the member chat turn at 256 KB, because its `ephemeralMessageContext`
   // carries up to 8 message certificates whose certified text is never refused for its length (it is
@@ -167,7 +170,7 @@ export function createApp(options: AppOptions): Express {
         return;
       }
       channel.progress('context');
-      const guide = await publicChat.productContextProvider(question);
+      const guide = await span('product.search', () => publicChat.productContextProvider(question));
       const optionalText = (value: unknown) => typeof value === 'string' ? value.trim().slice(0, 100) : undefined;
       const preferences = {
         gender: optionalText(userDemographics?.gender),
@@ -193,16 +196,16 @@ Ensure the output is strictly valid JSON.`;
       ];
 
       channel.progress('drafting');
-      const result = await publicChat.client.chat.completions.create({
+      const result = await span('model.call', () => publicChat.client.chat.completions.create({
         messages: apiMessages,
         model: publicChat.deployment,
         response_format: { type: "json_object" }, max_tokens: 550,
-      }, { maxRetries: 0, signal: AbortSignal.timeout(10000) });
+      }, { maxRetries: 0, signal: AbortSignal.timeout(10000) }));
 
       checkCompletion(result);
       const responseText = result.choices[0]?.message?.content;
       if (responseText) {
-          const { reply, mood } = parseContextualModelResponse(responseText);
+          const { reply, mood } = await span('model.decode', async () => parseContextualModelResponse(responseText));
           const verified = !unsafe(reply) && contradictsPlanRules(reply) ? planRules : reply;
           channel.success({ reply: verified, mood });
       } else {
@@ -211,16 +214,13 @@ Ensure the output is strictly valid JSON.`;
 
     } catch (error: any) {
       if (isFilterError(error) && channel) { channel.success({ reply: withheld, mood: 'Neutral' }); return; }
-      console.error('Chatbot error', {
-        errorType: error instanceof Error ? error.name : 'UnknownError',
-        status: typeof error?.status === 'number' ? error.status : undefined,
-      });
+      recordError(error);
 
       if (!channel) {
         res.status(500).json({ error: 'Invalid request.' });
         return;
       }
-      if (error.status) {
+      if (error?.status) {
         if (error.status === 429) {
           channel.failure(429, { error: 'The AI is currently handling too many requests. Please try again in a moment.' });
           return;
@@ -246,9 +246,7 @@ Ensure the output is strictly valid JSON.`;
 
   // Global Error Handler for uncaught exceptions and JSON parse errors
   app.use((err: any, req: Request, res: Response, next: NextFunction) => {
-    console.error('Unhandled request error', {
-      errorType: err instanceof Error ? err.name : 'UnknownError',
-    });
+    recordError(err);
 
     // express.json() rejects a body over its limit (32 KB; 256 KB for the chat turn) with type `entity.too.large`.
     if (err?.type === 'entity.too.large') {

@@ -1,3 +1,4 @@
+import { recordError } from './telemetry';
 import { createHash, createPublicKey, timingSafeEqual, verify, type KeyObject } from 'node:crypto';
 import {
   CertifiedMessageKind,
@@ -202,9 +203,7 @@ export class FetchedKeySource implements KeySource {
         }
         // Keep the keys we have; try again on the next miss or after the cache period.
         this.fetchedAt = this.now();
-        console.warn('Message certificate key refresh failed; keeping the cached keys', {
-          errorType: error instanceof Error ? error.name : 'UnknownError',
-        });
+        recordError(error, 'certificate', 'degraded');
       } finally {
         this.inflight = undefined;
       }
