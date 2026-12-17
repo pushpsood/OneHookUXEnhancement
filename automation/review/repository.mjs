@@ -10,24 +10,38 @@ export function repository(gh, azure, s, save, live) {
         b.base = base.sha;
         const files = await inspectSource(gh, b.base, c.scenario);
         // Only this explicit projection is visible to the code model.
-        const answer = await suggest(azure, {
+        const evidence = {
           scenario: c.scenario,
           finding: c.finding,
           symptom: c.symptom,
           reproduce: c.repro,
           expected: c.expected,
           files,
-        });
-        if (Array.isArray(answer?.needs) && answer.needs.length) {
-          s.needs = external(answer.needs);
-          return;
-        }
+        };
         let patch;
-        try {
-          patch = buildCandidate(c, files, answer);
-        } catch {
-          return;
+        for (let attempt = 0; attempt < 2 && !patch; attempt++) {
+          const answer = await suggest(
+            azure,
+            attempt === 0
+              ? evidence
+              : {
+                  ...evidence,
+                  correction:
+                    'The prior patch did not match the source or regression format. Use a minimal unique literal and one independent test. If uncertain, return no edits.',
+                },
+          );
+          if (Array.isArray(answer?.needs) && answer.needs.length) {
+            s.needs = external(answer.needs);
+            return;
+          }
+          if (Array.isArray(answer?.edits) && !answer.edits.length) return;
+          try {
+            patch = buildCandidate(c, files, answer);
+          } catch {
+            /* Retry malformed output once. No partial patch is published. */
+          }
         }
+        if (!patch) return;
         if (!(await live())) return;
         s.proposal = await commit(
           gh,

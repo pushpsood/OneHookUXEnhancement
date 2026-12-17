@@ -13,7 +13,7 @@ const repo = 'pushpsood/OneHookUXEnhancement';
 const org = 'https://dev.azure.com/onehookclub/OneHook';
 const pipeline = 1;
 export const pins = {
-  branch: 'refs/heads/codex/azure-feedback-events',
+  branch: 'refs/heads/codex/mr-feedback-tests',
   proof: '3cafb63d3ef8d15ad391ede7ca033e38c22d8dcd',
   clients: '4e6b69d4d5a91bf502abbf1cf8cff7d8427623e0',
 };
@@ -307,7 +307,6 @@ export async function adapters(cfg, s, save) {
     },
     async clients(sha) {
       const c = { id: 3, branch: pins.branch, sha: pins.clients };
-      if (!c) return false;
       const build = (await runs(c.id, c.sha)).find(
         (x) =>
           x.sourceBranch === c.branch &&

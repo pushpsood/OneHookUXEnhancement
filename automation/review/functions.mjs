@@ -114,7 +114,7 @@ app.http('inspectReview', {
             "'",
         });
         await ado(
-          'wit/workitems/$Issue?validateOnly=true&suppressNotifications=true',
+          'wit/workitems/$Issue?validateOnly=true',
           'POST',
           Object.entries({
             'System.AreaPath': area,
