@@ -96,7 +96,7 @@ test('a client context retry cannot trigger a second search or bypass the histor
   assert.equal((await agent.run({ ...turn('question', 'pair'), match: { ...pair, messageHistoryAllowed: false } })).answer.contextRequest, undefined);
 });
 
-function fixture() {
+function fixture(canSaveDiscover = true) {
   const container = new MemoryContainer();
   const sessionStore = new PlaintextChatSessionStore(container.asContainer());
   const counts = { quota: 0, calls: 0, writes: 0 };
@@ -116,7 +116,7 @@ function fixture() {
   };
   const agent = new OneHookAgent({ complete: async () => { counts.calls++; return propose; } }, async () => '');
   const send = (requestId: string, sessionId?: string, message = 'Find me someone who hikes', persist = true) =>
-    runTurn(config, services, agent, { subject: 'tester', memberToken: 'token', retryable: true, requestId, plan: 'FREE',
+    runTurn(config, services, agent, { subject: 'tester', memberToken: 'token', retryable: true, requestId, plan: 'FREE', canSaveDiscover,
       input: parseContextualChatInput({ message, sessionOptions: { persist, sessionId } }, 4000) });
   return { counts, send, sessionStore, container, services };
 }
@@ -125,7 +125,7 @@ test('plan questions use verified information and never a model-generated checko
   const { send, counts } = fixture();
   for (const question of ['What is my plan?', 'Does Super include Mr.OneHook Pro?', 'How do I buy Pro?',
     'Which membership lets me save for Discover?', 'Can I buy Mr OneHook Pro separately?',
-    'Does Infinity include Pro?', 'Do I need Pro to save for Discover?', 'Does Pro unlock Discover on web?']) {
+    'Why can’t I save for Discover?', 'Does Infinity include Pro?', 'Do I need Pro to save for Discover?', 'Does Pro unlock Discover on web?']) {
     const result = await send(randomUUID(), undefined, question, false);
     assert.equal(result.nextStep?.kind, 'plans', question);
     assert.match(result.reply, /Super or Infinity/);
@@ -175,6 +175,21 @@ test('a standalone Pro subscription never grants Discover saves and a paid membe
   assert.equal(second.nextStep?.kind, 'discoverMembership');
   assert.match(second.reply, /separate Pro subscription/);
   assert.doesNotMatch(second.reply, /saved your|Upgrade to Super/);
+});
+
+test('typed save after browsing rechecks membership with the same topics, never authorizes a write', async () => {
+  for (const paid of [false, true]) {
+    const { send, counts } = fixture(paid);
+    const id = randomUUID();
+    await send(id, undefined, 'Find me someone who enjoys ice cream');
+    await send(randomUUID(), id, 'Just browse');
+    const reply = await send(randomUUID(), id, 'Save for Discover');
+    assert.deepEqual(reply.nextStep?.topics, ['ice cream']);
+    assert.equal(reply.nextStep?.kind, paid ? 'discover' : 'browse');
+    assert.equal(!!reply.nextStep?.code, paid);
+    if (!paid) assert.match(reply.reply, /Saving for Discover requires Super or Infinity/);
+    assert.deepEqual([counts.writes, counts.calls], [0, 0]);
+  }
 });
 
 test('personal interest reuse needs an explicit review, never overwrites on unsupported or negative requests', async () => {

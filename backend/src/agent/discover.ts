@@ -76,7 +76,10 @@ export async function reviewInterests(
     if (text.toLowerCase() === 'just ' + other.join(', ') || /^(?:replace|instead|second|the latter|just the new one)$/i.test(text)) return ready(other, true);
     if (/^(?:first|original|keep it)$/i.test(text)) return ready(prior, true);
   }
-  if (!raw && /^(?:save|confirm|yes|go ahead|save it|apply)$/i.test(text)) {
+  if (!raw && /^(?:save(?: it| (?:it )?for discover)?|confirm|yes|go ahead|apply)$/i.test(text)) {
+    // A typed save can request another preview with the latest membership.
+    // Only the issued confirmation command can commit a preference.
+    if (previous?.kind === 'browse' && prior.length && /^save\b/i.test(text)) return ready(prior, true);
     return { guidance: previous?.code ? 'Use Save for Discover to confirm this exact preference. Nothing has changed yet.'
       : 'Which interests should I use? Discover is unchanged.', step: previous!, usedHistory: true };
   }

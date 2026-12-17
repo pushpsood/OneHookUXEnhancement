@@ -6,7 +6,7 @@ const included = SUBSCRIPTION_TIERS.filter(tier => tier.includesMrOneHookPro).ma
 const pro = included + ' includes Mr OneHook Pro. A separate Pro subscription upgrades chat only.';
 const saveRule = 'Saving for Discover requires ' + saving + '.';
 export const discoverDenied = 'I couldn’t save these interests. ' + saveRule + ' ' + pro;
-export const browseRules = 'You can browse once in the mobile app without saving. ' + saveRule + ' ' + pro;
+export const browseRules = 'You can browse once in the mobile app without saving. Web browsing requires Infinity. ' + saveRule + ' ' + pro;
 export const planRules = 'Super does not include Pro. ' + pro + ' ' + saveRule +
   ' Browsing profiles on the web requires Infinity. In the mobile apps you can browse without saving.';
 
@@ -21,9 +21,11 @@ export function planAnswer(question: string): string | undefined {
   const specific = /\b(?:mr\.?\s*onehook pro|onehook pro|onehook (?:membership|subscription|plans?))\b/i.test(q);
   const feature = /\b(?:pro|super|infinity|discover|matching|files?|attachments?|saved chats?|messages?|chat limit|onehook)\b/i.test(q);
   const billing = /\b(?:subscription|membership|plans?|upgrad\w*|price|cost|pay|paid|free|buy|purchas\w*|subscrib\w*|include[ds]?|unlock\w*|separate(?:ly)?|standalone)\b/i.test(q);
+  const discoverAccess = /^(?:why|how|can|do|which|what)\b/i.test(q)
+    && /\b(?:sav(?:e|ing) (?:[\w ]{0,40})?(?:for|in|to) discover|(?:browse|use|access) discover (?:on (?:the )?web|in (?:a )?browser))\b/i.test(q);
   const proAccess = /\bpro\b/i.test(q) && /\b(?:need|unlock|require)\w*\b/i.test(q) && /\b(?:discover|attachments?|files?|chat|matching)\b/i.test(q);
   const comparison = /\b(?:super|infinity)\b/i.test(q) && /\b(?:pro|super vs|infinity vs|discover|mr\.?\s*onehook)\b/i.test(q);
-  if (!(specific || proAccess || comparison || (feature && billing))) return;
+  if (!(specific || discoverAccess || proAccess || comparison || (feature && billing))) return;
   if (!/^(?:can|do|does|is|are|what|which|why|how|where|when|will|would|should|could|tell me|compare|explain|buy|upgrade|subscribe|show me|i (?:want|need|have)|mr\.?\s*onehook pro|onehook (?:pro|plans?|membership)|super vs|infinity vs)\b/i.test(q)) return;
   if (/\b(?:refund|cancel|charg\w*|renew\w*|receipt|payment failed|pause)\b/i.test(q)) return;
   if (!specific && !comparison && !/\b(?:super|infinity|onehook|discover|matching|pro|saved chats?)\b/i.test(q)) return;
