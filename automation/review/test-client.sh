@@ -6,7 +6,7 @@ cd "$AGENT_TEMPDIRECTORY"
 if [[ "$1" == prepare ]]; then
   echo "232db2a7f3f6b9e938fafa4fe8c5e3ee454f61e17b3bd8717091b4bafb32fd2c  $CHECKS" | shasum -a 256 -c -
   tar -xzf "$CHECKS"
-  if [[ "$SYSTEM_JOBNAME" == Web ]]; then
+  if [[ "$2" == Web ]]; then
     mkdir web
     curl -fsSL --retry 3 https://codeload.github.com/pushpsood/OneHookClient/tar.gz/f2de95e0ad88c3732df8303c80966f8128b59b7b | tar -xz --strip-components=1 -C web
     cp checks/web-check.mjs web/scripts/verify.mjs
@@ -18,7 +18,7 @@ if [[ "$1" == prepare ]]; then
   echo "28518cfb20f3e106769abfce6c04c6aad273f07732fc3f4ec6a477e2d126c5a3  mobile.tar.gz" | shasum -a 256 -c -
   tar -xzf mobile.tar.gz
   node scripts/sync-api-specs.mjs --ensure
-  if [[ "$SYSTEM_JOBNAME" == iOS ]]; then
+  if [[ "$2" == iOS ]]; then
     cp checks/ios-check.swift ios/OneHookTests/Features/MrOneHook/MrOneHookGammaTests.swift
     cd ios
     xcodebuild -version
@@ -34,8 +34,9 @@ if [[ "$1" == prepare ]]; then
   fi
   exit
 fi
-[[ "$1" == run && -s "$ONEHOOK_GAMMA_TEST_FILE" ]]
-case "$SYSTEM_JOBNAME" in
+[[ "$1" == run && -s "$ONEHOOK_GAMMA_TEST_FILE" ]] || { echo "Missing ephemeral gamma fixture"; exit 1; }
+echo "Running $2 verification"
+case "$2" in
   Web) cd web && node scripts/verify.mjs ;;
   Android)
     export JAVA_HOME="$JAVA_HOME_21_X64"

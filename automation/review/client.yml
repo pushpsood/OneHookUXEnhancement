@@ -35,7 +35,7 @@ jobs:
             name: second
             inputs:
               secureFile: oh-clients-f3e54a9-ab
-        - bash: bash automation/review/test-client.sh prepare
+        - bash: bash automation/review/test-client.sh prepare ${{ platform }}
           displayName: Prepare pinned client sources and test code
           env:
             CHECKS: $(tests.secureFilePath)
@@ -49,7 +49,7 @@ jobs:
             GAMMA_ACCOUNT: $(GAMMA_ACCOUNT)
             GAMMA_LOGIN: $(GAMMA_LOGIN)
             EXPECT_REVISION: ${{ parameters.revision }}
-        - bash: bash automation/review/test-client.sh run
+        - bash: bash automation/review/test-client.sh run ${{ platform }}
           displayName: Verify ${{ platform }} Discover refinement
           env:
             EXPECT_REVISION: ${{ parameters.revision }}
