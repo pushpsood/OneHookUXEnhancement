@@ -57,6 +57,16 @@ async function request(path, status, body, token, options = {}) {
     assert.equal(problem.remainingMessages, 0);
     return exhausted;
   }
+  if (stage === 'gamma' && r.status >= 500 && r.status !== status && path === memberPath) {
+    const problem = await r.json().catch(() => null);
+    const phase = r.headers.get('x-onehook-failure');
+    // Never print a response body, prompt, pair ID, token or provider error.
+    console.error('Member chat failure', {
+      status: r.status,
+      phase: phase && /^(?:plan|turn|context|match-context|tools|drafting|saving|delivery|entitlement|certificate-keys|output-(?:json|reply|context|tool))$/.test(phase) ? phase : 'unknown',
+      requestId: typeof problem?.requestId === 'string' && /^[a-f0-9-]{36}$/i.test(problem.requestId) ? problem.requestId : 'unknown',
+    });
+  }
   assert.equal(r.status, status, 'Unexpected response to ' + (options.method ?? (body ? 'POST' : 'GET')) + ' ' + path.split('/sessions/')[0]);
   assert.equal(r.headers.get('x-onehook-revision'), revision, 'Wrong release served');
   if (options.stream) {
@@ -256,7 +266,14 @@ test('live release verification', { timeout: 300_000 }, async t => {
     }
   });
   await t.test('AI drafts a reply for the test pair without writing a preference', async () => {
-    const answer = await say('Draft one short, respectful invitation to coffee. Use only the details in this question.', { matchId: pair });
-    assert.ok(answer.contextUsed.match && /coffee/i.test(answer.reply) && !answer.matchSuggestion && !answer.session);
+    // Independent turns, not retries. Any failure fails the release.
+    const ids = new Set();
+    for (let sample = 0; sample < 3; sample++) {
+      const answer = await say('Draft one short, respectful invitation to coffee. Use only the details in this question.', { matchId: pair });
+      assert.ok(answer.contextUsed.match && /coffee/i.test(answer.reply) && !answer.matchSuggestion && !answer.session);
+      assert.ok(['Happy', 'Neutral', 'Thinking', 'Sad', 'Excited'].includes(answer.mood));
+      assert.ok(answer.requestId && !ids.has(answer.requestId));
+      ids.add(answer.requestId);
+    }
   });
 });

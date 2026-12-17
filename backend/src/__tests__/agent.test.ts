@@ -277,6 +277,22 @@ test('concurrent duplicates claim a turn once, including non-persisted answers',
   assert.deepEqual(counts, { quota: 2, calls: 1, writes: 0 });
 });
 
+test('regenerating a member answer consumes one allowance, saves once and replays without writes', async () => {
+  const { counts, services, sessionStore } = fixture();
+  const agent = new OneHookAgent({ complete: async () => ++counts.calls === 1 ? '{}' : plain }, async () => '');
+  const requestId = randomUUID();
+  const submit = () => runTurn(config, services, agent, {
+    subject: 'tester', memberToken: 'token', retryable: true, requestId, plan: 'FREE',
+    input: parseContextualChatInput({ message: 'Draft a short invitation to coffee.', matchId: 'pair', sessionOptions: { persist: true } }, 4000),
+  });
+  const first = await submit();
+  assert.equal(first.reply, 'Try a walk');
+  assert.ok(first.contextUsed.match && !first.matchSuggestion);
+  assert.equal((await submit()).reply, first.reply);
+  assert.equal((await sessionStore.get('tester', requestId))?.messages.length, 2);
+  assert.deepEqual(counts, { quota: 1, calls: 2, writes: 0 });
+});
+
 test('a quota refusal cancels the claim so the same key is retryable', async () => {
   const { send, services, counts } = fixture();
   const id = randomUUID();

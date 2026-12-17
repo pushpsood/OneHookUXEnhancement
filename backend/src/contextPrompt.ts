@@ -10,7 +10,7 @@ import type { ChatSessionMessage } from './plaintextChatSessionStore';
 import { sanitizeMatchSuggestion, type MatchSuggestion } from './matchingSuggestionClient';
 import { visibleProfilesForPair } from './oneHookDataClient';
 
-const ALLOWED_MOODS = new Set<Mood>(['Happy', 'Neutral', 'Thinking', 'Sad', 'Excited']);
+export const modelMoods: readonly Mood[] = ['Happy', 'Neutral', 'Thinking', 'Sad', 'Excited'];
 
 export type { ContextUsed };
 
@@ -141,13 +141,9 @@ export function validateModelResponse(parsed: unknown, maxContextRequestMessages
   if (typeof record.reply !== 'string' || record.reply.trim().length === 0 || record.reply.length > 8000) {
     throw new Error('Invalid model reply');
   }
-  if (typeof record.mood !== 'string' || !ALLOWED_MOODS.has(record.mood as Mood)) {
-    throw new Error('Invalid model mood');
-  }
-  const response: ContextualModelResponse = {
-    reply: record.reply.trim(),
-    mood: record.mood as Mood,
-  };
+  const mood = modelMoods.find(mood => mood === record.mood);
+  if (!mood) throw new Error('Invalid model mood');
+  const response: ContextualModelResponse = { reply: record.reply.trim(), mood };
   // An unusable suggestion is dropped, never fatal: the reply is still valid.
   const suggestion = record.needsMoreContext === true ? null : sanitizeMatchSuggestion(record.matchSuggestion);
   if (suggestion) response.matchSuggestion = suggestion;

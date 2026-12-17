@@ -2,8 +2,9 @@
 
 This repository is the backend of **Mr OneHook**, the OneHook chat assistant. It is a Node.js/Express
 service (`backend/`) on **Azure App Service** that answers with an **Azure OpenAI** chat deployment
-(Terraform deploys `gpt-4o` model version `2024-11-20`; the backend calls it with API version
-`2024-02-15-preview` and JSON response format). Infrastructure is **Terraform** (`infra/`), deployed per
+(`gpt-4o` version `2024-11-20`). Member turns use a strict JSON schema with Azure API version
+`2024-10-21`. Public chat uses JSON mode with `2024-02-15-preview`. Infrastructure is
+**Terraform** (`infra/`), deployed per
 stage by **[Azure Pipelines](docs/azure-pipelines.md)** using workload identity federation.
 GitHub hosts the source. CI tests the release before and after deploying to gamma. Production access remains disabled.
 
@@ -966,6 +967,18 @@ deploy the corrected revision. Review any Terraform differences separately. A re
 requires operator review and is blocked by the deployment script.
 
 ## Monitoring & Logging
+
+For a failed gamma member turn, check the live test report for the HTTP status, request ID
+and `X-OneHook-Failure` phase. A successful upstream HTTP status alone cannot show whether
+the model returned a usable answer. The phase identifies a failed dependency or output check
+without logging the prompt, the draft or the member's identity.
+
+Member chat validates each model decision before using it. An unrecognized mood defaults
+to `Neutral`. The agent can regenerate an unreadable draft once within the same 12-second
+model deadline. Regeneration and provider failover share a single recovery attempt. Neither
+path reruns the member request, tool reads, preference writes or quota accounting. A refusal
+or a rejected action never triggers regeneration. The live gamma check sends three independent
+draft requests and fails if any one fails.
 
 ### App Service Logs
 

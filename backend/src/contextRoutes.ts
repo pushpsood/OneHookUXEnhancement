@@ -18,7 +18,8 @@ import { createPrincipalRateLimiter, pathParam, idempotencyKeyOf, requestIdFor, 
 import { gammaDiscoveryReview } from './agent/discoveryReview';
 import { CityForecast } from './knowledge/forecast';
 import { OneHookAgent } from './agent/orchestrator';
-import { turnChannel } from './agent/channel';
+import { turnChannel, type Progress } from './agent/channel';
+import { MemberOutputError } from './agent/memberOutput';
 import { AzureChatModel, type ChatModel } from './agent/model';
 import { runTurn, type TurnServices } from './agent/runTurn';
 import { TurnConflict } from './agent/turnJournal';
@@ -125,14 +126,18 @@ export function createContextualRouter(
         return;
       }
       const channel = turnChannel(req, res);
+      let phase: 'plan' | 'turn' | 'delivery' | Parameters<Progress>[0] = 'plan';
+      const progress: Progress = step => { phase = step; channel.progress(step); };
       try {
         const { plan } = await planOf(req);
+        phase = 'turn';
         const result = await runTurn(config, turnServices, agent, {
           // Profile search and saving use membership, independently of chat Pro.
           canSaveDiscover: isPaidSubscriptionTier(req.auth!.membership),
-          progress: channel.progress, subject: req.auth!.subject, requestId, plan, input, retryable: !!idempotencyKeyOf(req),
+          progress, subject: req.auth!.subject, requestId, plan, input, retryable: !!idempotencyKeyOf(req),
           memberToken: (req.headers.authorization ?? '').slice('Bearer '.length).trim(),
         });
+        phase = 'delivery';
         if (!result.needsMoreContext) Object.assign(result, feedbackFields(services.feedback, req.auth!.subject, {
           requestId, question: input.message, reply: result.reply, connected: !!input.matchId,
           privateContext: !!input.attachmentIds.length || !!input.contextRequestId || !!input.ephemeralMessageContext,
@@ -140,6 +145,12 @@ export function createContextualRouter(
         }));
         channel.success(result);
       } catch (error: unknown) {
+        // Fixed labels only. An SDK error message can include the prompt.
+        const failure = error instanceof MemberOutputError ? 'output-' + error.reason
+          : error instanceof MatchContextUnavailableError ? 'match-context'
+          : error instanceof QuotaUnavailableError || error instanceof ProStoreUnavailableError ? 'entitlement'
+          : error instanceof MessageCertificateKeysUnavailableError ? 'certificate-keys' : phase;
+        if (config.stage === 'gamma' && !res.headersSent) res.set('X-OneHook-Failure', failure);
         if (error instanceof TurnConflict) {
           channel.failure(409, { error: error.code, requestId });
           return;
@@ -177,6 +188,7 @@ export function createContextualRouter(
           return;
         }
         if (error instanceof MatchContextUnavailableError) {
+          console.error('Member context unavailable', { requestId, failure });
           channel.failure(503, { error: 'CONTEXT_TEMPORARILY_UNAVAILABLE', requestId });
           return;
         }
@@ -188,8 +200,7 @@ export function createContextualRouter(
           return;
         }
         console.error('Contextual chat request failed', {
-          requestId,
-          errorType: error instanceof Error ? error.name : 'UnknownError',
+          requestId, failure, ...(Number.isInteger(status) && status >= 400 && status <= 599 && { upstreamStatus: status }),
         });
         channel.failure(503, { error: 'CONTEXT_TEMPORARILY_UNAVAILABLE', requestId });
       }
