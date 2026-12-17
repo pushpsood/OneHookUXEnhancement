@@ -1,0 +1,46 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { BlobServiceClient } from '@azure/storage-blob';
+import { BlobInbox, FeedbackInbox } from '../../feedback/inbox';
+import { receiptKey } from '../../feedback/receipt';
+import { restoredFeedback } from '../../feedback/turn';
+import { PlaintextChatSessionStore } from '../../plaintextChatSessionStore';
+
+test('Azurite: restored vote survives chat deletion, two restarted workers create one sanitized ticket, erasure wins', async () => {
+  const container = BlobServiceClient.fromConnectionString(process.env.AZURITE_CONNECTION_STRING!).getContainerClient('review' + Date.now());
+  await container.create();
+  const sessionStore = new PlaintextChatSessionStore(container);
+  const subject = randomUUID(), exchangeId = randomUUID();
+  await sessionStore.appendExchange({ subject, exchangeId, userMessage: 'Find me a match', assistantMessage: 'What do you like?',
+    assistantMood: 'Neutral', policy: { maxSessions: 1, maxMessages: 10, retentionDays: 1 } });
+  const session = await sessionStore.get(subject, exchangeId);
+  assert.ok(session);
+  let count = 0;
+  const make = async () => new FeedbackInbox(new BlobInbox(container), await receiptKey(container), {
+    review: async input => {
+      count++;
+      assert.equal(input.prompt, 'Find me a match');
+      assert.equal(input.detail, 'synthetic review');
+      return 'confusing';
+    },
+  });
+  const inbox = await make();
+  const token = restoredFeedback(inbox, subject, false, session.messages, 1);
+  const vote = { ...token, helpful: false, detail: 'synthetic review' };
+  await Promise.all(Array.from({ length: 12 }, () => inbox.submit(subject, vote)));
+  await sessionStore.delete(subject, exchangeId);
+  assert.ok(!await sessionStore.get(subject, exchangeId));
+  const replicas = await Promise.all([make(), make()]);
+  await Promise.all(replicas.map(worker => worker.drain()));
+  assert.equal(count, 1);
+  const rows = [];
+  for await (const blob of container.listBlobsFlat({ prefix: 'feedback/' })) {
+    rows.push((await new BlobInbox(container).read(blob.name))!.data);
+  }
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]?.ticket?.finding, 'confusing');
+  assert.doesNotMatch(JSON.stringify(rows), /synthetic review|Find me a match|sealed/);
+  await sessionStore.eraseUser(subject);
+  for await (const _ of container.listBlobsFlat({ prefix: 'feedback/' })) assert.fail('retained after account erasure');
+});

@@ -1,3 +1,4 @@
+import { startFeedback } from './feedback/runtime';
 import { AzureChatModel, ModelRouter } from './agent/model';
 import { MemberMemory } from './agent/memory';
 import { ActionStore } from './agent/actions';
@@ -223,6 +224,7 @@ if (contextualConfig.ready && blobServiceClient) {
     client,
     deployment,
     model: memberModel,
+    ...(contextualConfig.stage === 'gamma' && { feedback: startFeedback(sessionContainer, memberModel) }),
     dataClient,
     ...(proService ? { pro: proService } : {}),
     ...(attachments ? { attachments } : {}),

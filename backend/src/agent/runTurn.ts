@@ -1,3 +1,4 @@
+import type { FeedbackPort } from '../feedback/inbox';
 import type { ContextualFeatureConfig } from '../contextConfig';
 import type { ContextualChatInput } from '../contextTypes';
 import type { MrOneHookPlan, ProductConnectionChatResponseContent as Answer } from '../generated/mrOneHookModels';
@@ -23,6 +24,7 @@ import { Refusal, turnContext, type AttachmentServices } from './turnContext';
 import { saveTurn } from './turnStorage';
 
 export interface TurnServices {
+  feedback?: FeedbackPort;
   chatQuota?: ChatQuota;
   dataClient: Pick<OneHookDataClient, 'getAiVisibleMatch'>;
   sessionStore: PlaintextChatSessionStore;

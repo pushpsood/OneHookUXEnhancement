@@ -1,3 +1,4 @@
+import { restoredFeedback } from '../feedback/turn';
 import type { ContextualChatInput } from '../contextTypes';
 import type { MrOneHookPlan } from '../generated/mrOneHookModels';
 import type { ChatSession } from '../plaintextChatSessionStore';
@@ -10,7 +11,7 @@ import { Refusal } from './turnContext';
 // appending a session turn, evicting chat history or charging the daily quota.
 export async function memberControl(
   input: ContextualChatInput, subject: string, plan: MrOneHookPlan, session: ChatSession | undefined,
-  services: Pick<TurnServices, 'memory' | 'actions' | 'suggestionRecorder' | 'reviewDiscovery'>, memberToken?: string,
+  services: Pick<TurnServices, 'feedback' | 'memory' | 'actions' | 'suggestionRecorder' | 'reviewDiscovery'>, memberToken?: string,
 ): Promise<string | undefined> {
   if (input.contextRequestId || input.attachmentIds.length) return;
   const message = input.message;
@@ -18,6 +19,12 @@ export async function memberControl(
   if (rating) {
     const last = session?.messages.at(-1);
     if (!last?.exchangeId || last.role !== 'assistant') return 'Open a saved chat to rate its latest reply.';
+    if (services.feedback && session) {
+      const token = restoredFeedback(services.feedback, subject, !!session.matchId, session.messages, session.messages.length - 1);
+      if (!token.feedbackToken) throw new Refusal(503, 'FEEDBACK_UNAVAILABLE');
+      await services.feedback.submit(subject, { ...token, helpful: rating[1]!.toLowerCase() === 'helpful' });
+      return 'Thank you for the feedback.';
+    }
     if (!services.actions) throw new Refusal(503, 'ACTIONS_NOT_CONFIGURED');
     const accepted = await services.actions.rate(subject, last.exchangeId, rating[1]!.toLowerCase() === 'helpful');
     return accepted ? 'Thank you for the feedback.' : 'You already rated that reply recently.';

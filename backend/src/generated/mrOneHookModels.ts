@@ -18,6 +18,7 @@ export const OPERATIONS = [
   { operationId: "ProductConnectionChat", method: "POST", path: "/api/member/product-connection-chat" },
   { operationId: "PublicProductChat", method: "POST", path: "/api/public/product-chat" },
   { operationId: "PurchaseMrOneHookPro", method: "POST", path: "/api/member/mr-onehook-pro/subscription" },
+  { operationId: "SubmitChatFeedback", method: "POST", path: "/api/member/product-connection-chat/feedback" },
   { operationId: "UpdateMrOneHookProAutoRenew", method: "PUT", path: "/api/member/mr-onehook-pro/subscription/auto-renew" },
   { operationId: "UploadChatAttachment", method: "POST", path: "/api/member/product-connection-chat/attachments" },
 ] as const;
@@ -117,6 +118,8 @@ export interface ChatSessionLimitReachedErrorResponseContent {
 }
 
 export interface ChatSessionMessage {
+  /** Optional opaque member-bound proof for rating an assistant reply. */
+  feedbackToken?: string;
   nextStep?: ChatNextStep;
   role: ChatSessionRole;
   content: string;
@@ -442,6 +445,8 @@ export interface ProductConnectionChatRequestContent {
 }
 
 export interface ProductConnectionChatResponseContent {
+  /** Optional opaque member-bound proof for rating an assistant reply. */
+  feedbackToken?: string;
   nextStep?: ChatNextStep;
   /** 1 to 8000 characters. */
   reply: string;
@@ -534,6 +539,16 @@ export interface SessionOptions {
    * (see `evictedSessionIds`).
    */
   replaceLeastRecent?: boolean;
+}
+
+export interface SubmitChatFeedbackRequestContent {
+  feedbackToken: string;
+  helpful: boolean;
+  detail?: string;
+}
+
+export interface SubmitChatFeedbackResponseContent {
+  accepted: boolean;
 }
 
 export type SuggestionStatus = "RECORDED" | "PREMIUM_REQUIRED" | "MATCHING_OFF" | "UNAVAILABLE";

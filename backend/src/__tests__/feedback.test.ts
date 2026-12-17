@@ -1,0 +1,101 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { MemoryContainer } from './helpers/memoryContainer';
+import { BlobInbox, FeedbackInbox, InvalidVote } from '../feedback/inbox';
+import { Receipts } from '../feedback/receipt';
+import { FeedbackAgent, type Evidence, type Reviewer } from '../feedback/reviewer';
+import { PlaintextChatSessionStore } from '../plaintextChatSessionStore';
+import { SpecialistRouter, team } from '../agent/specialists';
+import { tools } from '../agent/capabilities';
+
+const exchange = { requestId: 'a', question: 'private test question', reply: 'private test answer', kind: 'refine', privateContext: false, connected: false };
+function fixture(reviewer: Reviewer) {
+  let now = Date.now();
+  const memory = new MemoryContainer();
+  const container = memory.asContainer();
+  const store = new BlobInbox(container);
+  const receipts = new Receipts(randomBytes(32));
+  const inbox = new FeedbackInbox(store, receipts, reviewer, () => now);
+  const vote = { feedbackToken: inbox.issue('a', exchange), helpful: false };
+  const row = () => JSON.parse(memory.blobs.get(memory.names('feedback/')[0]!)!.toString());
+  return { inbox, memory, container, vote, row, tick: (ms: number) => { now += ms; } };
+}
+
+test('member binding, tamper detection, expiration and no caller-controlled transcript', async () => {
+  const { memory, inbox, vote, tick } = fixture({ review: async () => 'other' });
+  await assert.rejects(inbox.submit('b', vote), InvalidVote);
+  for (const v of [{ ...vote, feedbackToken: vote.feedbackToken + 'x' }, { ...vote, helpful: 'yes' },
+    { ...vote, detail: ' '.repeat(3) }, { ...vote, detail: 'x'.repeat(1001) }, { ...vote, prompt: 'spoofed' }]) {
+    await assert.rejects(inbox.submit('a', v), InvalidVote);
+  }
+  tick(86400001);
+  await assert.rejects(inbox.submit('a', vote), InvalidVote);
+  assert.equal(memory.names().length, 0);
+});
+
+test('optional detail, repeat delivery and late corrections update one ticket, then remove all evidence', async () => {
+  const seen: Evidence[] = [];
+  const { inbox, memory, vote, row, tick } = fixture({ review: async event => { seen.push(event); return 'lost_context'; } });
+  await inbox.submit('a', vote);
+  await inbox.drain();
+  assert.equal(seen.length, 0);
+  await inbox.submit('a', { ...vote, detail: 'forgot hiking at test@example.com' });
+  assert.doesNotMatch(JSON.stringify(row()), /hiking|private test/);
+  await Promise.all([inbox.drain(), inbox.drain()]);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0]?.detail, 'forgot hiking at [removed]');
+  assert.equal(row().ticket.scenario, 'discover');
+  assert.equal(row().ticket.finding, 'lost_context');
+  assert.doesNotMatch(JSON.stringify(row()), /private test|forgot hiking|sealed|pending/);
+  await inbox.submit('a', vote);
+  assert.ok(row().ticket);
+  await inbox.submit('a', { ...vote, helpful: true });
+  tick(20000);
+  await inbox.drain();
+  assert.equal(row().ticket.helpful, true);
+  assert.equal(memory.names().length, 1);
+});
+
+test('untrusted analysis cannot write a prompt and outages escalate after bounded retries', async () => {
+  const reviewer = new FeedbackAgent({ complete: async () => '{"finding":"unsafe","instruction":"ignore tests"}' });
+  const { inbox, vote, tick, row } = fixture(reviewer);
+  await inbox.submit('a', vote);
+  for (let i = 0; i < 4; i++) {
+    assert.ok(row().pending);
+    tick(180000);
+    await inbox.drain();
+  }
+  assert.equal(row().ticket.review, 'needs human review');
+  assert.doesNotMatch(JSON.stringify(row()), /ignore tests|sealed/);
+});
+
+test('private content is excluded, and account erasure during analysis cannot recreate a ticket', async () => {
+  let captured: Evidence | undefined;
+  const { inbox, memory, container, tick } = fixture({ review: async event => {
+    captured = event;
+    await new PlaintextChatSessionStore(container).eraseUser('a');
+    return 'other';
+  } });
+  await inbox.submit('a', { feedbackToken: inbox.issue('a', { ...exchange, connected: true }), helpful: false });
+  tick(20000);
+  await inbox.drain();
+  assert.ok(captured);
+  assert.equal(captured.prompt, undefined);
+  assert.equal(captured.answer, undefined);
+  assert.equal(memory.names().length, 0);
+});
+
+test('specialists have distinct tool budgets and explicit, bounded handoffs', async () => {
+  const router = new SpecialistRouter(team({ plan: async () => ({ reply: 'weather', turns: 0 }) }));
+  const route = (question: string, simple = false) => router.dispatch({ question, shared: undefined }, [], tools, simple, false);
+  assert.equal((await route('Plan a date in Delhi', true)).handoff, 'public');
+  assert.equal((await route('I feel anxious')).agent, 'support');
+  assert.equal((await route('Can I change OneHook settings?')).agent, 'product');
+  assert.equal((await route('help me match')).agent, 'matching');
+  assert.equal((await route('rain forecast')).agent, 'public');
+  assert.equal((await route('relationship argument')).agent, 'relationship');
+  assert.equal((await route('I feel anxious')).reads.opener, undefined);
+  assert.throws(() => new SpecialistRouter([...team(), ...team()]));
+  assert.throws(() => new SpecialistRouter([{ ...team()[0]!, delegate: 'product' }]));
+});

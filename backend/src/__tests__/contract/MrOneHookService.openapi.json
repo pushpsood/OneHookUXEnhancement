@@ -1092,6 +1092,104 @@
                 }
             }
         },
+        "/api/member/product-connection-chat/feedback": {
+            "post": {
+                "description": "Rate a specific reply. Repeating a vote or adding details updates the same review.\nA rated excerpt can survive chat deletion until review. Never send files or message certificates.",
+                "operationId": "SubmitChatFeedback",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/SubmitChatFeedbackRequestContent"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "description": "SubmitChatFeedback 200 response",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SubmitChatFeedbackResponseContent"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "BadRequestError 400 response",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/BadRequestErrorResponseContent"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "UnauthorizedError 401 response",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/UnauthorizedErrorResponseContent"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NotFoundError 404 response",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/NotFoundErrorResponseContent"
+                                }
+                            }
+                        }
+                    },
+                    "413": {
+                        "description": "PayloadTooLargeError 413 response",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/PayloadTooLargeErrorResponseContent"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "TooManyRequestsError 429 response",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/TooManyRequestsErrorResponseContent"
+                                }
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "InternalServerError 500 response",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/InternalServerErrorResponseContent"
+                                }
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "ServiceUnavailableError 503 response",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ServiceUnavailableErrorResponseContent"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/api/member/product-connection-chat/sessions": {
             "get": {
                 "description": "The member's saved chat sessions, newest first (expired ones are left out).\n503 `CHAT_SESSION_STORAGE_TEMPORARILY_UNAVAILABLE` when the store cannot be read.",
@@ -1749,6 +1847,11 @@
             "ChatSessionMessage": {
                 "type": "object",
                 "properties": {
+                    "feedbackToken": {
+                        "type": "string",
+                        "description": "Optional opaque member-bound proof for rating an assistant reply.",
+                        "format": "password"
+                    },
                     "nextStep": {
                         "$ref": "#/components/schemas/ChatNextStep"
                     },
@@ -2580,6 +2683,11 @@
             "ProductConnectionChatResponseContent": {
                 "type": "object",
                 "properties": {
+                    "feedbackToken": {
+                        "type": "string",
+                        "description": "Optional opaque member-bound proof for rating an assistant reply.",
+                        "format": "password"
+                    },
                     "nextStep": {
                         "$ref": "#/components/schemas/ChatNextStep"
                     },
@@ -2814,6 +2922,39 @@
                         "description": "Deprecated and ignored: at the plan's cap the least recently active session is always replaced\n(see `evictedSessionIds`)."
                     }
                 }
+            },
+            "SubmitChatFeedbackRequestContent": {
+                "type": "object",
+                "properties": {
+                    "feedbackToken": {
+                        "type": "string",
+                        "format": "password"
+                    },
+                    "helpful": {
+                        "type": "boolean"
+                    },
+                    "detail": {
+                        "type": "string",
+                        "maxLength": 1000,
+                        "minLength": 1,
+                        "format": "password"
+                    }
+                },
+                "required": [
+                    "feedbackToken",
+                    "helpful"
+                ]
+            },
+            "SubmitChatFeedbackResponseContent": {
+                "type": "object",
+                "properties": {
+                    "accepted": {
+                        "type": "boolean"
+                    }
+                },
+                "required": [
+                    "accepted"
+                ]
             },
             "SuggestionStatus": {
                 "type": "string",

@@ -34,6 +34,7 @@ Works in **Node.js (>= 18)**, **browsers** (Fetch), and **React Native**, with C
   - [`GetHealth`](#gethealth)
   - [`PublicProductChat`](#publicproductchat)
   - [`ProductConnectionChat`](#productconnectionchat)
+  - [`SubmitChatFeedback`](#submitchatfeedback)
   - [`ListChatSessions`](#listchatsessions)
   - [`GetChatSession`](#getchatsession)
   - [`DeleteChatSession`](#deletechatsession)
@@ -542,6 +543,7 @@ function requiresCognitoToken(operationId: string): boolean {
 | `GetHealth` | `GET` | `/health` | `none` | `200` | `GetHealthCommand` / `getHealth` |
 | `PublicProductChat` | `POST` | `/api/public/product-chat` | `none` | `200` | `PublicProductChatCommand` / `publicProductChat` |
 | `ProductConnectionChat` | `POST` | `/api/member/product-connection-chat` | `cognito` | `200` | `ProductConnectionChatCommand` / `productConnectionChat` |
+| `SubmitChatFeedback` | `POST` | `/api/member/product-connection-chat/feedback` | `cognito` | `200` | `SubmitChatFeedbackCommand` / `submitChatFeedback` |
 | `ListChatSessions` | `GET` | `/api/member/product-connection-chat/sessions` | `cognito` | `200` | `ListChatSessionsCommand` / `listChatSessions` |
 | `GetChatSession` | `GET` | `/api/member/product-connection-chat/sessions/{sessionId}` | `cognito` | `200` | `GetChatSessionCommand` / `getChatSession` |
 | `DeleteChatSession` | `DELETE` | `/api/member/product-connection-chat/sessions/{sessionId}` | `cognito` | `204` | `DeleteChatSessionCommand` / `deleteChatSession` |
@@ -593,6 +595,19 @@ One chat turn with Mr OneHook for a signed-in member: either a product question 
 - **Input:** `ProductConnectionChatCommandInput` (`ProductConnectionChatRequest`) — `message` (required; may be `""` when `attachmentIds` is non-empty), optional `idempotencyKey` (`Idempotency-Key` header), `matchId`, `contextOptions`, `ephemeralMessageContext`, `contextRequestId`, `sessionOptions`, `attachmentIds` (up to 3), `attachmentCertificates` (up to 3, binding match-chat files).
 - **Output:** `ProductConnectionChatCommandOutput` (`ProductConnectionChatResponse` & `__MetadataBearer`) — `reply`, `mood`, `contextUsed`, `requestId`, optional `needsMoreContext`, `contextRequest`, `remainingMessages`, `matchSuggestion`, `session`, `evictedSessionIds`, `plan`.
 - **Errors:** `BadRequestError` (`400`: `INVALID_CONTEXTUAL_CHAT_REQUEST`, `ATTACHMENT_NOT_USABLE`, `ATTACHMENT_HASH_MISMATCH`), `UnauthorizedError` (`401`: `AUTH_REQUIRED`, `INVALID_ACCESS_TOKEN`), `MessageLimitReachedError` (`402`: `MESSAGE_LIMIT_REACHED`), `ForbiddenError` (`403`: `CHAT_SESSION_NOT_INCLUDED_IN_TIER`, `MESSAGE_CONTEXT_NOT_ALLOWED`, `PRO_REQUIRED`, `MESSAGE_CERTIFICATE_INVALID`), `NotFoundError` (`404`: `MATCH_NOT_AVAILABLE`, `CHAT_SESSION_NOT_FOUND`, `ATTACHMENT_NOT_FOUND`, `ENDPOINT_NOT_FOUND`), `ChatSessionLimitReachedError` (`409`: `CHAT_SESSION_LIMIT_REACHED`), `ConflictError` (`409`: `ATTACHMENT_NOT_READY`), `PayloadTooLargeError` (`413`), `TooManyRequestsError` (`429`: `RATE_LIMITED`, `AI_RATE_LIMITED`), `InternalServerError` (`500`), `ServiceUnavailableError` (`503`: `CONTEXT_NOT_CONFIGURED`, `CHAT_SESSION_STORAGE_NOT_CONFIGURED`, `CHAT_TEMPORARILY_UNAVAILABLE`, `CONTEXT_TEMPORARILY_UNAVAILABLE`, `ATTACHMENTS_NOT_CONFIGURED`)
+
+---
+
+### `SubmitChatFeedback`
+
+Rate a reply once. Send the same token and vote again with an optional note to update the review. Show the retention notice before rating. A rated excerpt survives chat deletion until review. Never log the token or note.
+
+- **HTTP:** `POST /api/member/product-connection-chat/feedback` · **Auth:** `cognito` · **Success:** `200`
+- **Command:** `SubmitChatFeedbackCommand`
+- **Aggregated method:** `client.submitChatFeedback(args, options?)`
+- **Input:** `SubmitChatFeedbackCommandInput` (`SubmitChatFeedbackRequest`) — `feedbackToken`, `helpful`, optional `detail`
+- **Output:** `SubmitChatFeedbackCommandOutput` (`SubmitChatFeedbackResponse` & `__MetadataBearer`) — `accepted`
+- **Errors:** `BadRequestError` (`400`), `UnauthorizedError` (`401`), `NotFoundError` (`404`), `PayloadTooLargeError` (`413`), `TooManyRequestsError` (`429`), `InternalServerError` (`500`), `ServiceUnavailableError` (`503`)
 
 ---
 
@@ -872,6 +887,7 @@ Empty response object `{}` returned on `204 No Content`.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `feedbackToken` | `string` | No | Opaque receipt for this assistant reply. |
 | `nextStep` | `ChatNextStep` | No | Optional server-owned choices for the latest reply. Ignore stale or unknown choices. |
 | `role` | `ChatSessionRole` | Yes | `user` or `assistant`. |
 | `content` | `string` | Yes | Message text (1 to 16000 characters). |
@@ -970,6 +986,20 @@ Empty response object `{}` returned on `204 No Content`.
 | `status` | `string` | Yes | Always `"ok"`. |
 | `timestamp` | `string` | Yes | ISO-8601 server timestamp. |
 
+#### `SubmitChatFeedbackRequest`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `feedbackToken` | `string` | Yes | Opaque proof from this assistant reply. |
+| `helpful` | `boolean` | Yes | True for thumbs up. |
+| `detail` | `string` | No | Optional note up to 1000 characters. |
+
+#### `SubmitChatFeedbackResponse`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `accepted` | `boolean` | Yes | Vote stored. |
+
 #### `ListChatSessionsResponse`
 
 | Field | Type | Required | Description |
@@ -1030,6 +1060,7 @@ Empty response object `{}` returned on `204 No Content`.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `feedbackToken` | `string` | No | Opaque receipt for this assistant reply. |
 | `nextStep` | `ChatNextStep` | No | Optional server-owned choices for the latest reply. Ignore stale or unknown choices. |
 | `reply` | `string` | Yes | Mr OneHook's reply (1 to 8000 characters). |
 | `mood` | `Mood` | Yes | Mascot facial expression mood. |
@@ -1318,3 +1349,27 @@ Every enum is exported as both a runtime `const` object and a TypeScript union t
 | `PREMIUM_REQUIRED` | `"PREMIUM_REQUIRED"` | Suggestions require Super tier or above. |
 | `MATCHING_OFF` | `"MATCHING_OFF"` | Member's matching mode is off (`OFF` or `ERASING`). |
 | `UNAVAILABLE` | `"UNAVAILABLE"` | Matching service is unconfigured or temporarily unavailable. |
+
+## Generated log filters
+
+Use these generated helpers before passing data to a logger. They mask fields marked sensitive in Smithy. Keep all chat content out of logs too.
+
+#### `ChatSessionMessageFilterSensitiveLog`
+
+Masks the feedback token on a stored message.
+
+#### `ChatSessionDetailFilterSensitiveLog`
+
+Applies the message filter to session history.
+
+#### `GetChatSessionResponseFilterSensitiveLog`
+
+Filters the session inside a response.
+
+#### `ProductConnectionChatResponseFilterSensitiveLog`
+
+Masks the opaque receipt on a live reply.
+
+#### `SubmitChatFeedbackRequestFilterSensitiveLog`
+
+Masks the receipt and optional detail.

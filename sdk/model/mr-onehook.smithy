@@ -22,6 +22,7 @@ service MrOneHookService {
     errors: [PayloadTooLargeError, InternalServerError],
     operations: [
         ProductConnectionChat,
+        SubmitChatFeedback,
         ListChatSessions,
         GetChatSession,
         DeleteChatSession,
@@ -89,6 +90,36 @@ operation ProductConnectionChat {
         TooManyRequestsError,
         ServiceUnavailableError
     ]
+}
+
+/// Rate a specific reply. Repeating a vote or adding details updates the same review.
+/// A rated excerpt can survive chat deletion until review. Never send files or message certificates.
+@idempotent
+@http(method: "POST", uri: "/api/member/product-connection-chat/feedback")
+operation SubmitChatFeedback {
+    input: SubmitChatFeedbackRequest,
+    output: SubmitChatFeedbackResponse,
+    errors: [BadRequestError, UnauthorizedError, NotFoundError, TooManyRequestsError, ServiceUnavailableError]
+}
+
+@sensitive
+string FeedbackToken
+
+@sensitive
+@length(min: 1, max: 1000)
+string FeedbackDetail
+
+structure SubmitChatFeedbackRequest {
+    @required
+    feedbackToken: FeedbackToken,
+    @required
+    helpful: Boolean,
+    detail: FeedbackDetail
+}
+
+structure SubmitChatFeedbackResponse {
+    @required
+    accepted: Boolean
 }
 
 /// The member's saved chat sessions, newest first (expired ones are left out).
@@ -414,6 +445,8 @@ structure ChatNextStep {
 }
 
 structure ProductConnectionChatResponse {
+    /// Optional opaque member-bound proof for rating an assistant reply.
+    feedbackToken: FeedbackToken,
     nextStep: ChatNextStep,
     /// 1 to 8000 characters.
     @required
@@ -592,6 +625,8 @@ list ChatSessionMessageList {
 }
 
 structure ChatSessionMessage {
+    /// Optional opaque member-bound proof for rating an assistant reply.
+    feedbackToken: FeedbackToken,
     nextStep: ChatNextStep,
     @required
     role: ChatSessionRole,

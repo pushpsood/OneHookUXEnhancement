@@ -105,6 +105,7 @@ test('the manifest lists every operation with its auth', () => {
       'cognito POST /api/member/product-connection-chat/attachments UploadChatAttachment',
       'cognito GET /api/member/product-connection-chat/attachments/{attachmentId} GetChatAttachment',
       'cognito GET /api/member/product-connection-chat/attachments/{attachmentId}/content GetChatAttachmentContent',
+      'cognito POST /api/member/product-connection-chat/feedback SubmitChatFeedback',
       'cognito GET /api/member/product-connection-chat/sessions ListChatSessions',
       'cognito DELETE /api/member/product-connection-chat/sessions/{sessionId} DeleteChatSession',
       'cognito GET /api/member/product-connection-chat/sessions/{sessionId} GetChatSession',

@@ -1,3 +1,5 @@
+import { BlobInbox, FeedbackInbox } from '../feedback/inbox';
+import { receiptKey } from '../feedback/receipt';
 import { ActionStore } from '../agent/actions';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -357,6 +359,7 @@ test('(c) every route answers bodies that match its declared responses in mr-one
   const attachments = { store: attachmentStore, processor, usage, queue };
   const chatKey = newCertificateKey();
   const services = {
+    feedback: new FeedbackInbox(new BlobInbox(container.asContainer()), await receiptKey(container.asContainer()), { review: async () => 'other' }),
     messageCertificates: new Es256CertificateVerifier(new StaticKeySource(jwksOf(chatKey))),
     client: model as never, deployment: 'test', dataClient: dataClient as never, chatQuota,
     suggestionRecorder: { record: async () => 'RECORDED' as const }, sessionStore: sessions.store as never,
@@ -515,6 +518,17 @@ test('(c) every route answers bodies that match its declared responses in mr-one
     await call('model failure', 503, { method: 'POST', path: chat, as: ['p9', 'SUPER'], body: { message: 'model-broken' } });
     for (let i = 0; i < 20; i++) await call('member rate limit (allowed)', 200, { method: 'POST', path: chat, as: ['chatty', 'SUPER'], body: { message: 'hello' } });
     await call('member rate limit', 429, { method: 'POST', path: chat, as: ['chatty', 'SUPER'], body: { message: 'hello' } });
+
+    // SubmitChatFeedback
+    const route = chat + '/feedback';
+    const rated = await call('rated reply', 200, { method: 'POST', path: chat, as: ['rater','SUPER'], body: { message: 'Weekly check-in' } });
+    const vote = { feedbackToken: rated.feedbackToken, helpful: false };
+    await call('feedback without auth', 401, { method: 'POST', path: route, as: 'none', body: vote });
+    await call('different member', 400, { method: 'POST', path: route, as: ['other','SUPER'], body: vote });
+    await call('feedback off', 404, { method: 'POST', path: route, app: 'off', body: vote });
+    await call('feedback not configured', 503, { method: 'POST', path: route, app: 'notConfigured', body: vote });
+    for (let i = 0; i < 20; i++) await call('idempotent vote', 200, { method: 'POST', path: route, as: ['rater','SUPER'], body: vote });
+    await call('feedback limit', 429, { method: 'POST', path: route, as: ['rater','SUPER'], body: vote });
 
     // ListChatSessions
     await call('list', 200, { method: 'GET', path: list, as: ['reader', 'SUPER'] });

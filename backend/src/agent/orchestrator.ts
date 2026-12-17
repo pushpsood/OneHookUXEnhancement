@@ -4,10 +4,8 @@ import { buildContextualSystemPrompt, validateModelResponse, type ContextualMode
 import { insights, lookup, tools, type ReadRegistry } from './capabilities';
 import type { Progress } from './channel';
 import type { ChatModel } from './model';
-import { productAnswer } from '../knowledge/product';
+import { SpecialistRouter, team } from './specialists';
 import type { Preferences } from './memory';
-import { continuation, latest, productFollowUp } from './followUp';
-import { conversationStep } from './conversation';
 import type { CityForecast } from '../knowledge/forecast';
 import { dateReference } from '../knowledge/dates';
 
@@ -41,7 +39,8 @@ export class OneHookAgent {
     private readonly product: (query: string) => Promise<string>,
     private readonly registry: ReadRegistry = tools,
     private readonly timeoutMs = 12_000,
-    private readonly forecast?: Pick<CityForecast, 'plan'>,
+    forecast?: Pick<CityForecast, 'plan'>,
+    private readonly router = new SpecialistRouter(team(forecast)),
   ) {}
 
   async classifyInterests(terms: string[]) {
@@ -59,33 +58,24 @@ export class OneHookAgent {
       ? { interests: preferences.interests, goal: preferences.goal, style: preferences.style } : undefined;
     const context = { question, shared: insights(input, match), personal };
     const simple = !attachments.length && !excerpts.length && !input.contextRequestId;
-    const available: ReadRegistry = Object.fromEntries(Object.entries(this.registry)
+    const permitted: ReadRegistry = Object.fromEntries(Object.entries(this.registry)
       .filter(([, tool]) => !tool.requiresPair || !!match));
-    const prior = simple ? latest(history) : undefined;
-    const productContinuation = productFollowUp(question, prior);
-    const basic = simple ? productAnswer(question) ?? productContinuation : undefined;
-    const direct = simple && !basic ? Object.values(available).find(tool => tool.direct?.test(question)) : undefined;
-    const care = simple && !basic ? conversationStep(question, history, context) : undefined;
-    const planning = simple && !basic && !care?.reply && (!direct || direct === available.datePlan || direct === available.celebration)
-      ? await this.forecast?.plan(context, history) : undefined;
-    const follow = simple ? continuation(question, prior, !!planning, !!match) : undefined;
-    const step = follow && !(care?.reply && care.turns && /request for space/.test(care.reply)) ? follow.step : undefined;
-    const reply = basic ?? care?.reply ?? planning?.reply ?? (care?.instruction && direct === available.repair ? undefined : direct?.read(context));
-    if (reply) {
-      const turns = planning?.turns ?? care?.turns ?? (productContinuation ? 1 : 0);
-      const usesProfile = Boolean(context.shared && ((direct && !care?.turns) || planning));
-      const answer: ContextualModelResponse = { reply, mood: care?.reply ? 'Neutral' : direct?.mood ?? 'Happy' };
+    const { agent, handoff, mission, reads: available, prior, result, step, instruction } =
+      await this.router.dispatch(context, history, permitted, simple, !!match);
+    console.info('Specialist route', { agent, handoff, direct: !!result });
+    if (result) {
+      const turns = result.turns ?? 0;
+      const answer: ContextualModelResponse = { reply: result.reply, mood: result.mood ?? 'Happy' };
       return { answer, step, calls: 0, contextUsed: {
-        profile: usesProfile, match: !!match && (!!direct || usesProfile), messageHistory: false, messageCount: 0,
+        profile: !!result.profile, match: !!match && !!result.profile, messageHistory: false, messageCount: 0,
         chatSession: turns > 0, sessionMessageCount: turns,
       } };
     }
 
     progress?.('context');
-    const instruction = care?.instruction ?? (step?.kind === 'product' ? undefined : follow?.guide);
     const guided = instruction && !/\b(?:OneHook|product|matching|settings|account|subscription|Discover)\b/i.test(question)
       ? instruction : undefined;
-    const guide = guided ? '' : await this.product(follow?.step.kind === 'product' && prior?.kind === 'product'
+    const guide = guided ? '' : await this.product(step?.kind === 'product' && prior?.kind === 'product'
       ? [history.at(-2)?.content, question].filter(Boolean).join(' ') : question);
     const { prompt, contextUsed } = buildContextualSystemPrompt(
       match, input, excerpts, recentTurns(history), guide, contextLimit, attachments,
@@ -93,6 +83,7 @@ export class OneHookAgent {
     const reference = dateReference(question);
     const catalog = Object.entries(available).map(([name, tool]) => name + ' — ' + tool.description).join('\n');
     const system = prompt + '\n' + [
+      ...(mission ? [mission] : []),
       ...(guided ? ['Only if this is a continuation of the current topic, ' + guided + ' A new topic takes priority. Do not use profile details as evidence of feelings.'] : []),
       'For product questions, use only verified product guidance. Never infer a button, setting, path, policy or capability. State what you cannot verify. Discovery pauses automatically at capacity. Turning matching off erases matching data while keeping current hooks and chats. Unhooking deletes the conversation.',
       'Help with matchmaking preferences, first conversations, planning dates, respectful replies, shared goals and couples’ check-ins. Keep responses practical and succinct. Match the member’s language.',
