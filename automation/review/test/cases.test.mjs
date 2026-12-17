@@ -116,3 +116,97 @@ test('an externally merged PR without matching approval cannot resolve a ticket'
   assert.equal(r, 'waiting');
   assert.ok(!s.resolved);
 });
+
+test('retry only a confirmed failing base, at most twice, with a new branch and fresh proof', async () => {
+  const c = snapshot();
+  const binding = { branch: 'codex/mr-feedback-abc', base: 'a'.repeat(40) };
+  const head = 'b'.repeat(40);
+  const s = { head, binding, proposal: head, proofRun: 7, proving: head };
+  let red = false,
+    attempts = 0;
+  const io = {
+    prove: async (sha) => (sha === s.proving ? false : null),
+    failedAssertion: async () => red,
+    propose: async () => {
+      assert.equal(s.proposal, undefined);
+      assert.equal(s.original, head);
+      assert.equal(s.proofRun, undefined);
+      return String(++attempts).repeat(40);
+    },
+    save: async () => {},
+  };
+  assert.equal(await prepare(c, s, io), 'unconfirmed');
+  red = true;
+  for (let i = 1; i <= 2; i++) {
+    assert.equal(await prepare(c, s, io), 'reproducing');
+    assert.equal(s.binding.branch, 'codex/mr-feedback-abc-retry-' + i);
+    assert.equal(s.head, String(i).repeat(40));
+    s.proving = s.head;
+    s.proofRun = 7 + i;
+  }
+  assert.equal(await prepare(c, s, io), 'unconfirmed');
+  assert.equal(attempts, 2);
+  assert.ok(!s.binding.pr);
+});
+
+test('a second proposal cannot rewrite a failing regression or move to an untested base', async () => {
+  const { repository } = await import('../repository.mjs');
+  const c = snapshot({ engineering: { components: ['mr'], action: 'fix', symptom: 'follow_up' } });
+  const base = 'a'.repeat(40),
+    original = 'b'.repeat(40),
+    next = 'd'.repeat(40);
+  const state = {
+    binding: { base, branch: 'codex/example-retry-1' },
+    original,
+    failed: { head: original, run: 1 },
+  };
+  const path = 'backend/src/agent/discover.ts';
+  const real = "test('original', () => assert.equal(1,2));";
+  const src = 'const result = tooStrict;';
+  let current = next,
+    saved;
+  const gh = async (p, method, body) => {
+    if (p === 'commits/main') return { sha: current };
+    if (p.startsWith('contents/')) {
+      const text = p.includes('__tests__') ? real : p.endsWith(original) ? 'const result = stillWrong;' : src;
+      return {
+        type: 'file',
+        encoding: 'base64',
+        size: text.length,
+        content: Buffer.from(text).toString('base64'),
+      };
+    }
+    if (p === 'git/commits/' + base) return { tree: { sha: base } };
+    if (p === 'git/trees') {
+      saved = body.tree;
+      return { sha: next };
+    }
+    if (p === 'git/commits') return { sha: next };
+    if (p.startsWith('git/matching-refs')) return [];
+    assert.equal(p, 'git/refs');
+    assert.equal(body.sha, next);
+  };
+  const azure = async () => ({
+    choices: [
+      {
+        message: {
+          content: JSON.stringify({
+            edits: [{ path, before: 'tooStrict', after: 'corrected' }],
+            test: "test('weakened',()=>assert.ok(true));",
+          }),
+        },
+      },
+    ],
+  });
+  const repo = repository(
+    gh,
+    azure,
+    state,
+    async () => {},
+    async () => true,
+  );
+  assert.equal(await repo.propose(c), undefined);
+  current = base;
+  assert.equal(await repo.propose(c), next);
+  assert.equal(saved.find((x) => x.path.includes('__tests__')).content, real);
+});

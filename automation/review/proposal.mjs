@@ -15,7 +15,7 @@ export function sources(scenario) {
   ).map((n) => 'backend/src/' + n + '.ts');
 }
 
-const politeTest = `import test from 'node:test';
+export const politeTest = `import test from 'node:test';
 import assert from 'node:assert/strict';
 import { reviewInterests } from '../agent/discover';
 
@@ -117,7 +117,23 @@ export async function prepare(c, s, io) {
   }
   const proof = await io.prove(s.head);
   if (proof === null) return 'reproducing';
-  if (!proof) return 'unconfirmed';
+  if (!proof) {
+    if (
+      s.binding.pr ||
+      (s.attempts ?? 0) >= 2 ||
+      s.proving !== s.head ||
+      !s.proofRun ||
+      !(await io.failedAssertion(s.proofRun))
+    )
+      return 'unconfirmed';
+    s.original ??= s.head;
+    s.attempts = (s.attempts ?? 0) + 1;
+    s.binding.branch = s.binding.branch.replace(/-retry-\d+$/, '') + '-retry-' + s.attempts;
+    s.failed = { head: s.head, run: s.proofRun };
+    for (const k of ['head', 'proposal', 'proving', 'proofRun']) delete s[k];
+    await io.save();
+    return prepare(c, s, io);
+  }
   s.proof = proof;
   s.binding.pr = await io.open(c);
   await io.save();

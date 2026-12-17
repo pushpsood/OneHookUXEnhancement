@@ -247,6 +247,20 @@ export async function adapters(cfg, s, save) {
     snapshot,
     current,
     prove,
+    async failedAssertion(id) {
+      const path = 'build/builds/' + id;
+      const { records } = await ado(path + '/timeline');
+      const step = records.find(
+        (r) => r.name === 'Prove regression before and after the proposed edit' && r.result === 'failed',
+      );
+      if (!Number.isSafeInteger(step?.log?.id)) return false;
+      const log = await ado(path + '/logs/' + step.log.id);
+      // Only the fixed runner's checkpoint matters. Build text never enters the model.
+      return (
+        log.value?.some((line) => line.endsWith('Confirmed the failing assertion on the base commit')) ===
+        true
+      );
+    },
     ...repository(gh, azure, s, save, live),
     async validated(sha) {
       const repro = await prove(sha);

@@ -1,4 +1,4 @@
-import { buildCandidate, commit, inspectSource, suggest } from './proposal.mjs';
+import { buildCandidate, commit, inspectSource, politeTest, suggest } from './proposal.mjs';
 import { external } from './revision.mjs';
 
 export function repository(gh, azure, s, save, live) {
@@ -7,8 +7,16 @@ export function repository(gh, azure, s, save, live) {
     async propose(c) {
       if (!s.proposal) {
         const base = await gh('commits/main');
+        if (s.original && b.base !== base.sha) return;
         b.base = base.sha;
         const files = await inspectSource(gh, b.base, c.scenario);
+        let regression = c.journey === 'both_please' ? politeTest : undefined;
+        if (s.original) {
+          const path = 'backend/src/__tests__/feedback_' + c.key.slice(0, 20) + '.test.ts';
+          const file = await gh('contents/' + path + '?ref=' + s.original);
+          if (file.type !== 'file' || file.encoding !== 'base64' || file.size > 15000) return;
+          regression = Buffer.from(file.content, 'base64').toString('utf8');
+        }
         // Only this explicit projection is visible to the code model.
         const evidence = {
           scenario: c.scenario,
@@ -16,6 +24,18 @@ export function repository(gh, azure, s, save, live) {
           symptom: c.symptom,
           reproduce: c.repro,
           expected: c.expected,
+          regression,
+          ...(s.failed && {
+            failedAttempt: await inspectSource(gh, s.failed.head, c.scenario).then((old) =>
+              Object.fromEntries(Object.entries(old).filter(([path, text]) => text !== files[path])),
+            ),
+            diagnosis:
+              'The original fails the immutable regression. The last candidate failed verification. Trace the failing input through each conditional in the ORIGINAL files. Replace the actual failing logic in those files. Do not repeat the failed edit.',
+          }),
+          ...(c.journey === 'both_please' && {
+            constraint:
+              'Trace the selection matcher for a pending refinement. Allow a trailing polite qualifier with optional comma for that choice only. Keep the match anchored. Preserve the existing no-save handling and cancellation.',
+          }),
           files,
         };
         let patch;
@@ -36,7 +56,14 @@ export function repository(gh, azure, s, save, live) {
           }
           if (Array.isArray(answer?.edits) && !answer.edits.length) return;
           try {
-            patch = buildCandidate(c, files, answer);
+            patch = buildCandidate(c, files, { ...answer, test: regression ?? answer.test });
+            if (
+              evidence.failedAttempt &&
+              Object.keys(files).every(
+                (path) => (patch[path] ?? files[path]) === (evidence.failedAttempt[path] ?? files[path]),
+              )
+            )
+              patch = undefined;
           } catch {
             /* Retry malformed output once. No partial patch is published. */
           }
