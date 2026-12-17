@@ -27,32 +27,35 @@ Forecast replies link to MET Norway’s public documentation. City-centre coordi
 | Rating | The member sees a retention notice. Either thumb submits immediately, without consuming a chat turn. Adding up to 1,000 characters is optional. A repeated submission is idempotent. A correction revises the same case. |
 | Review queued | The private gamma container stores encrypted evidence under a member and exchange digest. A personal excerpt is limited to 480 question and 720 answer characters. Connection, file, memory command and urgent turns exclude the exchange text. Optional notes are still reviewed. Common contact and credential patterns are removed on a best-effort basis. |
 | Session deletion | Remove the session and its associated files as usual. A submitted rating belongs to the member and the original exchange. Deleting the chat and starting a new one leaves that separate record intact. The new chat cannot use review evidence as conversation history. Account erasure removes review records too. A stale worker cannot recreate a removed record. |
-| Review | A 15-second grace period allows notes. A worker scans metadata every 20 seconds after its previous sweep completes. It processes four records concurrently, claims records conditionally and limits a model call to six seconds. Positive votes without notes and cases with no text use deterministic classification. |
+| Review | A 15-second grace period allows notes. A note makes the review immediately eligible. A queue-triggered Azure Function claims the current revision conditionally and limits a model call to six seconds. Positive votes without notes and cases with no text use deterministic classification. |
 | Ticket | A single conditional write replaces the pending evidence with a sanitized ticket. An admin can see the event time, scope, rating, whether a note was supplied, scenario, priority, finding, synthetic reproduction and suggested implementation prompt. An admin must review the suggestion. The service never executes it. |
-| Failure | Retry transient review failures with backoff. After four unsuccessful attempts or a prolonged outage, route the case to human review with a generic finding. After a storage outage the next sweep retries pending records. The container lifecycle policy bounds retention even if workers stop. |
+| Failure | Retry transient review failures with backoff. After four unsuccessful attempts or a prolonged outage, route the case to human review with a generic finding. A timer republishes overdue work after a storage outage. The container lifecycle policy bounds retention even if workers stop. |
 
 The ticket is a reproduction aid. It does not contain the transcript, member identifiers or the original note. Reproduction steps use approved examples and may differ from the exact conversation. The finding is a hypothesis. Verify it before making a change.
 
-## Proposed review worker migration
+## Gamma review worker
 
-The [current worker](../backend/src/feedback/runtime.ts) runs in the gamma chat App Service process. The submit endpoint waits for the encrypted record to be stored. Review is asynchronous. Every running replica lists the feedback prefix and checks which records are due. A conditional lease limits duplicate review work. The next sweep starts 20 seconds after a sweep ends. When every replica stops, pending records wait for a restart.
+```mermaid
+flowchart LR
+  Clients -->|rating + proof| API
+  API -->|conditional write| Evidence[(Encrypted pending record)]
+  API -->|reference + revision| Queue[Azure Queue Storage]
+  Timer[Recovery Function] -->|read overdue metadata| Evidence
+  Timer -->|republish| Queue
+  Queue --> Worker[Review Function]
+  Worker -->|claim using ETag| Evidence
+  Worker -->|classify if needed| Model[Azure OpenAI]
+  Worker -->|replace evidence atomically| Ticket[(Admin ticket)]
+  Ticket --> Desk[OneHook Admin API]
+```
 
-| Option | How work starts | Trade-off |
-| --- | --- | --- |
-| Current in-process worker | Periodic Blob Storage listing | Reuses existing compute. Scan work grows with retained tickets and replica count. Review competes with chat and follows its release cycle. |
-| Azure Queue Storage and Azure Functions Flex Consumption | A queue message identifies one pending review. The Functions runtime manages polling, retries and poison messages. | Independent scaling and bounded concurrency. Idle polling and cold starts can add delay. A recovery path is needed between storing evidence and publishing the message. |
-| Event Grid and Azure Functions | Storage pushes a blob event to a subscriber. | Avoids a producer-side queue write. Our current blob is also updated for leases, corrections and tickets. The handler must suppress its own updates, deduplicate deliveries, honor the note delay and handle outages. |
-| Azure Service Bus and Azure Functions | A scheduled message identifies the review. | Useful for multiple consumers, duplicate detection or ordered sessions. Adds a broker and configuration to operate. |
+[Submission](../backend/src/feedback/inbox.ts) commits the encrypted record before attempting a bounded queue write. A lost send cannot undo the rating. Only a vote incurs this work. Unrated chat turns never wait for the reviewer. The [message](../backend/src/feedback/queue.ts) contains a schema version, a hashed blob path and the digest of that exact ciphertext. A new note creates a new revision. Both queues exclude receipts, exchange text and ratings.
 
-**Recommendation.** Start with Queue Storage and a separate Flex Consumption function for the single review consumer. Keep the chat API, current encrypted record and admin contract. The AWS equivalent is an SQS-triggered Lambda.
+The [review Function](../backend/src/feedback/worker.ts) checks the current revision and acquires a 30-second conditional claim. Concurrent, obsolete, erased and already completed deliveries cannot publish a second ticket. A crash can repeat inference after claim expiry. Only the current ETag can commit. Model errors schedule retries after 30, 60 and 120 seconds. The fourth failure or an hour-old failed case creates a human-review ticket. The [host](../backend/worker/host.json) separately retries failed queue deliveries after 12 seconds up to five dequeues, then moves the reference to `mr-feedback-poison`.
 
-1. Persist the vote with a unique revision and due time. Queue only an opaque reference and revision. Exclude notes, chat text, tokens and user IDs. Use initial visibility delay for a rating without a note. A new note creates a newer revision that can run immediately.
-2. Treat the pending record as a durable outbox. Recover missed queue sends and expired leases with a low-frequency reconciliation job. Do not depend on an unawaited publish in the API process. An unavailable queue must not lose an accepted vote.
-3. Read the latest revision and claim it with the existing conditional write. A missing record, stale revision or completed ticket is a successful no-op. Only the owner of the lease can replace evidence with the sanitized ticket. Requeue deferred work for its due time. Keep model retry limits separate from queue transport retries.
-4. Grant the worker a dedicated managed identity with only the required queue, evidence and model access. Limit concurrent model calls. Alert on oldest pending age, backlog, unclaimed records, human escalations and poison messages. Check that neither telemetry nor dead-letter payloads contain evidence.
-5. In gamma, verify crashes between writes, duplicate deliveries, late notes, deletion before review, account erasure during analysis and model outages. Compare ticket latency and chat latency under load. Enable the new consumer and disable the old scanner through separate switches. Keep rollback possible against the same stored state.
+Every five minutes a monitored timer lists metadata under `feedback/` and republishes pending records overdue by at least one minute. This recovers interrupted sends and abandoned claims. It runs once across replicas and does no inference. Its listing cost grows with retained tickets. Inspect queue depth, poison messages, recovery failures, delivery delay, review attempts and human escalations. For repeated errors, check the identity, receipt key and model quota before replaying references. Never delete the receipt key to fix a worker failure. Roll the Function back using its previous verified ZIP while preserving storage and the queue.
 
-See Microsoft's [queue trigger behavior](https://learn.microsoft.com/en-us/azure/azure-functions/functions-bindings-storage-queue-trigger), [delayed queue visibility](https://learn.microsoft.com/en-us/rest/api/storageservices/put-message), [Flex Consumption scaling](https://learn.microsoft.com/en-us/azure/azure-functions/flex-consumption-plan), [Event Grid retries](https://learn.microsoft.com/en-us/azure/event-grid/delivery-and-retry) and [queue comparison](https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-azure-and-service-bus-queues-compared-contrasted).
+See [queue triggers](https://learn.microsoft.com/en-us/azure/azure-functions/functions-bindings-storage-queue-trigger) and [delayed visibility](https://learn.microsoft.com/en-us/rest/api/storageservices/put-message).
 
 ## Administration
 

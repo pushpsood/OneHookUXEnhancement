@@ -269,7 +269,7 @@ resource "azurerm_linux_web_app" "app" {
     health_check_eviction_time_in_min = 5
   }
 
-  app_settings = {
+  app_settings = merge({
     "WEBSITES_ENABLE_APP_SERVICE_STORAGE"        = "false"
     "SCM_DO_BUILD_DURING_DEPLOYMENT"             = "false"
     "AZURE_OPENAI_ENDPOINT"                      = azurerm_cognitive_account.openai.endpoint
@@ -317,7 +317,7 @@ resource "azurerm_linux_web_app" "app" {
       var.openai_transcription_deployment == null ? "" : azurerm_cognitive_deployment.transcription[0].name
     )
     "AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT" = local.document_intelligence_endpoint
-  }
+  }, var.stage == "gamma" ? { FEEDBACK_QUEUE_ACCOUNT = local.feedback_host } : {})
 }
 
 # Grant App Service identity access to Storage Account

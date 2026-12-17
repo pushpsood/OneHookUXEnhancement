@@ -1,3 +1,5 @@
+import { FeedbackWorker } from '../feedback/worker';
+import type { ReviewEvent } from '../feedback/queue';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
@@ -16,7 +18,13 @@ function fixture(reviewer: Reviewer) {
   const container = memory.asContainer();
   const store = new BlobInbox(container);
   const receipts = new Receipts(randomBytes(32));
-  const inbox = new FeedbackInbox(store, receipts, reviewer, () => now);
+  const pending: ReviewEvent[] = [];
+  const queue = { send: async (job: ReviewEvent) => { pending.push(job); } };
+  const writer = new FeedbackInbox(store, receipts, queue, () => now);
+  const worker = new FeedbackWorker(store, receipts, reviewer, queue, () => now);
+  const inbox = Object.assign(writer, {
+    drain: () => Promise.all(pending.splice(0).map(job => worker.deliver(job))),
+  });
   const vote = { feedbackToken: inbox.issue('a', exchange), helpful: false };
   const row = () => JSON.parse(memory.blobs.get(memory.names('feedback/')[0]!)!.toString());
   return { inbox, memory, container, vote, row, tick: (ms: number) => { now += ms; } };

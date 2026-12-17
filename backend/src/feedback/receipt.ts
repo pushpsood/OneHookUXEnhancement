@@ -45,9 +45,9 @@ export class Receipts {
 }
 
 // Shared between replicas, scoped to the private gamma container. Never logged.
-export async function receiptKey(container: ContainerClient) {
+export async function receiptKey(container: ContainerClient, create = true) {
   const blob = container.getBlockBlobClient('feedback-keys/v1');
-  if (!await blob.exists()) {
+  if (create && !await blob.exists()) {
     try { await blob.uploadData(randomBytes(32), { conditions: { ifNoneMatch: '*' } }); }
     catch (error) {
       if (![409,412].includes((error as {statusCode:number}).statusCode)) throw error;

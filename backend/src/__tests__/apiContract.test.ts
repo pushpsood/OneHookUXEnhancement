@@ -367,7 +367,7 @@ test('(c) every route answers bodies that match its declared responses in mr-one
       if (body.resolve === 'down') throw new Error('unavailable');
       return { tickets: [] };
     } },
-    feedback: new FeedbackInbox(new BlobInbox(container.asContainer()), await receiptKey(container.asContainer()), { review: async () => 'other' }),
+    feedback: new FeedbackInbox(new BlobInbox(container.asContainer()), await receiptKey(container.asContainer()), { send: async () => {} }),
     messageCertificates: new Es256CertificateVerifier(new StaticKeySource(jwksOf(chatKey))),
     client: model as never, deployment: 'test', dataClient: dataClient as never, chatQuota,
     suggestionRecorder: { record: async () => 'RECORDED' as const }, sessionStore: sessions.store as never,

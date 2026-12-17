@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import type { ContainerClient } from '@azure/storage-blob';
 import { stableReference } from '../plaintextChatSessionStore';
 import { clean, type Exchange, type Receipt, type Receipts } from './receipt';
-import { report, type Evidence, type Reviewer, type Ticket } from './reviewer';
+import { eventFor, type ReviewQueue } from './queue';
+import type { Evidence, Ticket } from './reviewer';
 
 interface Pending { sealed: string; due: number; attempts: number; at: number }
 interface Record {
@@ -11,6 +12,7 @@ interface Record {
   helpful: boolean;
   pending?: Pending;
   ticket?: Ticket;
+  delivery?: { attempts: number; dequeueCount: number; revision: string };
 }
 export interface InboxStore {
   read(path: string): Promise<{ data: Record; etag: string } | undefined>;
@@ -61,7 +63,7 @@ export interface FeedbackPort {
 // One authoritative envelope per member + response. A conditional replacement
 // publishes the ticket and removes its raw evidence in the same atomic write.
 export class FeedbackInbox implements FeedbackPort {
-  constructor(private readonly store: InboxStore, private readonly receipts: Receipts, private readonly reviewer: Reviewer,
+  constructor(private readonly store: InboxStore, private readonly receipts: Receipts, private readonly queue: ReviewQueue,
     private readonly now: () => number = Date.now) {}
   issue(subject: string, turn: Exchange) { return this.receipts.issue(subject, turn, this.now()); }
 
@@ -83,46 +85,15 @@ export class FeedbackInbox implements FeedbackPort {
         const existing = await this.store.read(path);
         if (existing?.data.fingerprint === fingerprint || (existing?.data.helpful === helpful && !detail)) return !!existing.data.ticket;
         const pending = { sealed: this.receipts.seal(path, event), at, due: at + (detail ? 0 : 15000), attempts: 0 };
-        if (await this.store.write(path, { version: 1, fingerprint, helpful, pending }, existing?.etag)) return false;
+        if (await this.store.write(path, { version: 1, fingerprint, helpful, pending }, existing?.etag)) {
+          // The conditional write is the commit point. Failed or interrupted
+          // sends leave a durable, independently recoverable pending record.
+          try { await this.queue.send(eventFor(path, pending.sealed), pending.due); }
+          catch { console.warn('Feedback queued for reconciliation'); }
+          return false;
+        }
       } catch (error) { if (!conflicts(error)) throw error; }
     }
     throw new Error('Review busy');
-  }
-
-  async process(path: string) {
-    const current = await this.store.read(path);
-    const pending = current?.data.pending;
-    const now = this.now();
-    if (!current || !pending || pending.due > now) return;
-    // A bounded lease prevents several replicas calling the provider at once.
-    const leased = { ...pending, due: now + 30000, attempts: pending.attempts + 1 };
-    if (!await this.store.write(path, { ...current.data, pending: leased }, current.etag)) return;
-    const claim = await this.store.read(path);
-    if (!claim || claim.data.pending?.sealed !== leased.sealed || claim.data.pending.due !== leased.due) return;
-    const event: Evidence = this.receipts.open(path, leased.sealed);
-    let finding, fallback = false;
-    try { finding = await this.reviewer.review(event); }
-    catch {
-      if (leased.attempts < 4 && now - leased.at < 3600000) {
-        await this.store.write(path, { ...claim.data, pending: { ...leased, due: now + 15000 * 2 ** leased.attempts } }, claim.etag);
-        console.warn('Feedback review deferred', { attempts: leased.attempts });
-        return;
-      }
-      fallback = true;
-      finding = 'other' as const;
-    }
-    const ticket = report(path.split('/').at(-1)!.slice(0, -5), leased.at, event, finding, fallback);
-    const { pending: _discard, ...rest } = claim.data;
-    if (await this.store.write(path, { ...rest, ticket }, claim.etag)) {
-      console.info('Feedback ticket published', { finding, fallback, delayMs: now - leased.at });
-    }
-  }
-  async drain() {
-    const batch: Promise<void>[] = [];
-    for await (const path of this.store.due(this.now())) {
-      batch.push(this.process(path).catch(() => { console.error('Feedback review unavailable'); }));
-      if (batch.length >= 4) await Promise.all(batch.splice(0));
-    }
-    await Promise.all(batch);
   }
 }

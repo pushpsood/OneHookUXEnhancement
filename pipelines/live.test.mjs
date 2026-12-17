@@ -37,7 +37,7 @@ async function login(n) {
 const exhausted = Symbol('verified daily limit');
 const windows = new Map();
 async function request(path, status, body, token, options = {}) {
-  if (token) {
+  if (token && !path.endsWith('/feedback')) {
     const last = windows.get(token) ?? [];
     if (last.length >= 20) await delay(Math.max(0, last.shift() + 61_000 - Date.now()));
     last.push(Date.now());
@@ -170,6 +170,7 @@ test('live release verification', { timeout: 300_000 }, async t => {
     const body = { message: 'Weekly check-in', sessionOptions: { persist: true } };
     const post = () => request(memberPath, 200, body, owner, { key });
     const path = memberPath + '/sessions/' + key;
+    let vote;
     try {
       const first = await request(memberPath, 200, body, owner, { key, stream: true });
       assert.equal(first.session?.sessionId, key);
@@ -178,6 +179,9 @@ test('live release verification', { timeout: 300_000 }, async t => {
       assert.ok(first.feedbackToken, 'Missing rating proof');
       await request(memberPath + '/feedback', 400, { feedbackToken: first.feedbackToken, helpful: false }, other);
       await request('/api/admin/mr-onehook/feedback', 403, {}, other);
+      vote = { feedbackToken: first.feedbackToken, helpful: true, detail: 'Synthetic gamma release verification. Clear follow-up.' };
+      const submitted = await request(memberPath + '/feedback', 200, vote, owner);
+      assert.ok(submitted.accepted && !submitted.reviewed);
       const replay = await post();
       assert.equal(replay.reply, first.reply);
       assert.deepEqual(replay.nextStep, first.nextStep);
@@ -193,6 +197,13 @@ test('live release verification', { timeout: 300_000 }, async t => {
       await request(path, 204, undefined, owner, { method: 'DELETE' });
     }
     await request(path, 404, undefined, owner);
+    // Replays read the same ticket. Never print the token or the vote.
+    for (let check = 0; check < 18; check++) {
+      const result = await request(memberPath + '/feedback', 200, vote, owner);
+      if (result.reviewed && result.accepted) return;
+      await delay(6000);
+    }
+    assert.fail('Feedback did not reach a ticket after chat deletion');
   });
   await t.test('emotional support and urgent safety bypass session persistence', async () => {
     const lonely = await say('I feel lonely');

@@ -1,3 +1,4 @@
+import { AzureReviewQueue } from './feedback/queue';
 import { startFeedback } from './feedback/runtime';
 import { AzureChatModel, ModelRouter } from './agent/model';
 import { MemberMemory } from './agent/memory';
@@ -220,7 +221,8 @@ if (contextualConfig.ready && blobServiceClient) {
     const usage = new AttachmentUsageLedger(proStore, attachmentConfig);
     attachments = { store: attachmentStore, processor, usage, queue: new AttachmentProcessingQueue(attachmentStore, processor, usage) };
   }
-  const feedback = contextualConfig.stage === 'gamma' ? startFeedback(sessionContainer, memberModel) : undefined;
+  const feedback = contextualConfig.stage === 'gamma' && process.env.FEEDBACK_QUEUE_ACCOUNT
+    ? startFeedback(sessionContainer, new AzureReviewQueue(process.env.FEEDBACK_QUEUE_ACCOUNT, credential)) : undefined;
   contextualServices = {
     client,
     deployment,

@@ -1,3 +1,5 @@
+import { FeedbackWorker } from '../../feedback/worker';
+import type { ReviewEvent } from '../../feedback/queue';
 import { TicketDesk } from '../../feedback/admin';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -18,15 +20,17 @@ test('Azurite: a vote survives deletion and a fresh chat, two restarted workers 
   const session = await sessionStore.get(subject, exchangeId);
   assert.ok(session);
   let count = 0;
-  const make = async () => new FeedbackInbox(new BlobInbox(container), await receiptKey(container), {
+  const jobs: ReviewEvent[] = [];
+  const queue = { send: async (job: ReviewEvent) => { jobs.push(job); } };
+  const make = async () => new FeedbackWorker(new BlobInbox(container), await receiptKey(container), {
     review: async input => {
       count++;
       assert.equal(input.prompt, 'Find me a match');
       assert.equal(input.detail, 'synthetic review');
       return 'confusing';
     },
-  });
-  const inbox = await make();
+  }, queue);
+  const inbox = new FeedbackInbox(new BlobInbox(container), await receiptKey(container), queue);
   const token = restoredFeedback(inbox, subject, false, session.messages, 1);
   const vote = { ...token, helpful: false, detail: 'synthetic review' };
   await Promise.all(Array.from({ length: 12 }, () => inbox.submit(subject, vote)));
@@ -42,7 +46,8 @@ test('Azurite: a vote survives deletion and a fresh chat, two restarted workers 
   const fresh = await sessionStore.get(subject, next);
   assert.deepEqual(fresh?.messages.map(m => m.content), ['Weekly check-in', 'What was a good moment?']);
   const replicas = await Promise.all([make(), make()]);
-  await Promise.all(replicas.map(worker => worker.drain()));
+  assert.equal(jobs.length, 1);
+  await Promise.all(replicas.map(worker => worker.deliver(jobs[0]!)));
   assert.equal(count, 1);
   const rows = [];
   for await (const blob of container.listBlobsFlat({ prefix: 'feedback/' })) {

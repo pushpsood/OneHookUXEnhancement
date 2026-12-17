@@ -34,6 +34,21 @@ terraform show -json "$plan" | jq -e --arg app "$expected" --arg stage "$stage" 
 terraform apply -input=false -lock-timeout=5m "$plan"
 app=$(terraform output -raw app_service_name)
 url=$(terraform output -raw chatbot_url)
+if [[ "$stage" == gamma ]]; then
+  worker=$(terraform output -raw feedback_function_name)
+  [[ "$worker" == mr-onehook-feedback-gamma-ag8rob ]]
+  az functionapp deployment source config-zip --resource-group "$group" --name "$worker" \
+    --src "$artifact/feedback.zip" --build-remote false --timeout 300 --only-show-errors --output none
+  for attempt in {1..24}; do
+    names=$(az functionapp function list --resource-group "$group" --name "$worker" --query '[].name' --only-show-errors -o tsv || true)
+    if grep -Eq '(^|/)reviewFeedback$' <<<"$names" && grep -Eq '(^|/)recoverFeedback$' <<<"$names"; then
+      echo "Queue and recovery triggers registered"
+      break
+    fi
+    [[ "$attempt" != 24 ]] || { echo "Feedback triggers missing"; exit 1; }
+    sleep 5
+  done
+fi
 az webapp deploy --type zip --resource-group "$group" --name "$app" \
   --src-path "$artifact/app.zip" --restart true --only-show-errors --output none
 for attempt in {1..24}; do
