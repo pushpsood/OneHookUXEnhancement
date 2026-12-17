@@ -18,8 +18,13 @@ export async function chooseMac(mode, token, request = fetch) {
       console.log('Agent availability unavailable (HTTP ' + response.status + ')');
       return false;
     }
-    return (await response.json()).value.some(available);
-  } catch {
+    const agents = (await response.json()).value;
+    const mac = agents.find(a => a.id === 25);
+    console.log('Agent availability', mac?.status ?? 'not visible', mac?.enabled === true ? 'enabled' : 'disabled',
+      mac?.assignedRequest ? 'busy' : 'idle', mac?.systemCapabilities?.OH_GAMMA_MOBILE === '1' ? 'verified' : 'capabilities unavailable');
+    return agents.some(available);
+  } catch (error) {
+    console.log("Agent availability lookup failed", error.name);
     return false;
   }
 }

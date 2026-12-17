@@ -10,6 +10,8 @@ import urllib.request
 
 
 def device():
+    if os.environ.get("OH_GAMMA_MOBILE") == "1":
+        return subprocess.check_output([sys.executable, str(Path(__file__).with_name("mac-simulator.py")), "device"], text=True).strip()
     raw = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], timeout=90)
     for runtime, phones in reversed(list(json.loads(raw)["devices"].items())):
         if "iOS-26" in runtime:

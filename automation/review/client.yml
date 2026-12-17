@@ -23,10 +23,12 @@ jobs:
   - job: Route
     pool:
       vmImage: ubuntu-24.04
-    timeoutInMinutes: 5
+    timeoutInMinutes: 12
     steps:
       - checkout: self
         persistCredentials: false
+        fetchDepth: 1
+        fetchTags: false
       - bash: node automation/review/mobile-route.mjs
         name: selectPool
         env:
@@ -35,7 +37,7 @@ jobs:
   - job: MacMobile
     dependsOn: Route
     condition: and(succeeded(), eq('${{ parameters.suite }}', 'probe'))
-    timeoutInMinutes: 5
+    timeoutInMinutes: 12
     pool:
       name: OneHook-Gamma-Mobile
       demands:
@@ -44,9 +46,13 @@ jobs:
     steps:
       - checkout: self
         persistCredentials: false
+        fetchDepth: 1
+        fetchTags: false
         clean: true
       - bash: bash automation/review/mac-probe.sh
         displayName: Check isolated mobile toolchains
+      - bash: python3 automation/review/mac-simulator.py boot
+        displayName: Reuse the dedicated simulator
   - ${{ each platform in split('Web,Android,iOS,BuildSimulator', ',') }}:
     - job: ${{ platform }}
       timeoutInMinutes: 55
@@ -68,6 +74,8 @@ jobs:
       steps:
         - checkout: self
           persistCredentials: false
+          fetchDepth: 1
+          fetchTags: false
         - task: NodeTool@0
           inputs:
             versionSpec: '24.x'
