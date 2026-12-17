@@ -190,22 +190,25 @@ export async function runTurn(
           ? 'I haven’t changed Discover. Ask me in a separate chat without a connection if you’d like to update your preferences.'
           : 'I haven’t changed Discover. Tell me directly what you’d like, for example “Find me someone who enjoys hiking.”';
       } else {
+        const browseOnly = preview?.step?.kind === 'browse';
         const mode = await services.suggestionRecorder?.mode?.(subject).catch(() => undefined);
         if (!mode || mode.status !== 'ON' || !services.actions) {
           const status = mode && mode.status !== 'ON' ? 'MATCHING_OFF' : 'UNAVAILABLE';
           if (prior?.code) await services.actions?.discard(subject, input.sessionId, prior.code);
-          options = nextStep('interest', { topics: preview!.step!.topics!, replies: ['Review my matches'] });
+          options = nextStep('interest', { topics: preview!.step!.topics!, ...(browseOnly && { browseOnly: true }), replies: ['Review my matches'] });
           text.reply = suggestion.reasoning + (status === 'UNAVAILABLE'
             ? ' I couldn’t check Discover right now. Nothing has changed.'
             : mode?.status === 'ERASING'
               ? ' Your matching profile is being removed. Wait for that to finish before setting up Discover again.'
               : ' Matching is off, so I didn’t update Discover. To see profiles, finish your matching profile and turn on matching in Discover.');
           outcome = { matchSuggestion: { status, reasoning: suggestion.reasoning } };
-        } else if (canSaveDiscover === false) {
+        } else if (browseOnly || canSaveDiscover === false) {
           // Keep the existing browse contract for older apps. No confirmation code or pending write.
           if (prior?.code) await services.actions.discard(subject, input.sessionId, prior.code);
           options = nextStep('browse', { topics: preview!.step!.topics! });
-          text.reply = suggestion.reasoning + ' ' + browseRules;
+          text.reply = browseOnly && canSaveDiscover !== false
+            ? 'Use Show profiles to search Discover for ' + options.topics!.join(' or ') + '. Your saved preference stays unchanged.'
+            : suggestion.reasoning + ' ' + browseRules;
         } else {
           const id = input.persistSession ? input.sessionId ?? requestId : undefined;
           const code = await services.actions.propose(subject, id, suggestion, mode.generation);

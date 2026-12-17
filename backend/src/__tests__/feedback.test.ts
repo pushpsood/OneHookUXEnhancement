@@ -55,6 +55,8 @@ test('optional detail, repeat delivery and late corrections update one ticket, t
   assert.equal(seen[0]?.detail, 'forgot hiking at [removed]');
   assert.equal(row().ticket.scenario, 'discover');
   assert.equal(row().ticket.finding, 'lost_context');
+  assert.match(row().ticket.reproduce, /Hiking.*Don’t save.*Both/);
+  assert.match(row().ticket.prompt, /failing regression test.*pull request.*human review.*gamma E2E/);
   assert.doesNotMatch(JSON.stringify(row()), /private test|forgot hiking|sealed|pending/);
   await inbox.submit('a', vote);
   assert.ok(row().ticket);

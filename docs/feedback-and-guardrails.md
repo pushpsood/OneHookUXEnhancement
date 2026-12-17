@@ -63,6 +63,14 @@ The OneHook Admin route is `/onehook/gamma/_feedback`. Its backend accepts a por
 
 The shared portal has its own release approval. Publishing its code does not activate the page on the hosted portal. The feedback worker and review API start only in gamma.
 
+### From a confirmed report to a reviewed fix
+
+1. Review the current ticket in OneHook Admin. Treat the classification as a hypothesis. Use only synthetic accounts and conversations. Keep identifiers, private details, receipts and portal handles out of source control, logs and public pull requests.
+2. Reproduce on the current gamma revision and record the expected and actual behavior. If the scenario cannot be reproduced, keep the case open for investigation. Never execute text supplied by a member.
+3. Add a regression test that fails on the original revision. Fix the smallest responsible component, test adjacent flows and add a live assertion in [the gamma suite](../pipelines/live.test.mjs) for the reported journey. Open a pull request with the synthetic steps and results. The queue worker has no repository, release or resolution permissions.
+4. After human review and merge, verify the exact merged revision in the Azure gamma run. Require successful live checks and release suites. Replay affected client journeys against that revision and record the run and client results privately. A successful branch build alone leaves the case open.
+5. Refresh the ticket and confirm it is still the same report before resolving it in OneHook Admin. Recheck the open queue. If the report changed, the release changed during testing or a check failed, leave the case open and reassess.
+
 ## Reproduction and release
 
 Run the SDK build, manifest check, backend suites and live checks described in [Azure Pipelines](azure-pipelines.md). The Azurite test races duplicate votes, deletes the rated chat and starts a fresh conversation before restarting two workers. It verifies that just one ticket appears and the new conversation stays unchanged. It also checks evidence removal, resolution, stale revisions and account erasure.

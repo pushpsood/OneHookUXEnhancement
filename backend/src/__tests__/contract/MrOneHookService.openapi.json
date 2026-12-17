@@ -1863,6 +1863,10 @@
                             "type": "string"
                         }
                     },
+                    "browseOnly": {
+                        "type": "boolean",
+                        "description": "Retain an explicit no-save choice while clarifying a search. Never authorizes a write."
+                    },
                     "code": {
                         "type": "string"
                     },

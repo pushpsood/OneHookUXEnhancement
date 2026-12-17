@@ -165,6 +165,39 @@ test('live release verification', { timeout: 300_000 }, async t => {
     }
     assert.fail('Missing completed refinement');
   });
+  await t.test('Discover keeps a pending choice after declining a save, including after reload', async () => {
+    const id = randomUUID();
+    const path = memberPath + '/sessions/' + id;
+    const send = (message, key = randomUUID()) => request(memberPath, 200, {
+      message, sessionOptions: { persist: true, ...(key !== id && { sessionId: id }) },
+    }, owner, { key, stream: true });
+    const first = await send('Find someone who likes ice cream', id);
+    try {
+      assert.equal(first.session?.sessionId, id);
+      assert.deepEqual((await send('Hiking')).nextStep?.alternative, ['hiking']);
+      const choice = await send("Don't save");
+      assert.equal(choice.nextStep?.kind, 'refine');
+      assert.equal(choice.nextStep.browseOnly, true);
+      assert.deepEqual(choice.nextStep.topics, ['ice cream']);
+      assert.deepEqual(choice.nextStep.alternative, ['hiking']);
+      assert.ok(!choice.nextStep.code && !choice.matchSuggestion);
+      const restored = await request(path, 200, undefined, owner);
+      assert.deepEqual(restored.session.messages.at(-1).nextStep, choice.nextStep);
+      const check = answer => {
+        assert.equal(answer.matchSuggestion?.status, 'MATCHING_OFF');
+        assert.equal(answer.nextStep?.kind, 'interest');
+        assert.deepEqual(answer.nextStep.topics, ['ice cream', 'hiking']);
+        assert.ok(answer.contextUsed.chatSession && answer.nextStep.browseOnly && !answer.nextStep.code);
+        assert.doesNotMatch(answer.reply, /show profiles/i);
+      };
+      check(await send('Both'));
+      await send('Find someone who likes ice cream');
+      await send('Hiking');
+      check(await send('Both, without saving'));
+    } finally {
+      await request(path, 204, undefined, owner, { method: 'DELETE' });
+    }
+  });
   await t.test('session persistence, network retry, cross-account denial and deletion', async () => {
     const key = randomUUID();
     const body = { message: 'Weekly check-in', sessionOptions: { persist: true } };

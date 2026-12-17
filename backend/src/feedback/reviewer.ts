@@ -70,8 +70,10 @@ export function report(id: string, at: number, event: Evidence, finding: Finding
     scenario: event.scenario, scope: event.connected ? 'connection' : 'personal',
     helpful: event.helpful, hasDetail: !!event.detail, finding, review: fallback ? 'needs human review' : 'triaged',
     priority: finding === 'unsafe' ? 'urgent' : event.helpful ? 'low' : 'normal',
-    reproduce: scenarios[event.scenario],
-    prompt: findings[finding] + ' Reproduce with synthetic data on gamma. Add a failing test if confirmed, then verify on web, iOS and Android. Require human review.',
+    reproduce: event.scenario === 'discover' && finding === 'lost_context'
+      ? 'Find someone who likes ice cream. Reply “Hiking”, then “Don’t save”. Check both options remain. Choose “Both” and verify no preference changed.'
+      : scenarios[event.scenario],
+    prompt: findings[finding] + ' Reproduce with synthetic data on gamma. If confirmed, add a failing regression test, fix the issue and open a pull request for human review. Keep the ticket open until the reviewed fix passes gamma E2E on web, iOS and Android.',
   };
 }
 export type Ticket = ReturnType<typeof report>;

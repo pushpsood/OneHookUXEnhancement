@@ -41,19 +41,42 @@ interface Review {
 }
 type Classify = (terms: string[]) => Promise<boolean>;
 
+// Selection and permission to save are independent. A browse instruction
+// alone cannot resolve an outstanding choice between two sets of interests.
+function searchIntent(message: string) {
+  const text = message.trim().replace(/[.!?]+$/, '').trimEnd();
+  // Do not steal full requests like "Show me people who enjoy cycling".
+  const suffix = /(?:^|,\s*|\s+)(?:(?:and |but )?(?:please )?(?:don['’]?t|do not) save(?: it)?|without saving(?: it)?|just browse|browse only)(?: please)?$/i;
+  const prefix = /^(?:(?:just )?browse(?: only)?|just (?:look|show me)|show (?:me )?(?:profiles|people|matches)(?: for)?(?= both\b|$)|show me(?= both\b)|(?:please )?(?:don['’]?t|do not) save(?: it)?)(?:$|[\s,]+)/i;
+  const selection = text.replace(suffix, '').trimEnd().replace(prefix, '');
+  return { selection, browseOnly: selection !== text };
+}
+
 // Only complete, affirmative phrases in the member's own words enter a preview.
 // A classifier can veto a new phrase but can never supply text or issue a command.
 export async function reviewInterests(
   message: string, previous?: ChatNextStep, saved?: readonly string[], classify?: Classify,
 ): Promise<Review | undefined> {
-  const question = (guidance: string, topics: string[] = [], replies?: string[]): Review =>
-    ({ guidance, step: nextStep('interest', { topics, ...(replies && { replies }) }) });
-  const ready = (topics: string[], usedHistory = false): Review => topics.length > 4
-    ? question('Which four should I prioritize? Discover is unchanged.', [], topics.slice(0, 4))
-    : { suggestion: proposal(topics), step: nextStep('discover', { topics }), usedHistory };
   const active = previous && ['interest', 'discover', 'refine', 'browse'].includes(previous.kind);
   const prior = active ? previous.topics ?? [] : [];
   const other = active ? previous.alternative : undefined;
+  const intent = searchIntent(message);
+  const text = intent.selection;
+  const raw = requestTerms(text);
+  const continuing = active && !raw && !begin.test(message) && !reuseInterests.test(message);
+  const browseOnly = intent.browseOnly || (continuing && (previous.kind === 'browse' || previous.browseOnly === true));
+  const browsing = browseOnly ? { browseOnly: true } : {};
+  const question = (guidance: string, topics: string[] = [], replies?: string[]): Review =>
+    ({ guidance, step: nextStep('interest', { topics, ...browsing, ...(replies && { replies }) }) });
+  const ready = (topics: string[], usedHistory = false, browse = browseOnly): Review => topics.length > 4
+    ? question('Which four should I prioritize? Discover is unchanged.', [], topics.slice(0, 4))
+    : { suggestion: proposal(topics), step: nextStep(browse ? 'browse' : 'discover', { topics }), usedHistory };
+  const clarify = (alternative: string[]): Review => ({
+    guidance: (browseOnly ? 'Nothing will be saved. ' : '') + 'Keep ' + prior.join(', ') +
+      ' and add ' + alternative.join(', ') + ', or just ' + alternative.join(', ') + '?',
+    step: nextStep('refine', { topics: prior, alternative, ...browsing, replies: ['Both', 'Just ' + alternative.join(', ')] }),
+    usedHistory: true,
+  });
   if (cancel.test(message) && previous) {
     return { guidance: active ? 'Cancelled. Discover is unchanged.' : 'We can leave it there. What would you like to do next?', usedHistory: true };
   }
@@ -64,12 +87,11 @@ export async function reviewInterests(
     return ready([...new Set(selected)]);
   }
   if (begin.test(message)) return question('What would you enjoy sharing with someone? You can name a favourite food, activity or interest.');
-  const raw = requestTerms(message);
-  const text = message.trim().replace(/[.!?]+$/, '');
   if (!raw && !active) return;
-  if (!raw && previous?.kind !== 'interest' && prior.length && /^(?:browse|just (?:look|show me|browse)|show (?:me )?(?:profiles|people|matches)|don['’]?t save(?: it)?)[.!?]*$/i.test(text)) {
-    return { guidance: 'Use Show profiles to search Discover for ' + prior.join(' or ') + '. Your saved preference stays unchanged.',
-      step: nextStep('browse', { topics: prior }), usedHistory: true };
+  if (!raw && intent.browseOnly && (!text || /^refine (?:the |my )?search$/i.test(text))) {
+    if (other?.length) return clarify(other);
+    if (prior.length) return ready(prior, true);
+    return question('What should I search for? Nothing will be saved.');
   }
   if (!raw && other) {
     if (/^(?:both|combine|add (?:it|both)|all|dono(?: chalega)?|दोनों)$/i.test(text)) return ready([...new Set([...prior, ...other])], true);
@@ -79,7 +101,8 @@ export async function reviewInterests(
   if (!raw && /^(?:save(?: it| (?:it )?for discover)?|confirm|yes|go ahead|apply)$/i.test(text)) {
     // A typed save can request another preview with the latest membership.
     // Only the issued confirmation command can commit a preference.
-    if (previous?.kind === 'browse' && prior.length && /^save\b/i.test(text)) return ready(prior, true);
+    if (intent.browseOnly && prior.length) return other?.length ? clarify(other) : ready(prior, true);
+    if (previous?.kind === 'browse' && prior.length && /^save\b/i.test(text)) return ready(prior, true, false);
     return { guidance: previous?.code ? 'Use Save for Discover to confirm this exact preference. Nothing has changed yet.'
       : 'Which interests should I use? Discover is unchanged.', step: previous!, usedHistory: true };
   }
@@ -114,8 +137,7 @@ export async function reviewInterests(
   }
   if (!raw && prior.length && (addition.test(text) || / too$/i.test(text))) return { ...ready([...new Set([...prior, ...topics])], true), calls };
   if (!raw && prior.length && updated === text && topics.some(t => !prior.includes(t))) {
-    return { guidance: 'Keep ' + prior.join(', ') + ' and add ' + topics.join(', ') + ', or just ' + topics.join(', ') + '?',
-      step: nextStep('refine', { topics: prior, alternative: topics, replies: ['Both', 'Just ' + topics.join(', ')] }), usedHistory: true, calls };
+    return { ...clarify(topics), calls };
   }
   return { ...ready(topics, !raw), calls };
 }
