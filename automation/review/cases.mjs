@@ -189,7 +189,7 @@ export function boardFields(c, s) {
     (s.proof ? 'Regression build ' + s.proof + '. ' : '');
   const status = s.resolved
     ? 'Done'
-    : !s.board || s.last === 'handoff' || s.last === 'investigate' || s.last === 'unconfirmed'
+    : s.last === 'Investigating' || s.last === 'handoff' || s.last === 'investigate' || s.last === 'unconfirmed'
       ? 'To Do'
       : 'Doing';
   return {
