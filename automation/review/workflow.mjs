@@ -45,7 +45,7 @@ export async function reconcile(io, state) {
   }
   if (decision === 'approved' || decision === 'waiting') {
     const green = await io.validated(state.head);
-    if (!green) return 'validation pending or failed';
+    if (!green) return state.validationStatus ?? 'validation pending';
     if (decision === 'waiting') return decision;
     if (state.merge) return 'waiting for merge event';
     if (io.intakeReady && !(await io.intakeReady(b.base))) return 'waiting for feedback intake on main';

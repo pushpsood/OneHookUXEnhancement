@@ -263,8 +263,12 @@ export async function adapters(cfg, s, save) {
     },
     ...repository(gh, azure, s, save, live),
     async validated(sha) {
+      s.validationStatus = 'validation pending';
       const repro = await prove(sha);
-      if (!repro) return false;
+      if (!repro) {
+        if (repro === false) s.validationStatus = 'regression verification failed';
+        return false;
+      }
       s.proof = repro;
       const candidates = await runs(pipeline, sha);
       const build = candidates.find(
@@ -281,13 +285,16 @@ export async function adapters(cfg, s, save) {
         }
         return false;
       }
+      s.validationRun = build.id;
       if (
         !(await passed(build, [
           'Verify contracts, unit, integration and stress tests, package app',
           'Validate infrastructure without Azure credentials',
         ]))
-      )
+      ) {
+        if (build.status === 'completed') s.validationStatus = 'validation failed';
         return false;
+      }
       const { check_runs } = await gh('commits/' + sha + '/check-runs?filter=latest&per_page=100');
       const trusted = check_runs.some(
         (c) =>
@@ -296,7 +303,12 @@ export async function adapters(cfg, s, save) {
           c.details_url?.endsWith('buildId=' + build.id) &&
           c.conclusion === 'success',
       );
-      return checksOK(check_runs, sha, trusted, (id) => gh('check-runs/' + id + '/annotations?per_page=100'));
+      const ok = await checksOK(check_runs, sha, trusted, (id) =>
+        gh('check-runs/' + id + '/annotations?per_page=100'),
+      );
+      if (!ok && check_runs.some((c) => c.status === 'completed' && c.conclusion !== 'success'))
+        s.validationStatus = 'repository checks blocked';
+      return ok;
     },
     async merge(sha) {
       if (!(await live()) || (await gh('commits/main')).sha !== binding.base) throw Error('Stale merge');

@@ -247,3 +247,16 @@ test('retry supplies the fixed selection test and changed lines without resendin
   assert.equal(request.regression, 'immutable test');
   assert.ok(Object.values(request.failedAttempt).every((x) => x === 'incorrect'));
 });
+
+test('developer status links to the actual build, separates pending from failed, and preserves privacy', () => {
+  const c = snapshot();
+  const s = { last: 'validation pending', binding: { pr: 17 }, validationRun: 65, proof: 64 };
+  const board = boardFields(c, s);
+  assert.match(board['System.Title'], /Validation pending/);
+  assert.doesNotMatch(board['System.Title'], /failed/);
+  assert.match(board['System.Description'], /OneHookUXEnhancement\/pull\/17/);
+  assert.match(board['System.Description'], /buildId=65/);
+  assert.match(board['System.Description'], /buildId=64/);
+  assert.doesNotMatch(board['System.Description'], /private text|BBBBBBBBB/);
+  assert.match(ticketUpdate(row, c, { ...s, last: 'validation failed' }).ticket.review, /Validation failed/);
+});

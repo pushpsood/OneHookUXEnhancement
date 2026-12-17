@@ -144,7 +144,7 @@ export function title(c, s) {
   if (s.last === 'unconfirmed') return 'Reproduction unconfirmed';
   if (s.last === 'waiting' || s.last === 'waiting for review') return 'Human review required';
   if (s.last === 'related') return 'Linked to active investigation';
-  return s.last ?? 'Investigating';
+  return s.last ? s.last.charAt(0).toUpperCase() + s.last.slice(1) : 'Investigating';
 }
 
 export function ticketUpdate(data, c, s) {
@@ -181,15 +181,23 @@ export function ticketUpdate(data, c, s) {
 
 export function boardFields(c, s) {
   const label = title(c, s);
+  const link = (url, text, id) =>
+    Number.isSafeInteger(id) && id > 0 ? '<a href="' + url + id + '">' + text + id + '</a>. ' : '';
+  const build = (name, id) =>
+    link('https://dev.azure.com/onehookclub/OneHook/_build/results?buildId=', name + ' build ', id);
   const progress =
-    (s.binding?.pr ? 'GitHub PR #' + s.binding.pr + '. ' : '') +
-    (s.related ? 'Related work item #' + s.related + '. ' : '') +
-    (s.release ? 'Gamma build ' + s.release + '. ' : '') +
-    (s.clients ? 'Client build ' + s.clients + '. ' : '') +
-    (s.proof ? 'Regression build ' + s.proof + '. ' : '');
+    link('https://github.com/pushpsood/OneHookUXEnhancement/pull/', 'GitHub PR #', s.binding?.pr) +
+    link('https://dev.azure.com/onehookclub/OneHook/_workitems/edit/', 'Related work item #', s.related) +
+    build('Regression', s.proof ?? s.proofRun) +
+    build('Validation', s.validationRun) +
+    build('Gamma', s.release) +
+    build('Client', s.clients ?? s.clientRun);
   const status = s.resolved
     ? 'Done'
-    : s.last === 'Investigating' || s.last === 'handoff' || s.last === 'investigate' || s.last === 'unconfirmed'
+    : s.last === 'Investigating' ||
+        s.last === 'handoff' ||
+        s.last === 'investigate' ||
+        s.last === 'unconfirmed'
       ? 'To Do'
       : 'Doing';
   return {
