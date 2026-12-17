@@ -895,6 +895,7 @@ Empty response object `{}` returned on `204 No Content`.
 | `expiresAt` | `string` | Yes | ISO-8601 deadline. |
 | `topics` | `string[]` | No | Member-reviewed interests. |
 | `alternative` | `string[]` | No | A possible change awaiting clarification. |
+| `browseOnly` | `boolean` | No | The active search should stay read-only while the member clarifies their interests. This hint never authorizes a write. |
 | `code` | `string` | No | Single-use review code. Only submit on explicit member confirmation or cancellation. |
 | `replies` | `string[]` | No | Suggested responses for the member to select. Never send automatically. |
 

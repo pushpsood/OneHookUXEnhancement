@@ -256,6 +256,8 @@ function fakeSessionStore() {
   };
 }
 
+const invitation = 'Draft one short, respectful invitation to coffee. Use only the details in this question.';
+
 /** Model fake: the answer depends on the last message's text. */
 const model = {
   chat: {
@@ -265,6 +267,9 @@ const model = {
         const upstream = /^upstream-(\d{3})$/.exec(last);
         if (upstream) throw Object.assign(new Error('upstream'), { status: Number(upstream[1]) });
         if (last === 'model-broken') throw new Error('model broke');
+        if (last === invitation) return { choices: [{ message: { content: JSON.stringify({
+          reply: 'Would you like to get coffee sometime?', mood: 'Friendly',
+        }) } }] };
         const answer = last === 'find someone'
           ? { reply: 'I will look.', mood: 'Excited', matchSuggestion: { prompt: 'someone outdoorsy', reasoning: 'You asked for someone outdoorsy' } }
           : last === 'need context'
@@ -481,6 +486,13 @@ test('(c) every route answers bodies that match its declared responses in mr-one
     // ProductConnectionChat
     await call('product chat', 200, { method: 'POST', path: chat, as: ['p1', 'SUPER'], body: { message: 'hello' } });
     await call('free tier + suggestion', 200, { method: 'POST', path: chat, as: ['p2', 'MUST'], body: { message: 'find someone' } });
+    const draft = await call('connection draft with unexpected model mood', 200, {
+      method: 'POST', path: chat, as: ['coffee-pair', 'INFINITY'], body: { message: invitation, matchId: 'm-ok' },
+    });
+    assert.equal(observed.at(-1)?.status, 200, 'Authenticated coffee draft');
+    assert.equal(draft.mood, 'Neutral');
+    assert.match(draft.reply, /coffee/);
+    assert.ok(draft.contextUsed.match && !draft.session && !draft.matchSuggestion);
     await call('connection chat asking for context', 200, { method: 'POST', path: chat, as: ['p3', 'SUPER'], body: { message: 'need context', matchId: 'm-ok' } });
     const withMessages = await call('connection chat with certified messages', 200, { method: 'POST', path: chat, as: ['p3', 'SUPER'], body: { message: 'hello', matchId: 'm-ok', ephemeralMessageContext: excerpt('p3', 'm-ok') } });
     assert.equal(withMessages.contextUsed.messageCount, 1);

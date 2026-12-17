@@ -57,6 +57,16 @@ async function request(path, status, body, token, options = {}) {
     assert.equal(problem.remainingMessages, 0);
     return exhausted;
   }
+  if (stage === 'gamma' && r.status >= 500 && r.status !== status && path === memberPath) {
+    const problem = await r.json().catch(() => null);
+    const phase = r.headers.get('x-onehook-failure');
+    // Never print a response body, prompt, pair ID, token or provider error.
+    console.error('Member chat failure', {
+      status: r.status,
+      phase: phase && /^(?:plan|turn|context|match-context|tools|drafting|saving|delivery|entitlement|certificate-keys|output-(?:json|reply|context|tool))$/.test(phase) ? phase : 'unknown',
+      requestId: typeof problem?.requestId === 'string' && /^[a-f0-9-]{36}$/i.test(problem.requestId) ? problem.requestId : 'unknown',
+    });
+  }
   assert.equal(r.status, status, 'Unexpected response to ' + (options.method ?? (body ? 'POST' : 'GET')) + ' ' + path.split('/sessions/')[0]);
   assert.equal(r.headers.get('x-onehook-revision'), revision, 'Wrong release served');
   if (options.stream) {
@@ -165,6 +175,39 @@ test('live release verification', { timeout: 300_000 }, async t => {
     }
     assert.fail('Missing completed refinement');
   });
+  await t.test('Discover keeps a pending choice after declining a save, including after reload', async () => {
+    const id = randomUUID();
+    const path = memberPath + '/sessions/' + id;
+    const send = (message, key = randomUUID()) => request(memberPath, 200, {
+      message, sessionOptions: { persist: true, ...(key !== id && { sessionId: id }) },
+    }, owner, { key, stream: true });
+    const first = await send('Find someone who likes ice cream', id);
+    try {
+      assert.equal(first.session?.sessionId, id);
+      assert.deepEqual((await send('Hiking')).nextStep?.alternative, ['hiking']);
+      const choice = await send("Don't save");
+      assert.equal(choice.nextStep?.kind, 'refine');
+      assert.equal(choice.nextStep.browseOnly, true);
+      assert.deepEqual(choice.nextStep.topics, ['ice cream']);
+      assert.deepEqual(choice.nextStep.alternative, ['hiking']);
+      assert.ok(!choice.nextStep.code && !choice.matchSuggestion);
+      const restored = await request(path, 200, undefined, owner);
+      assert.deepEqual(restored.session.messages.at(-1).nextStep, choice.nextStep);
+      const check = answer => {
+        assert.equal(answer.matchSuggestion?.status, 'MATCHING_OFF');
+        assert.equal(answer.nextStep?.kind, 'interest');
+        assert.deepEqual(answer.nextStep.topics, ['ice cream', 'hiking']);
+        assert.ok(answer.contextUsed.chatSession && answer.nextStep.browseOnly && !answer.nextStep.code);
+        assert.doesNotMatch(answer.reply, /show profiles/i);
+      };
+      check(await send('Both'));
+      await send('Find someone who likes ice cream');
+      await send('Hiking');
+      check(await send('Both, without saving'));
+    } finally {
+      await request(path, 204, undefined, owner, { method: 'DELETE' });
+    }
+  });
   await t.test('session persistence, network retry, cross-account denial and deletion', async () => {
     const key = randomUUID();
     const body = { message: 'Weekly check-in', sessionOptions: { persist: true } };
@@ -223,7 +266,14 @@ test('live release verification', { timeout: 300_000 }, async t => {
     }
   });
   await t.test('AI drafts a reply for the test pair without writing a preference', async () => {
-    const answer = await say('Draft one short, respectful invitation to coffee. Use only the details in this question.', { matchId: pair });
-    assert.ok(answer.contextUsed.match && /coffee/i.test(answer.reply) && !answer.matchSuggestion && !answer.session);
+    // Independent turns, not retries. Any failure fails the release.
+    const ids = new Set();
+    for (let sample = 0; sample < 3; sample++) {
+      const answer = await say('Draft one short, respectful invitation to coffee. Use only the details in this question.', { matchId: pair });
+      assert.ok(answer.contextUsed.match && /coffee/i.test(answer.reply) && !answer.matchSuggestion && !answer.session);
+      assert.ok(['Happy', 'Neutral', 'Thinking', 'Sad', 'Excited'].includes(answer.mood));
+      assert.ok(answer.requestId && !ids.has(answer.requestId));
+      ids.add(answer.requestId);
+    }
   });
 });

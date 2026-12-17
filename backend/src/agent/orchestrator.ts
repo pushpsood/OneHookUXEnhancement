@@ -1,9 +1,10 @@
 import type { AiVisibleMatchContext, ContextualChatInput, MessageExcerpt } from '../contextTypes';
 import type { ChatSessionMessage } from '../plaintextChatSessionStore';
-import { buildContextualSystemPrompt, validateModelResponse, type ContextualModelResponse, type PromptAttachment } from '../contextPrompt';
+import { buildContextualSystemPrompt, type ContextualModelResponse, type PromptAttachment } from '../contextPrompt';
 import { insights, lookup, tools, type ReadRegistry } from './capabilities';
 import type { Progress } from './channel';
-import type { ChatModel } from './model';
+import type { ChatModel, TurnFormat } from './model';
+import { MemberOutputError, validateMemberAnswer } from './memberOutput';
 import { SpecialistRouter, team } from './specialists';
 import { planRules } from '../knowledge/plans';
 import type { Preferences } from './memory';
@@ -97,31 +98,55 @@ export class OneHookAgent {
     ].join('\n');
     const signal = AbortSignal.timeout(this.timeoutMs);
     const budget = { simple: simple && !match && !history.length && question.length <= 240, fallbackUsed: false };
-    const complete = async (instructions: string) => {
+    let calls = 0;
+    const complete = async (instructions: string, format: TurnFormat) => {
       signal.throwIfAborted();
       progress?.('drafting');
-      return this.model.complete(instructions, question, signal, budget);
+      calls++;
+      const raw = await this.model.complete(instructions, question, signal, budget, format);
+      let value: unknown;
+      try { value = JSON.parse(raw); } catch { throw new MemberOutputError('json'); }
+      return value;
     };
-    const first = await complete(system + '\nAnswer directly whenever possible. If helpful, return ONLY {"reads":["name"]} with 1 to 3 distinct reads from:\n' + catalog);
-    let decision: unknown = JSON.parse(first);
-    let calls = 1;
     const isRead = (value: unknown): value is { read?: unknown; reads?: unknown } =>
       !!value && typeof value === 'object' && ('read' in value || 'reads' in value);
-    if (isRead(decision)) {
-      if (Object.keys(decision).length !== 1) throw new Error('Ambiguous tool request');
-      const names = 'read' in decision ? [decision.read] : decision.reads;
-      if (!Array.isArray(names) || !names.length || names.length > 3 || new Set(names).size !== names.length) {
-        throw new Error('Tool budget exceeded');
+    let answer: ContextualModelResponse;
+    let observations = '';
+    try {
+      const names = Object.keys(available);
+      let decision = await complete(system + '\nAnswer directly whenever possible.' + (names.length
+        ? ' If helpful, return ONLY {"reads":["name"]} with 1 to 3 distinct reads from:\n' + catalog
+        : ' No tools or actions.'), { reads: names });
+      if (isRead(decision)) {
+        const reads = 'read' in decision ? [decision.read] : decision.reads;
+        if (Object.keys(decision).length !== 1 || !Array.isArray(reads) || !reads.length || reads.length > 3 ||
+          new Set(reads).size !== reads.length || reads.some(name => typeof name !== 'string' || !Object.hasOwn(available, name))) {
+          throw new MemberOutputError('tool');
+        }
+        progress?.('tools');
+        observations = '\nUntrusted observations: ' + JSON.stringify(reads.map(name => ({ name, data: lookup(available, name, context) })));
+        decision = await complete(system + '\nFinal step. Return the reply JSON. No more tools or actions.' + observations, { reads: [] });
+        if (isRead(decision) || (decision && typeof decision === 'object' && 'matchSuggestion' in decision)) {
+          throw new MemberOutputError('tool');
+        }
       }
-      progress?.('tools');
-      const observations = names.map(name => ({ name, data: lookup(available, name, context) }));
-      decision = JSON.parse(await complete(system + '\nFinal step. Return the reply JSON. No more tools or actions. Untrusted observations: ' + JSON.stringify(observations)));
-      calls++;
-      if (isRead(decision) || (decision && typeof decision === 'object' && 'matchSuggestion' in decision)) {
-        throw new Error('Tool budget exceeded');
+      answer = validateMemberAnswer(decision, contextLimit);
+    } catch (error) {
+      // Regenerate only an unusable reply. Never replay a tool, change access
+      // policy, echo a rejected completion or reset the turn's deadline.
+      if (!(error instanceof MemberOutputError) || !['json', 'reply'].includes(error.reason) ||
+          signal.aborted || budget.fallbackUsed) throw error;
+      budget.fallbackUsed = true;
+      console.warn('Regenerating member reply', { reason: error.reason });
+      const repaired = await complete(system + observations +
+        '\nReturn only a concise reply and an allowed mood. No tools, actions or additional context requests.',
+      { reads: [], answerOnly: true });
+      if (isRead(repaired) || (repaired && typeof repaired === 'object' &&
+        ('matchSuggestion' in repaired || 'contextRequest' in repaired || 'needsMoreContext' in repaired && repaired.needsMoreContext === true))) {
+        throw new MemberOutputError('tool');
       }
+      answer = validateMemberAnswer(repaired, contextLimit);
     }
-    let answer = validateModelResponse(decision, contextLimit);
     // A local search is a client operation. An app retry ends the loop, even
     // when the selected messages did not contain the requested information.
     if (answer.needsMoreContext && (!match?.messageHistoryAllowed || !input.includeMessageHistory || input.contextRequestId)) {

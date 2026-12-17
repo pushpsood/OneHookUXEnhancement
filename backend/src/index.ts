@@ -1,3 +1,4 @@
+import { memberOutput } from './agent/memberOutput';
 import { AzureReviewQueue } from './feedback/queue';
 import { startFeedback } from './feedback/runtime';
 import { AzureChatModel, ModelRouter } from './agent/model';
@@ -72,10 +73,12 @@ const client = new AzureOpenAI({
 
 // Optional alternate Azure deployments on the same endpoint. No additional
 // model is required to run the service and no member data leaves this account.
-const alternate = (name?: string) => name && name !== deployment
-  ? new AzureChatModel(new AzureOpenAI({ endpoint, azureADTokenProvider, apiVersion, deployment: name }), name)
-  : undefined;
-const memberModel = new ModelRouter(new AzureChatModel(client, deployment),
+// The older public-chat API version cannot enforce the member turn schema.
+const memberDeployment = (name: string) => new AzureChatModel(new AzureOpenAI({
+  endpoint, azureADTokenProvider, apiVersion: '2024-10-21', deployment: name,
+}), name, memberOutput);
+const alternate = (name?: string) => name && name !== deployment ? memberDeployment(name) : undefined;
+const memberModel = new ModelRouter(memberDeployment(deployment),
   alternate(process.env.AZURE_OPENAI_FAST_DEPLOYMENT), alternate(process.env.AZURE_OPENAI_FALLBACK_DEPLOYMENT));
 
 // Blob Storage Setup

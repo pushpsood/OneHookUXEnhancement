@@ -277,6 +277,22 @@ test('concurrent duplicates claim a turn once, including non-persisted answers',
   assert.deepEqual(counts, { quota: 2, calls: 1, writes: 0 });
 });
 
+test('regenerating a member answer consumes one allowance, saves once and replays without writes', async () => {
+  const { counts, services, sessionStore } = fixture();
+  const agent = new OneHookAgent({ complete: async () => ++counts.calls === 1 ? '{}' : plain }, async () => '');
+  const requestId = randomUUID();
+  const submit = () => runTurn(config, services, agent, {
+    subject: 'tester', memberToken: 'token', retryable: true, requestId, plan: 'FREE',
+    input: parseContextualChatInput({ message: 'Draft a short invitation to coffee.', matchId: 'pair', sessionOptions: { persist: true } }, 4000),
+  });
+  const first = await submit();
+  assert.equal(first.reply, 'Try a walk');
+  assert.ok(first.contextUsed.match && !first.matchSuggestion);
+  assert.equal((await submit()).reply, first.reply);
+  assert.equal((await sessionStore.get('tester', requestId))?.messages.length, 2);
+  assert.deepEqual(counts, { quota: 1, calls: 2, writes: 0 });
+});
+
 test('a quota refusal cancels the claim so the same key is retryable', async () => {
   const { send, services, counts } = fixture();
   const id = randomUUID();
@@ -434,5 +450,84 @@ test('a request to change topics takes precedence over interest clarification', 
   await send(id, undefined, 'Find a match');
   const support = await send(randomUUID(), id, 'I feel lonely');
   assert.equal(support.nextStep?.kind, 'loneliness');
+  assert.deepEqual([counts.calls, counts.writes], [0, 0]);
+});
+
+test('declining a save during refinement keeps both options and never issues another write', async () => {
+  for (const canSave of [true, false]) {
+    const { send, counts } = fixture(canSave);
+    const session = randomUUID();
+    const ask = (text: string) => send(randomUUID(), session, text);
+    const first = await send(session, undefined, 'Find someone who likes ice cream');
+    await ask('Hiking');
+    const clarification = await ask("Don't save");
+    assert.equal(clarification.nextStep?.kind, 'refine');
+    assert.deepEqual(clarification.nextStep.topics, ['ice cream']);
+    assert.deepEqual(clarification.nextStep.alternative, ['hiking']);
+    assert.match(clarification.reply, /ice cream.*hiking/i);
+    assert.ok(!clarification.nextStep.code && !clarification.matchSuggestion);
+    const both = await ask('Both');
+    assert.equal(both.nextStep?.kind, 'browse');
+    assert.deepEqual(both.nextStep.topics, ['ice cream', 'hiking']);
+    assert.ok(both.contextUsed.chatSession && !both.nextStep.code && !both.matchSuggestion);
+    const edited = await ask('Add cycling');
+    assert.deepEqual(edited.nextStep?.topics, ['ice cream', 'hiking', 'cycling']);
+    assert.equal(edited.nextStep?.kind, 'browse');
+    assert.ok(!edited.nextStep?.code);
+    if (first.nextStep?.code) await assert.rejects(ask('Confirm ' + first.nextStep.code), /EXPIRED/);
+    assert.deepEqual([counts.calls, counts.writes], [0, 0]);
+  }
+});
+
+test('browse and interest selection compose in one turn without confirmation or inference', async () => {
+  for (const [text, topics] of [
+    ['Both, without saving', ['ice cream', 'hiking']],
+    ['Show me both', ['ice cream', 'hiking']],
+    ['Just hiking, don’t save it', ['hiking']],
+    ['Browse both', ['ice cream', 'hiking']],
+    ['Keep it, without saving', ['ice cream']],
+    ["Don't save, both", ['ice cream', 'hiking']],
+  ] as const) {
+    const { send, counts } = fixture();
+    const id = randomUUID();
+    await send(id, undefined, 'Find me someone who enjoys icecreams');
+    await send(randomUUID(), id, 'Hiking');
+    const answer = await send(randomUUID(), id, text);
+    assert.deepEqual(answer.nextStep?.topics, topics, text);
+    assert.equal(answer.nextStep?.kind, 'browse');
+    assert.ok(answer.contextUsed.chatSession && !answer.nextStep.code && !answer.matchSuggestion);
+    assert.deepEqual([counts.calls, counts.writes], [0, 0]);
+  }
+});
+
+test('browse-only refinements respect disabled matching and an explicit topic switch', async () => {
+  const { send, counts, services } = fixture();
+  services.suggestionRecorder!.mode = async () => ({ status: 'OFF', generation: 2 });
+  const id = randomUUID();
+  await send(id, undefined, 'Find someone who likes ice cream');
+  const ask = (text: string) => send(randomUUID(), id, text);
+  await ask('Hiking');
+  const pick = await ask('Refine the search without saving');
+  assert.equal(pick.nextStep?.kind, 'refine');
+  assert.deepEqual(pick.nextStep.alternative, ['hiking']);
+  const off = await ask('Both');
+  assert.equal(off.matchSuggestion?.status, 'MATCHING_OFF');
+  assert.deepEqual(off.nextStep?.topics, ['ice cream', 'hiking']);
+  assert.ok(!off.nextStep?.code && off.nextStep?.kind !== 'browse');
+  assert.doesNotMatch(off.reply, /show profiles/i);
+  assert.equal((await ask('I feel lonely')).nextStep?.kind, 'loneliness');
+  assert.deepEqual([counts.calls, counts.writes], [0, 0]);
+});
+
+test('standalone search verbs keep their meaning and do not inherit an earlier no-save choice', async () => {
+  const { send, counts } = fixture();
+  const id = randomUUID();
+  const first = await send(id, undefined, 'Show me people who enjoy cycling without saving');
+  assert.equal(first.nextStep?.kind, 'browse');
+  assert.deepEqual(first.nextStep.topics, ['cycling']);
+  const fresh = await send(randomUUID(), id, 'Show me people who enjoy chess');
+  assert.deepEqual(fresh.nextStep?.topics, ['chess']);
+  assert.equal(fresh.nextStep?.kind, 'discover');
+  assert.ok(fresh.nextStep.code);
   assert.deepEqual([counts.calls, counts.writes], [0, 0]);
 });

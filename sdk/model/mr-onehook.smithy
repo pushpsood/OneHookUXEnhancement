@@ -491,6 +491,8 @@ structure ChatNextStep {
     expiresAt: String,
     topics: StringList,
     alternative: StringList,
+    /// Retain an explicit no-save choice while clarifying a search. Never authorizes a write.
+    browseOnly: Boolean,
     code: String,
     replies: StringList
 }

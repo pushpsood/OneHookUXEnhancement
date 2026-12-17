@@ -184,6 +184,32 @@ test('Mr OneHook Pro: Free -> Pro -> membership -> keep Pro, on real storage', {
   const member = (name: string) => `${name}-${run}`;
 
   try {
+    // A read-only refinement must round-trip through the saved transcript
+    // and survive replay without reviving the original pending write.
+    const searcher = member('refinement');
+    tierOf.set(searcher, 'INFINITY');
+    const route = '/api/member/product-connection-chat';
+    const searchId = randomUUID();
+    const refine = (message: string, key: string = randomUUID()) => api(searcher, 'POST', route, {
+      message, sessionOptions: { persist: true, ...(key !== searchId && { sessionId: searchId }) },
+    }, { 'Idempotency-Key': key });
+    const original = await refine('Find someone who likes ice cream', searchId);
+    assert.ok(original.body.nextStep?.code);
+    assert.equal((await refine('Hiking')).body.nextStep.kind, 'refine');
+    const noSaveKey = randomUUID();
+    const clarify = await refine("Don't save", noSaveKey);
+    assert.equal(clarify.body.nextStep.browseOnly, true);
+    const restored = await api(searcher, 'GET', route + '/sessions/' + searchId);
+    assert.deepEqual(restored.body.session.messages.at(-1).nextStep, clarify.body.nextStep);
+    assert.deepEqual((await refine("Don't save", noSaveKey)).body.nextStep, clarify.body.nextStep);
+    const picked = await refine('Both');
+    assert.equal(picked.body.nextStep.kind, 'browse');
+    assert.deepEqual(picked.body.nextStep.topics, ['ice cream', 'hiking']);
+    assert.equal(picked.body.nextStep.code, undefined);
+    assert.equal((await refine('Confirm ' + original.body.nextStep.code)).status, 409);
+    assert.deepEqual(discoveries, []);
+    assert.equal((await api(searcher, 'DELETE', route + '/sessions/' + searchId)).status, 204);
+
     const personal = member('personal');
     const say = (message: string, data = {}) => chat(personal, { message, ...data });
     const before = prompts.length;
