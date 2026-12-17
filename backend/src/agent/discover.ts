@@ -63,7 +63,7 @@ export async function reviewInterests(
   const intent = searchIntent(message);
   const text = intent.selection;
   const raw = requestTerms(text);
-  const continuing = active && !raw && !begin.test(message) && !reuseInterests.test(message);
+  const continuing = active && !raw && !begin.test(message) && !reuseInterests.test(message) && !cancel.test(message);
   const browseOnly = intent.browseOnly || (continuing && (previous.kind === 'browse' || previous.browseOnly === true));
   const browsing = browseOnly ? { browseOnly: true } : {};
   const question = (guidance: string, topics: string[] = [], replies?: string[]): Review =>
