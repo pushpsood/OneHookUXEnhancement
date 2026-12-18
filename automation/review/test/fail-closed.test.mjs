@@ -114,7 +114,7 @@ test('a new main requires independent proof and fresh review before it can ship'
   assert.equal(await reconcile(io, state), 'waiting for feedback intake on main');
   assert.ok(!state.merge);
   intake = true;
-  assert.equal(await reconcile(io, state), 'waiting for owner merge');
+  assert.equal(await reconcile(io, state), 'waiting for human merge');
   assert.ok(!state.merge);
 });
 
@@ -172,6 +172,7 @@ test('stale PR base metadata cannot send an approved head to the wrong intake re
   const gh = async (path) => {
     if (path === 'pulls/1') return pr;
     if (path === 'pulls/1/reviews?per_page=100') return reviews;
+    if (path === 'collaborators?per_page=100') return [{id: 2, type: 'User', permissions: {push:true}}];
     assert.equal(path, 'git/ref/heads/main');
     return { ref: 'refs/heads/main', object: { type: 'commit', sha: latest } };
   };

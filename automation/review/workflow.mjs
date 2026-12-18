@@ -1,4 +1,4 @@
-import { decide, latestReviews } from './policy.mjs';
+import { authorizedMerger, decide, latestReviews } from './policy.mjs';
 import { approved, identity } from './lifecycle.mjs';
 import { conversations } from './discussion.mjs';
 import { note, summary } from './investigation.mjs';
@@ -54,7 +54,7 @@ export async function screen(io, s, v, final = false) {
       s.reviewAfter ?? 0,
       Date.now(),
       ...v.reviews
-        .filter((r) => r.state === 'APPROVED' && s.binding.reviewers.includes(r.user?.id))
+        .filter((r) => r.state === 'APPROVED' && (v.writers ?? s.binding.reviewers).includes(r.user?.id))
         .map((r) => Date.parse(r.submitted_at) || 0),
     );
   };
@@ -117,7 +117,7 @@ export async function reconcile(io, state) {
   const hold = await screen(io, state, view);
   if (hold) return hold;
   const b = { ...io.binding, head: state.head, reviewAfter: state.reviewAfter };
-  const decision = decide(b, pr, reviews);
+  const decision = decide(b, pr, reviews, view.writers);
   if (
     decision === 'blocked' &&
     !pr.merged &&
@@ -125,7 +125,7 @@ export async function reconcile(io, state) {
     io.refresh &&
     /^[a-f0-9]{40}$/.test(pr.base?.sha) &&
     pr.base.sha !== b.base &&
-    ['approved', 'waiting'].includes(decide({ ...b, base: pr.base.sha }, pr, reviews))
+    ['approved', 'waiting'].includes(decide({ ...b, base: pr.base.sha }, pr, reviews, view.writers))
   ) {
     const head = await io.refresh(state.head, pr.base.sha);
     if (!head) return view.events ? 'merge conflict' : 'manual revision needed';
@@ -138,7 +138,8 @@ export async function reconcile(io, state) {
   }
   if (decision === 'changes' && !pr.merged) {
     const requested = latestReviews(b, reviews).filter(
-      (r) => r.state === 'CHANGES_REQUESTED' && r.commit_id === state.head,
+      (r) => r.state === 'CHANGES_REQUESTED' && r.commit_id === state.head &&
+        (!view.writers || view.writers.includes(r.user.id)),
     );
     if (!requested.length) {
       await io.validated(state.head);
@@ -166,17 +167,16 @@ export async function reconcile(io, state) {
     const blocked = await screen(io, state, current, true);
     if (blocked) return blocked;
     if (
-      decide({ ...b, reviewAfter: state.reviewAfter }, current.pr, current.reviews) !== 'approved' ||
+      decide({ ...b, reviewAfter: state.reviewAfter }, current.pr, current.reviews, current.writers) !== 'approved' ||
       (state.validating && state.validating !== state.head)
     )
       return 'review changed';
-    return 'waiting for owner merge';
+    return 'waiting for human merge';
   }
   if (decision !== 'merged') return decision;
   const revision = pr.merge_commit_sha;
   if (!/^[a-f0-9]{40}$/.test(revision) || (state.merge && state.merge !== revision)) return 'merge changed';
-  // Accept new merge evidence only from the repository owner's immutable GitHub ID.
-  if (!state.merge && (pr.merged_by?.type !== 'User' || pr.merged_by.id !== 48652538)) return 'blocked';
+  if (!state.merge && !authorizedMerger(view)) return 'blocked';
   if (view.events && !state.resolved && !(await io.mergedEvidence(revision))) return 'merge evidence missing';
   state.merge = revision;
   if (!state.resolved) {

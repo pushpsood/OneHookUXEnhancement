@@ -37,7 +37,17 @@ export function latestReviews(binding, reviews) {
   return [...latest.values()];
 }
 
-export function decide(b, pr, reviews) {
+// GitHub write access governs approval and merge. Keep private reviewer commands
+// on their separate allowlist, even when a repository writer approves a change.
+export const ownerId = 48652538;
+
+export function authorizedMerger({ pr, writers = [] }) {
+  const actor = pr.merged_by;
+  return actor?.type === 'User' && Number.isSafeInteger(actor.id) &&
+    (actor.id === ownerId || writers.includes(actor.id));
+}
+
+export function decide(b, pr, reviews, writers = b.reviewers) {
   if (
     pr.number !== b.pr ||
     pr.draft ||
@@ -53,7 +63,7 @@ export function decide(b, pr, reviews) {
   )
     return 'blocked';
   if (pr.state === 'closed' && !pr.merged) return 'closed';
-  const latest = latestReviews(b, reviews);
+  const latest = latestReviews({ reviewers: writers }, reviews).filter(r => r.user.id !== pr.user.id);
   if (latest.some((r) => r.state === 'CHANGES_REQUESTED')) return 'changes';
   if (
     !latest.some(

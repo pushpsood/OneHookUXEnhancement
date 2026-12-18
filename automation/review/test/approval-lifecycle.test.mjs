@@ -55,6 +55,7 @@ for (const drift of [false, true]) {
         live = false;
       const effects = [];
       async function gh(path, method = 'GET', body) {
+        if (path === 'collaborators?per_page=100') return [{ id: 3, type: 'User', permissions: { push: true } }];
         if (path === 'pulls/17') return structuredClone(pr);
         if (path === 'pulls/17/reviews?per_page=100')
           return approved ? [{ user: { id: 3, type: 'User' }, state: 'APPROVED', commit_id: approved }] : [];
@@ -123,7 +124,7 @@ for (const drift of [false, true]) {
         baseline: () => before(s, runner),
         snapshot: () => reviewSnapshot(gh, binding),
         validated: async (sha) => sha === validated && binding.base === main,
-        merge: async () => assert.fail('Only the owner may merge'),
+        merge: async () => assert.fail('Worker cannot merge'),
         released: async (sha) => sha === merged && released && 6,
         replay: (sha) => verify(s, sha, runner),
         current: async (sha) => live && sha === merged,
@@ -161,9 +162,9 @@ for (const drift of [false, true]) {
       assert.deepEqual(effects, []);
       approved = s.head;
       await tick();
-      assert.equal(s.last, 'waiting for owner merge');
+      assert.equal(s.last, 'waiting for human merge');
       await tick(); // duplicate notification while the approved PR is still open
-      assert.equal(s.last, 'waiting for owner merge');
+      assert.equal(s.last, 'waiting for human merge');
       assert.ok(!links(s).includes('sha-' + merged));
       Object.assign(pr, { state: 'closed', merged: true, merge_commit_sha: merged,
         merged_by: { type: 'User', id: 48652538 } });
