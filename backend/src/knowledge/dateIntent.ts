@@ -11,7 +11,7 @@ export interface DateRequest {
 const cityPart = /^(?:in|near|around|for|at)\s+/i;
 const detail = /\s*[,–—]?\s+(?=(?:vegetarian\b|vegan\b|(?:total )?budget\b|for (?:today|tomorrow|tonight|this|a |two|under)|now\b|right now\b|tonight\b|tomorrow\b|today\b|this (?:evening|afternoon|morning)|at \d|with\b|where\b|on (?:a |the |a budget)|under\b|around \d|but\b|indoors?\b|outdoors?\b|we\b|i\b|and (?:i|we)\b|that\b))|[;:!?]|\s*[,–—]\s*(?=we\b|i\b|quiet\b|no\b|with\b|under\b|indoors?\b|outdoors?\b|budget\b|romantic\b|low.cost\b|free\b|art\b|music\b|books\b|hiking\b|tomorrow\b|tonight\b|today\b)/i;
 const weather = /^(?:(?:can you (?:check|tell me)|what(?: is|['’]s)|how(?: is|['’]s))\s+)?(?:the )?(?:current |hourly )?(?:weather|forecast)(?: like)?\b/i;
-const date = /^(?:(?:please |can you |could you |help me |let['’]s )*(?:(?:plan|suggest|recommend|give|find|organize|arrange)(?: us| me)? )?(?:(?:a|an|our|some|my|the) )?(?:(?:first|second|cheap|free|quiet|romantic|indoor|outdoor|low[- ]cost|budget|creative|fun|rainy day|art|music|coffee|dinner|vegetarian|vegan) )*(?:date(?: night)?(?: ideas?| plans?)?|anniversary(?: ideas?)?)|where (?:can|should|could) we (?:meet|go)(?: for (?:a |our )?(?:first )?date)?)\b/i;
+const date = /^(?:(?:please |can you |could you |help me |let['’]s )*(?:(?:plan|suggest|recommend|give|find|organize|arrange)(?: us| me)? )?(?:(?:a|an|our|some|my|the) )?(?:(?:first|second|cheap|free|quiet|romantic|indoor|outdoor|low[- ]cost|budget|creative|fun|rainy day|art|painting|pottery|ceramics|cycling|reading|photography|music|coffee|dinner|vegetarian|vegan) )*(?:date(?: night)?(?: ideas?| plans?)?|anniversary(?: ideas?)?)|where (?:can|should|could) we (?:meet|go)(?: for (?:a |our )?(?:first )?date)?)\b/i;
 const adjustment = /^(?:how about|what about|instead|another (?:idea|option|one)|something (?:else|cheaper|quiet|indoors?|outdoors?)|make (?:it|that)|(?:we|i) (?:like|love|enjoy|prefer|want)|try |no (?:walking|alcohol)|indoors?|outdoors?|quiet|cheaper|free|(?:not |no |without |avoid )?(?:vegetarian|vegan|(?:total )?budget)\b|under \S+|tomorrow|tonight|today|this (?:evening|morning|afternoon)|at \d|same city|there\b)/i;
 const timing = /\b(?:now|today|tonight|tomorrow|this (?:morning|evening|afternoon)|at \d)\b/i;
 
@@ -47,6 +47,12 @@ export function planningRequest(raw: string, history: ChatSessionMessage[]): Dat
   for (const next of [...messages.slice(1), raw]) {
     if (!plan) return direct;
     const text = next.trim().replace(/[?.!]+$/, '');
+    // A change to the activity belongs to this plan, even while the city is unknown.
+    // Preserve the user's exact constraint in the chat, never in profile preferences.
+    if (plan.kind === 'date' && /^make (?:it|that)\b/i.test(text) && !/\b(?:in|near|around)\s+\p{L}/iu.test(text)) {
+      plan = { ...plan, turns: plan.turns + 1, details: plan.details + '\n' + text };
+      continue;
+    }
     const city = text.replace(/^(?:what about |how about |try |instead )/i, '').replace(cityPart, '').split(detail, 1)[0]!;
     const pending: string[] = plan.city && 'options' in plan.city ? plan.city.options : [];
     // If we asked for a region, try it against those cities before looking for a

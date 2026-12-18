@@ -3,7 +3,7 @@ import type { ToolContext } from '../agent/capabilities';
 import type { ChatSessionMessage } from '../plaintextChatSessionStore';
 import { planningRequest } from './dateIntent';
 import { label, type City } from './geography';
-import { outing } from './outings';
+import { activityFor, outing } from './outings';
 
 const hour = 3600000;
 const endpoint = 'https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=';
@@ -127,8 +127,8 @@ export class CityForecast {
     if (!request) return;
     const { kind, turns, details } = request;
     if (!request.city) {
-      const interest = context.shared?.interests[0] ?? context.personal?.interests?.[0];
-      const lead = kind === 'date' && interest ? 'Let’s build around ' + interest + '. ' : '';
+      const preference = kind === 'date' ? activityFor(details, context) : undefined;
+      const lead = preference?.reason ? preference.reason + '. ' : '';
       return { turns, reply: lead + 'Which city or town should I use? You can include the region, time and anything you want to avoid.' };
     }
     if ('options' in request.city) {
