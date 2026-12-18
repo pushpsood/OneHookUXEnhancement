@@ -25,7 +25,10 @@ const vault = 'https://' + account + '.vault.azure.net';
 const devops = '499b84ac-1321-427f-aa17-267ca6975798/.default';
 const identity = new ManagedIdentityCredential(process.env.AzureWebJobsStorage__clientId);
 export const state = new ContainerClient('https://' + account + '.blob.core.windows.net/state', identity);
-export const queue = new QueueClient('https://' + account + '.queue.core.windows.net/review-events', identity);
+export const queue = new QueueClient(
+  'https://' + account + '.queue.core.windows.net/review-events',
+  identity,
+);
 const encode = (x) => Buffer.from(JSON.stringify(x)).toString('base64url');
 const sha256 = (s) => createHash('sha256').update(s).digest('base64url');
 
@@ -328,7 +331,7 @@ export function replayIO(save, s) {
 }
 // Read-only diagnostics use the managed identity. A probe cannot enqueue
 // a build, attach a run to a case, write a ticket or return the script.
-export async function inspectReplay(id) {
+export async function inspectReplay(id, expectedDigest) {
   const reader = replayIO();
   const b = await reader.get(id);
   if (
@@ -343,6 +346,7 @@ export async function inspectReplay(id) {
   )
     return false;
   const params = b.templateParameters;
+  if (expectedDigest && params?.digest !== expectedDigest) return false;
   decode(params);
   return reader.confirmed(b, replayTask, params.digest);
 }
@@ -389,20 +393,24 @@ export async function adapters(cfg, s, save) {
   const gh = await github({ ...cfg, binding }, cfg.enable);
   const live = async () => (await readCase(c.ref))?.c?.key === c.key;
   const snapshot = () => reviewSnapshot(gh, binding);
+  const proofRunner =
+    s.developerDiagnosis?.remedy === 'date_constraints'
+      ? { branch: 'refs/heads/codex/feedback-diagnosis', proof: '315b52b95312fc3b794100c41bc0dd4b0fff75bd' }
+      : pins;
   const prove = async (sha) => {
-    const list = await runs(4, pins.proof);
+    const list = await runs(4, proofRunner.proof);
     const run = list.find(
       (x) =>
         !s.investigation.retryProof &&
         (!s.proofRun || s.proving !== sha || x.id === s.proofRun) &&
-        x.sourceBranch === pins.branch &&
+        x.sourceBranch === proofRunner.branch &&
         x.templateParameters?.before === binding.base &&
         x.templateParameters?.after === sha,
     );
     if (!run) {
       if (s.proving !== sha) {
         const next = await meter.run(() =>
-          trigger(4, pins.branch, pins.proof, { before: binding.base, after: sha }),
+          trigger(4, proofRunner.branch, proofRunner.proof, { before: binding.base, after: sha }),
         );
         delete s.investigation.retryProof;
         s.proving = sha;
@@ -430,7 +438,8 @@ export async function adapters(cfg, s, save) {
       const log = await ado(path + '/logs/' + step.log.id);
       // Only the fixed runner's checkpoint matters. Build text never enters the model.
       return (
-        log.value?.some((line) => line.endsWith('Confirmed the failing assertion on the base commit')) === true
+        log.value?.some((line) => line.endsWith('Confirmed the failing assertion on the base commit')) ===
+        true
       );
     },
     classify: (reason) => classify(s, reason, meter.azure),

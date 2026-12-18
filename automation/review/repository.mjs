@@ -6,7 +6,11 @@ import { external } from './revision.mjs';
 
 export async function mainRevision(gh) {
   const ref = await gh('git/ref/heads/main');
-  if (ref?.ref !== 'refs/heads/main' || ref.object?.type !== 'commit' || !/^[a-f0-9]{40}$/.test(ref.object.sha))
+  if (
+    ref?.ref !== 'refs/heads/main' ||
+    ref.object?.type !== 'commit' ||
+    !/^[a-f0-9]{40}$/.test(ref.object.sha)
+  )
     throw Error('Invalid main reference');
   return ref.object.sha;
 }
@@ -51,7 +55,8 @@ export function repository(gh, azure, s, save, live) {
       for (const path of new Set([...old.keys(), ...proposal.keys()])) {
         const file = proposal.get(path);
         if (same(file, old.get(path))) continue;
-        if (file?.mode !== '100644' || file.type !== 'blob' || !same(old.get(path), current.get(path))) return;
+        if (file?.mode !== '100644' || file.type !== 'blob' || !same(old.get(path), current.get(path)))
+          return;
         if (
           path !== test &&
           (!old.has(path) ||
@@ -78,6 +83,7 @@ export function repository(gh, azure, s, save, live) {
       if (!s.proposal) {
         const base = await gh('commits/main');
         if (s.original && b.base !== base.sha) return;
+        if (s.developerDiagnosis && s.developerDiagnosis.revision !== base.sha) return;
         b.base = base.sha;
         const files = await inspectSource(gh, b.base, c.scenario, c.diagnosis?.focus);
         let regression = c.journey === 'both_please' ? politeTest : undefined;
@@ -124,14 +130,26 @@ export function repository(gh, azure, s, save, live) {
               ? 'The regression failed to demonstrate the defect. Rebuild the assertion using the same verified synthetic replay. Never change its expected behavior.'
               : 'The original fails the immutable regression. The last candidate failed verification. Trace the failing input through each conditional in the ORIGINAL files. Replace the actual failing logic in those files. Do not repeat the failed edit.',
           }),
+          ...(s.developerDiagnosis?.remedy === 'date_constraints' && {
+            constraint: [
+              'The date header misses dietary adjectives. The outing generator reduces explicit budgets to a flag and ignores diet. Correct both causes in dateIntent and outings only.',
+              'Support general requests including vegetarian and vegan, before date or in details. Keep the city. Offer a concrete diet-compatible activity, not just a label. A real price or menu is unknown, so plan around the stated cap and advise verifying the total. No invented currency. Preserve existing plans when no constraint is given.',
+              'Recognize ordinary explicit amounts e.g. under 2000, under ₹1,500, total budget of 2000, and follow-up changes. Never treat unrelated numbers or times as money. Respect negation, avoid stale or conflicting constraints. Do not echo arbitrary text. Do not hardcode examples.',
+              'The reference app uses planningRequest(message, []) then outing(city, details, {question:message, shared:undefined}, false, false) with resolved City and puts the city in a separate header. The offline city database is available. Test the exact synthetic replay plus the trailing form and at least one unrelated control. Assert concrete behavior, use one test() and at least three assert calls. Use existing imports only in app code and single-line test imports.',
+            ].join(' '),
+          }),
           ...(c.journey === 'both_please' && {
             constraint:
               'Trace the selection matcher for a pending refinement. Allow a trailing polite qualifier with optional comma for that choice only. Keep the match anchored. Preserve the existing no-save handling and cancellation.',
           }),
           files:
-            c.journey === 'both_please'
-              ? Object.fromEntries(Object.entries(files).filter(([path]) => path.endsWith('/discover.ts')))
-              : files,
+            s.developerDiagnosis?.remedy === 'date_constraints'
+              ? Object.fromEntries(
+                  Object.entries(files).filter(([path]) => /\/(dateIntent|outings)\.ts$/.test(path)),
+                )
+              : c.journey === 'both_please'
+                ? Object.fromEntries(Object.entries(files).filter(([path]) => path.endsWith('/discover.ts')))
+                : files,
         };
         const answer = await suggest(azure, evidence, false, deep);
         if (Array.isArray(answer?.needs) && answer.needs.length) {
