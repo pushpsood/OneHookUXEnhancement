@@ -1,3 +1,4 @@
+import { topic } from '../agent/topics';
 import type { ToolContext } from '../agent/capabilities';
 import { localPlaces, type City } from './geography';
 import { dateReference } from './dates';
@@ -8,7 +9,7 @@ const activities: Activity[] = [
     idea: 'Bring some air-dry clay and shape a small keepsake for each other. Swap pieces and tell the story behind each one.',
     seated: 'At a public table where crafts are allowed, try shaping a tiny bowl from air-dry clay. Swap pieces halfway and finish each other’s design.' },
   { topic: 'cycling', test: /\b(?:cycling|biking|bike ride)\b/i, kinds: ['PRK', 'PRMN'],
-    idea: 'Choose a short, cycling route together, check local bike access and pick a stop for a drink.',
+    idea: 'Choose a short cycling route together, check local bike access and pick a stop for a drink.',
     seated: 'Trace a dream cycle route together on a map and choose the first stop you would visit.' },
   { topic: 'painting', test: /\b(?:painting|watercolou?rs?)\b/i, kinds: ['GDN', 'PRK'],
     idea: 'Bring pocket watercolours and paint the same view for ten minutes. Trade pictures and compare the details you noticed.',
@@ -60,9 +61,14 @@ export function activityFor(details: string, context: ToolContext) {
   if (explicit) return { activity: explicit, reason: 'You asked for ' + explicit.topic };
   for (const scope of ['shared', 'personal'] as const) {
     for (const text of context[scope]?.interests ?? []) {
-      const activity = activities.find(a => a.test.test(text) && !excluded.has(a));
-      if (activity) return { activity, reason: scope === 'shared' ? 'You both mentioned ' + activity.topic :
-        'You saved ' + activity.topic + ' as an interest' };
+      // A venue category can group different interests. Use a recognized name for the
+      // reply, and the category only to choose the activity. Never repeat arbitrary profile text.
+      const activity = activities.find(a => a.test.test(text));
+      if (activity && excluded.has(activity)) continue;
+      const interest = topic(text) ?? activity?.topic;
+      if (!interest) continue;
+      return { activity: activity ?? generic, reason: scope === 'shared'
+        ? 'You both mentioned ' + interest : 'You saved ' + interest + ' as an interest' };
     }
   }
   return { activity: generic, reason: '' };
