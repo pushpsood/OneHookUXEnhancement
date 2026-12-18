@@ -363,6 +363,7 @@ export function boardFields(c, s) {
       ? build('Regression and candidate API replay', s.proofRun)
       : build('Regression', s.proof ?? s.proofRun)) +
     build('Validation', s.validationRun) +
+    build('Prior failed gamma release', s.priorRelease?.release) +
     build('Gamma', s.release) +
     build('API reproduction', s.baseline?.run ?? s.baselineJob?.run) +
     build('Gamma API replay', s.replayJob?.run);

@@ -3,6 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { envelope } from '../api-replay.mjs';
 import {
+  retryRelease,
+  runnerFor,
   candidateParams,
   candidateRunner,
   checkCandidate,
@@ -199,4 +201,59 @@ test('historical regression proof is read-only and never substitutes for a candi
     { candidateProof: { run: 8 } },
   ])
     assert.equal(historicalProof({ ...archived, ...change }, false), false);
+});
+
+test('a failed live suite needs a distinct correction, original replay, new proof and fresh review', async () => {
+  const { s, io } = fixture();
+  s.head = head;
+  await io.prove(head);
+  s.proof = await io.prove(head);
+  const merge = 'd'.repeat(40),
+    fix = 'e'.repeat(40);
+  Object.assign(s, {
+    board: 7,
+    merge,
+    validationRun: 13,
+    last: 'gamma deployment failed',
+    mergeKind: 'manual',
+  });
+  Object.assign(s.binding, { pr: 9, branch: 'codex/mr-feedback-' + key.slice(0, 20) });
+  const permit = {
+    key,
+    pr: 9,
+    merge,
+    head: fix,
+    board: 7,
+    release: 17,
+    expires: 1000,
+    digest: s.baseline.digest,
+    remedy: 'release_regression',
+  };
+  const good = { check: async (branch) => branch === s.binding.branch + '-retry-1' };
+  for (const patch of [
+    { merge: base },
+    { pr: 10 },
+    { release: 0 },
+    { expires: 4 },
+    { digest: 'changed' },
+    { head: merge },
+  ])
+    assert.equal(await retryRelease(s, { ...permit, ...patch }, good, 10), false);
+  assert.equal(await retryRelease(s, permit, { check: async () => false }, 10), false);
+  assert.equal(await retryRelease({ ...s, resolved: true }, permit, good, 10), false);
+  assert.equal(await retryRelease(s, permit, good, 10), true);
+  assert.equal(s.priorRelease.pr, 9);
+  assert.equal(s.priorRelease.proof.run, 2);
+  assert.equal(s.priorRelease.release, 17);
+  assert.equal(s.head, fix);
+  assert.equal(s.binding.base, merge);
+  assert.equal(s.binding.pr, undefined);
+  assert.equal(s.proofRun, undefined);
+  assert.equal(s.validationRun, undefined);
+  assert.equal(s.merge, undefined);
+  assert.equal(s.reviewAfter, 10);
+  assert.equal(s.baseline.digest, permit.digest);
+  assert.deepEqual(s.plan, plan);
+  assert.notEqual(runnerFor(s).sha, candidateRunner.sha);
+  assert.equal(await retryRelease(s, permit, good, 10), false);
 });

@@ -66,7 +66,11 @@ export function repository(gh, azure, s, save, live) {
         (t) => new Map(t.tree.filter((x) => x.type !== 'tree').map((x) => [x.path, x])),
       );
       const reviewFiles = s.activityFiles ?? [];
-      const test = 'backend/src/__tests__/feedback_' + s.report.key.slice(0, 20) + '.test.ts';
+      const test =
+        'backend/src/__tests__/feedback_' +
+        s.report.key.slice(0, 20) +
+        (s.priorRelease ? '_followup' : '') +
+        '.test.ts';
       if (old.has(test) || current.has(test) || !proposal.has(test)) return;
       const same = (a, b) => a?.mode === b?.mode && a?.sha === b?.sha;
       const tree = [];
@@ -234,8 +238,18 @@ export function repository(gh, azure, s, save, live) {
         (await gh('pulls', 'POST', {
           base: 'main',
           head: b.branch,
-          title: 'Correct Mr OneHook ' + c.scenario + ' behavior · ' + c.finding.replaceAll('_', ' '),
+          title: s.priorRelease
+            ? 'Correct a gamma release regression after #' +
+              s.priorRelease.pr +
+              ' · ' +
+              c.finding.replaceAll('_', ' ')
+            : 'Correct Mr OneHook ' + c.scenario + ' behavior · ' + c.finding.replaceAll('_', ' '),
           body: [
+            ...(s.priorRelease
+              ? [
+                  'The previous approved change failed a live gamma release check. The original regression stays in place. This revision adds a separate regression and must pass fresh human review and live verification.',
+                ]
+              : []),
             c.repro,
             c.expected,
             'The regression failed on the base and passed on this change. The ticket conversation also passed against the isolated candidate API in [Azure run #' +

@@ -1,5 +1,7 @@
 import {
   historicalProof,
+  runnerFor,
+  retryRelease,
   candidateParams,
   proveCandidate,
   proved,
@@ -562,7 +564,14 @@ export async function adapters(cfg, s, save) {
             proof.templateParameters?.after === s.head
           : proved(s, s.head) &&
             s.proof === s.proofRun &&
-            (await checkCandidate(proof, s.proof, candidateParams(s, s.head), s.plan.turns.length, ado))) ||
+            (await checkCandidate(
+              proof,
+              s.proof,
+              candidateParams(s, s.head),
+              s.plan.turns.length,
+              ado,
+              runnerFor(s),
+            ))) ||
         !ok(validation, 1, s.head, 'refs/heads/' + binding.branch) ||
         validation.templateParameters?.release !== 'validate'
       )
@@ -903,4 +912,56 @@ export async function publishReview(cfg, manifest) {
     ].join('\n\n'),
   });
   return pr.number;
+}
+
+// No user-supplied code or prompts here. A deployment operator can identify an
+// already committed correction on an owned branch after a real release failure.
+export async function recoverRelease(cfg, s, permit, save) {
+  return retryRelease(s, permit, {
+    async check(branch) {
+      if (!cfg.enable || !(await current(s.merge))) return false;
+      const io = await adapters(cfg, s, save);
+      const view = await io.snapshot();
+      if (!approved(s, view) || view.pr.merge_commit_sha !== s.merge || !(await io.mergedEvidence(s.merge)))
+        return false;
+      const run = await ado('build/builds/' + permit.release);
+      if (
+        run.deleted ||
+        run.repository?.id !== repo ||
+        run.definition?.id !== pipeline ||
+        run.sourceBranch !== 'refs/heads/main' ||
+        run.sourceVersion !== s.merge ||
+        run.result !== 'failed' ||
+        run.templateParameters?.release !== 'gamma' ||
+        run.status !== 'completed'
+      )
+        return false;
+      const timeline = await ado('build/builds/' + permit.release + '/timeline');
+      if (
+        !timeline.records.some(
+          (t) =>
+            t.name === 'Verify running revision, live API and bounded concurrency' && t.result === 'failed',
+        )
+      )
+        return false;
+      const gh = await github(cfg, false);
+      if ((await mainRevision(gh)) !== s.merge || (await branchHead(gh, branch)) !== permit.head)
+        return false;
+      const compare = await gh('compare/' + s.merge + '...' + permit.head);
+      const test = 'backend/src/__tests__/feedback_' + s.report.key.slice(0, 20) + '_followup.test.ts';
+      if (
+        compare.status !== 'ahead' ||
+        compare.ahead_by !== 1 ||
+        compare.merge_base_commit?.sha !== s.merge ||
+        !compare.files?.some((f) => f.filename === test && f.status === 'added') ||
+        compare.files.length < 2 ||
+        compare.files.length > 6 ||
+        !compare.files.every(
+          (f) => f.filename === test || (f.status === 'modified' && editable.includes(f.filename)),
+        )
+      )
+        return false;
+      return !(await gh('pulls?state=all&head=pushpsood:' + branch + '&base=main')).length;
+    },
+  });
 }

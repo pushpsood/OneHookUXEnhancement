@@ -112,7 +112,7 @@ export async function mergedTree(gh, s, revision) {
     (t) => new Map(t.tree.filter((x) => x.type !== 'tree').map((x) => [x.path, x.mode + ':' + x.sha])),
   );
   const paths = new Set([...base.keys(), ...head.keys(), ...prior.keys(), ...result.keys()]);
-  const test = 'backend/src/__tests__/feedback_' + s.report.key.slice(0, 20) + '.test.ts';
+  const test = 'backend/src/__tests__/feedback_' + s.report.key.slice(0, 20) + (s.priorRelease ? '_followup' : '') + '.test.ts';
   let files = 0,
     regression = false;
   for (const p of paths) {

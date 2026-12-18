@@ -23,7 +23,7 @@ import {
 import { eventLink, reviewDue, schedule, watched } from './lifecycle.mjs';
 import { exercise } from './exercise.mjs';
 import { workerQuestion } from './worker-review.mjs';
-import { audit, publishReview, maintain, answerWorkerReview } from './services.mjs';
+import { recoverRelease, audit, publishReview, maintain, answerWorkerReview } from './services.mjs';
 import { validSignature } from './policy.mjs';
 import { isRef } from './cases.mjs';
 import { initial, links, advance, reopenEvidence } from './engine.mjs';
@@ -474,6 +474,14 @@ app.storageQueue('processReview', {
               confirm: inspectReplay,
               live: current,
             }))
+          )
+            await save();
+          if (
+            event.kind === 'reconcile' &&
+            permit?.remedy === 'release_regression' &&
+            permit.key === key &&
+            (await valid()) &&
+            (await recoverRelease(cfg, s, permit, save))
           )
             await save();
           const previouslyDone = s.done;
