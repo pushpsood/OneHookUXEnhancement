@@ -10,7 +10,7 @@ parameters:
     default: unset
   - name: mode
     type: string
-    values: [reproduce, verify]
+    values: [reproduce, verify, exerciseIntake]
   - name: script
     type: string
     default: unset
@@ -30,6 +30,7 @@ steps:
     inputs:
       versionSpec: '22.x'
   - bash: node automation/review/run-api.mjs
+    condition: and(succeeded(), ne('${{ parameters.mode }}', 'exerciseIntake'))
     displayName: Replay ticket conversation against gamma API
     timeoutInMinutes: 6
     env:
@@ -41,3 +42,12 @@ steps:
       GAMMA_CLIENT: $(GAMMA_CLIENT)
       GAMMA_ACCOUNT: $(GAMMA_ACCOUNT)
       GAMMA_LOGIN: $(GAMMA_LOGIN)
+  - ${{ if eq(parameters.mode, 'exerciseIntake') }}:
+    - bash: node automation/review/exercise-intake.mjs
+      displayName: Verify gamma synthetic feedback after deletion
+      timeoutInMinutes: 3
+      env:
+        EXPECT_REVISION: ${{ parameters.revision }}
+        GAMMA_CLIENT: $(GAMMA_CLIENT)
+        GAMMA_ACCOUNT: $(GAMMA_ACCOUNT)
+        GAMMA_LOGIN: $(GAMMA_LOGIN)
