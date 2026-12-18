@@ -223,6 +223,7 @@ export async function conversations(io, s, v) {
     } else
       return requests.map((e) => ({
         comment: true,
+        token: e.token,
         body: e.body,
         path: e.path,
         line: e.line,

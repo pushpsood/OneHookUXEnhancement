@@ -1,3 +1,4 @@
+import { proved } from './candidate-proof.mjs';
 import { constraintTest } from './diagnosis.mjs';
 import { createHash } from 'node:crypto';
 import { beginDraft, note } from './investigation.mjs';
@@ -21,14 +22,17 @@ export async function reviewSnapshot(gh, binding) {
   const [pr, reviews] = await Promise.all([gh(pull), gh(pull + '/reviews?per_page=100')]);
   // Read permissions from GitHub on each relevant snapshot. Never use a webhook's
   // actor, a login string, or the PR's author_association as evidence of write access.
-  const actors = new Set([pr.merged_by, ...reviews.map(r => r.user)]
-    .filter(user => user?.type === 'User' && Number.isSafeInteger(user.id) && user.id !== ownerId)
-    .map(user => user.id));
+  const actors = new Set(
+    [pr.merged_by, ...reviews.map((r) => r.user)]
+      .filter((user) => user?.type === 'User' && Number.isSafeInteger(user.id) && user.id !== ownerId)
+      .map((user) => user.id),
+  );
   const writers = [ownerId];
   if (actors.size) {
     const collaborators = await gh('collaborators?per_page=100');
     for (const user of collaborators) {
-      if (user.type === 'User' && actors.has(user.id) && user.permissions?.push === true) writers.push(user.id);
+      if (user.type === 'User' && actors.has(user.id) && user.permissions?.push === true)
+        writers.push(user.id);
     }
   }
   // GitHub can keep the PR's opening base long after main advances. Compare
@@ -61,6 +65,7 @@ export function repository(gh, azure, s, save, live) {
       const [old, proposal, current] = trees.map(
         (t) => new Map(t.tree.filter((x) => x.type !== 'tree').map((x) => [x.path, x])),
       );
+      const reviewFiles = s.activityFiles ?? [];
       const test = 'backend/src/__tests__/feedback_' + s.report.key.slice(0, 20) + '.test.ts';
       if (old.has(test) || current.has(test) || !proposal.has(test)) return;
       const same = (a, b) => a?.mode === b?.mode && a?.sha === b?.sha;
@@ -73,8 +78,8 @@ export function repository(gh, azure, s, save, live) {
         if (
           path !== test &&
           (!old.has(path) ||
-            !sources(b.scenario, s.report.diagnosis?.focus).includes(path) ||
-            !editable.includes(path))
+            (!reviewFiles.includes(path) &&
+              (!sources(b.scenario, s.report.diagnosis?.focus).includes(path) || !editable.includes(path))))
         )
           return;
         tree.push({ path, mode: '100644', type: 'blob', sha: file.sha });
@@ -87,9 +92,6 @@ export function repository(gh, azure, s, save, live) {
         parents: [head, base],
         tree: merged.sha,
       });
-      s.prepared = { from: head, to: next.sha, base };
-      await save();
-      await gh('git/refs/heads/' + b.branch, 'PATCH', { sha: next.sha, force: false });
       return next.sha;
     },
     async propose(c) {
@@ -142,6 +144,8 @@ export function repository(gh, azure, s, save, live) {
           ...(c.diagnosis && { diagnosisPlan: c.diagnosis }),
           ...(s.plan && { syntheticReplay: s.plan }),
           regression,
+          verification:
+            'The original ticket conversation is replayed through the real HTTP member route, session history, tools and final response. Satisfy every turn, not just routing or prompt text. Never hardcode a replay. External service calls are unavailable in candidate validation.',
           ...(s.failed && {
             failedAttempt: changes,
             diagnosis: !s.original
@@ -216,6 +220,13 @@ export function repository(gh, azure, s, save, live) {
       return s.proposal;
     },
     async open(c) {
+      if (
+        !proved(s, s.head) ||
+        s.candidateProof.run !== s.proof ||
+        (await mainRevision(gh)) !== b.base ||
+        (await gh('git/ref/heads/' + b.branch)).object?.sha !== s.head
+      )
+        throw Error('Unverified candidate');
       const prior = await gh('pulls?state=all&head=pushpsood:' + b.branch + '&base=main&per_page=100');
       if (prior.length > 1 || !(await live())) throw Error('Case changed');
       const pr =
@@ -227,7 +238,11 @@ export function repository(gh, azure, s, save, live) {
           body: [
             c.repro,
             c.expected,
-            'The same synthetic regression failed on the original commit and passed on the proposed change.',
+            'The regression failed on the base and passed on this change. The ticket conversation also passed against the isolated candidate API in [Azure run #' +
+              s.proof +
+              '](https://dev.azure.com/onehookclub/OneHook/_build/results?buildId=' +
+              s.proof +
+              ').',
             'Please review the implementation and test. A fresh human approval and successful Azure validation are required before merge.',
           ].join('\n\n'),
         }));

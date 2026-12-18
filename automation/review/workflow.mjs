@@ -92,6 +92,7 @@ export async function screen(io, s, v, final = false) {
   if (requests?.length && pr.base.sha === s.binding.base) {
     if (final) return 'review changed';
     const head = await io.revise(s.head, requests);
+    if (head?.pending) return 'checking revision';
     delete s.pendingComments;
     if (!head) {
       s.hold = true;
@@ -128,6 +129,7 @@ export async function reconcile(io, state) {
     ['approved', 'waiting'].includes(decide({ ...b, base: pr.base.sha }, pr, reviews, view.writers))
   ) {
     const head = await io.refresh(state.head, pr.base.sha);
+    if (head?.pending) return 'checking revision';
     if (!head) return view.events ? 'merge conflict' : 'manual revision needed';
     io.binding.base = pr.base.sha;
     state.head = head;
@@ -138,7 +140,9 @@ export async function reconcile(io, state) {
   }
   if (decision === 'changes' && !pr.merged) {
     const requested = latestReviews(b, reviews).filter(
-      (r) => r.state === 'CHANGES_REQUESTED' && r.commit_id === state.head &&
+      (r) =>
+        r.state === 'CHANGES_REQUESTED' &&
+        r.commit_id === state.head &&
         (!view.writers || view.writers.includes(r.user.id)),
     );
     if (!requested.length) {
@@ -147,6 +151,7 @@ export async function reconcile(io, state) {
     }
     if (requested.every((r) => state.handled?.includes(r.id))) return 'manual revision needed';
     const next = await io.revise(state.head, requested);
+    if (next?.pending) return 'checking revision';
     state.handled = requested.map((r) => r.id);
     if (!next) {
       await io.save();
@@ -167,7 +172,8 @@ export async function reconcile(io, state) {
     const blocked = await screen(io, state, current, true);
     if (blocked) return blocked;
     if (
-      decide({ ...b, reviewAfter: state.reviewAfter }, current.pr, current.reviews, current.writers) !== 'approved' ||
+      decide({ ...b, reviewAfter: state.reviewAfter }, current.pr, current.reviews, current.writers) !==
+        'approved' ||
       (state.validating && state.validating !== state.head)
     )
       return 'review changed';

@@ -120,7 +120,7 @@ export async function mergedTree(gh, s, revision) {
     if (base.get(p) !== prior.get(p) || head.get(p) !== result.get(p) || !head.get(p)?.startsWith('100644:'))
       return false;
     if (p === test && !base.has(p)) regression = true;
-    else if (editable.includes(p) && base.has(p)) files++;
+    else if ((editable.includes(p) || s.activityFiles?.includes(p)) && base.has(p)) files++;
     else return false;
   }
   return regression && files > 0;

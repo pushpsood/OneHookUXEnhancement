@@ -55,7 +55,8 @@ for (const drift of [false, true]) {
         live = false;
       const effects = [];
       async function gh(path, method = 'GET', body) {
-        if (path === 'collaborators?per_page=100') return [{ id: 3, type: 'User', permissions: { push: true } }];
+        if (path === 'collaborators?per_page=100')
+          return [{ id: 3, type: 'User', permissions: { push: true } }];
         if (path === 'pulls/17') return structuredClone(pr);
         if (path === 'pulls/17/reviews?per_page=100')
           return approved ? [{ user: { id: 3, type: 'User' }, state: 'APPROVED', commit_id: approved }] : [];
@@ -119,6 +120,13 @@ for (const drift of [false, true]) {
       finish(builds[0]);
       const io = {
         ...repository(gh, null, s, save, async () => true),
+        async refresh(head, base) {
+          const sha = await repository(gh, null, s, save, async () => true).refresh(head, base);
+          assert.equal(sha, next);
+          assert.equal(pr.head.sha, original);
+          await gh('git/refs/heads/' + branch, 'PATCH', { sha, force: false });
+          return sha;
+        },
         binding,
         save,
         baseline: () => before(s, runner),
@@ -166,8 +174,12 @@ for (const drift of [false, true]) {
       await tick(); // duplicate notification while the approved PR is still open
       assert.equal(s.last, 'waiting for human merge');
       assert.ok(!links(s).includes('sha-' + merged));
-      Object.assign(pr, { state: 'closed', merged: true, merge_commit_sha: merged,
-        merged_by: { type: 'User', id: 48652538 } });
+      Object.assign(pr, {
+        state: 'closed',
+        merged: true,
+        merge_commit_sha: merged,
+        merged_by: { type: 'User', id: 48652538 },
+      });
       await tick();
       assert.ok(links(s).includes('sha-' + merged));
       assert.equal(s.last, 'awaiting gamma verification');

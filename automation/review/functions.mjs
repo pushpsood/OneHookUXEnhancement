@@ -1,3 +1,4 @@
+import { requestRevision } from './revision.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import { acceptDiagnosis, resumeInterrupted } from './diagnosis.mjs';
 import { app } from '@azure/functions';
@@ -204,6 +205,9 @@ app.http('inspectReview', {
           action: s.report?.action,
           related: s.related,
           proof: s.proofRun,
+          apiProof: s.candidateProof?.run,
+          staging: s.prepared?.from === s.head ? s.prepared.to : undefined,
+          revisionRequested: s.operatorReview?.head === s.head || undefined,
           validation: s.validationRun,
           baseline: s.baselineJob?.run,
           replay: s.replayJob?.run,
@@ -474,6 +478,13 @@ app.storageQueue('processReview', {
             }))
           )
             await save();
+          if (
+            event.kind === 'reconcile' &&
+            permit?.key === key &&
+            (await valid()) &&
+            requestRevision(s, permit)
+          )
+            await save();
           const previouslyDone = s.done;
           if (s.done && watched(s)) {
             await board(c, s, save);
@@ -488,7 +499,7 @@ app.storageQueue('processReview', {
               board: () => board(c, s, save),
               reflect: () => update(c, s),
               related: () => related(s),
-              adapters: () => adapters(cfg, s, save),
+              adapters: () => adapters(cfg, s, save, permit),
               replayDuplicate: (parent) => replayDuplicate(s, parent, save),
               resolveDuplicate: async (proof) =>
                 (await current(proof.revision)) && (await update(c, s, proof)),

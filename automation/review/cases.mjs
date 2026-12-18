@@ -271,6 +271,7 @@ export function readReport(ref, data) {
 
 export function title(c, s) {
   if (s.resolved) return 'Verified in gamma';
+  if (s.last === 'checking revision') return 'Checking revised conversation before publication';
   if (s.last === 'abandoned') return 'Abandoned by reviewer · ticket still open';
   if (s.last === 'fix reverted') return 'Reopened after revert · developer investigation';
   if (s.last === 'manual merge needs investigation') return 'Manual merge without valid approval · blocked';
