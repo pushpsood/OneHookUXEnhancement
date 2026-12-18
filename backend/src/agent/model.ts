@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 export interface TurnFormat {
   reads: readonly string[];
   answerOnly?: boolean;
+  structured?: ReturnType<OutputContract['format']>;
 }
 
 // Per-consumer output contracts keep this transport usable by the isolated
@@ -89,8 +90,8 @@ export class AzureChatModel implements ChatModel {
     const result = await inference(this.deployment, () => this.client.chat.completions.create({
       model: this.deployment,
       messages: [{ role: 'system', content: instructions }, { role: 'user', content: question }],
-      response_format: contract && format ? contract.format(format) : { type: 'json_object' },
-      ...generation(this.deployment, 900, !!contract && this.deployment === 'gpt-6.2-sol'),
+      response_format: contract && format ? contract.format(format) : format?.structured ?? { type: 'json_object' },
+      ...generation(this.deployment, 900, !!(contract || format?.structured) && this.deployment !== 'gpt-6-luna'),
     }, { signal, maxRetries: 0 }));
     return span('model.decode', async () => {
       checkCompletion(result);

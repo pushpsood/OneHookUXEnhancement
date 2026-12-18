@@ -1,0 +1,115 @@
+{
+  "scopes": {
+    "discover": [
+      "discover",
+      "topics",
+      "discoveryReview",
+      "runTurn",
+      "followUp"
+    ],
+    "support": [
+      "support",
+      "followUp",
+      "specialists"
+    ],
+    "product": [
+      "product",
+      "plans",
+      "followUp"
+    ],
+    "datePlan": [
+      "dateIntent",
+      "dates",
+      "outings",
+      "followUp"
+    ],
+    "general": [
+      "orchestrator",
+      "memberOutput",
+      "specialists",
+      "followUp"
+    ],
+    "memory": [
+      "memory",
+      "turnJournal",
+      "runTurn",
+      "restoredPlans",
+      "followUp"
+    ],
+    "files": [
+      "orchestrator",
+      "runTurn"
+    ],
+    "conversation": [
+      "capabilities",
+      "followUp",
+      "specialists",
+      "orchestrator"
+    ],
+    "concurrency": [
+      "runTurn",
+      "turnJournal",
+      "memory"
+    ]
+  },
+  "knowledge": [
+    "product",
+    "plans",
+    "dateIntent",
+    "dates",
+    "outings"
+  ],
+  "intents": [
+    "start",
+    "refine",
+    "replace",
+    "combine",
+    "exclude",
+    "preview",
+    "confirm",
+    "decline",
+    "retry",
+    "correct",
+    "change_topic",
+    "ask_followup",
+    "reset",
+    "other"
+  ],
+  "outcomes": [
+    "answered",
+    "asked_again",
+    "lost_context",
+    "wrong_intent",
+    "invented_fact",
+    "ignored_boundary",
+    "stale_state",
+    "wrong_order",
+    "duplicate",
+    "unexpected_write",
+    "timed_out",
+    "other"
+  ],
+  "causes": [
+    "prompt",
+    "validation",
+    "routing",
+    "state",
+    "concurrency",
+    "matching",
+    "unknown"
+  ],
+  "checks": [
+    "grounding",
+    "respect_boundary",
+    "continue_task",
+    "reset_topic",
+    "no_write",
+    "isolate_sessions",
+    "preserve_order",
+    "deduplicate",
+    "retry_safe",
+    "honor_filters",
+    "timeout",
+    "clarify"
+  ]
+}

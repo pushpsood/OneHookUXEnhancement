@@ -20,7 +20,7 @@ if [[ -n "${1:-}" ]]; then
   mv dist "$work/rebuilt"
   unzip -q "$archive/app.zip" 'dist/*'
   unzip -q "$archive/feedback.zip" 'dist/*' -d "$work/reviewer"
-  for module in "$work/reviewer"/dist/{feedback/*.js,agent/*.js,*.js,revision}; do
+  for module in "$work/reviewer"/dist/{feedback/*.js,feedback/reviewScope.json,agent/*.js,*.js,revision}; do
     cmp "$module" "${module#"$work/reviewer/"}"
   done
   mv "$work/tests" dist/__tests__

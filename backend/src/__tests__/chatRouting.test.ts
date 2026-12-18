@@ -58,7 +58,7 @@ test('negative feedback routes to the correct investigator and projections canno
     assert.equal(body.exchange.answer, evidence.answer);
     assert.ok(body.sources[Object.keys(body.sources)[0]!] && body.expected);
     used.push(model);
-    return JSON.stringify({ cause: 'validation', module: Object.keys(body.sources)[0], checks: ['grounding'],
+    return JSON.stringify({ cause: 'validation', module: Object.keys(body.sources)[0], checks: ['grounding'], timeline: [{ intent: 'start', result: 'invented_fact' }],
       ...(leak && { transcript: 'private detail' }) });
   } });
   const planner = new DiagnosisAgent(wire('sol'), wire('astra'), async () => 'synthetic source');
@@ -76,6 +76,32 @@ test('negative feedback routes to the correct investigator and projections canno
     .inspect(evidence, a, 'expected'), /Invalid diagnosis/);
 });
 
+test('Sol escalates a newly identified race to Astra with ordered evidence and a matching source snapshot', async () => {
+  const evidence: Evidence = { helpful: false, connected: false, scenario: 'opener', prompt: 'again', answer: 'stale',
+    prior: [{question: 'private example', reply: 'first'}] };
+  const a: Assessment = { finding:'lost_context', components:['mr'], symptom:'follow_up' };
+  const timeline = [{intent:'start',result:'answered'}, {intent:'retry',result:'stale_state'}];
+  const calls: string[] = [];
+  const model = (name: string, steps: unknown = timeline) => ({complete: async (_: string, text: string) => {
+    const { sources, exchange } = JSON.parse(text);
+    assert.deepEqual(exchange, evidence);
+    calls.push(name);
+    if (name === 'astra') assert.ok(sources.turnJournal);
+    return JSON.stringify({ cause:'concurrency', module:Object.keys(sources)[0], checks:['retry_safe'], timeline:steps });
+  }});
+  const inspect = (steps?: unknown) => new DiagnosisAgent(model('sol',steps),model('astra'),async () => 'source')
+    .inspect(evidence,a,'preserve the latest edit');
+  const report = await inspect();
+  assert.deepEqual(calls,['sol','astra']);
+  assert.deepEqual(report?.timeline,timeline);
+  assert.equal(report?.depth,'deep');
+  assert.doesNotMatch(JSON.stringify(report),/private example/);
+  for (const steps of [[],timeline.slice(1),[timeline[0],{intent:'private example',result:'other'}],
+    [timeline[0],{...timeline[1], leaked:'private example'}]]) {
+    await assert.rejects(inspect(steps),/Invalid diagnosis/);
+  }
+});
+
 test('rating history is bounded, contiguous, redacted and excludes private and connection exchanges', () => {
   const receipts = new Receipts(randomBytes(32));
   const prior = reviewHistory(['first', 'second', 'third'].flatMap(exchangeId => [
@@ -89,4 +115,33 @@ test('rating history is bounded, contiguous, redacted and excludes private and c
   assert.equal(read({ connected: true }).prior, undefined);
   assert.equal(read({ privateContext: true }).prompt, undefined);
   assert.equal(read({ privateContext: true }).prior, undefined);
+});
+
+test('review inference uses strict, closed schemas on the model wire', async () => {
+  const stages: string[] = [];
+  const client = { chat: { completions: { create: async (request: any) => {
+    const response = request.response_format;
+    assert.equal(response.type, 'json_schema');
+    assert.equal(response.json_schema.strict, true);
+    const {name,schema} = response.json_schema;
+    assert.equal(schema.additionalProperties, false);
+    stages.push(name);
+    if (name === 'feedback_classification') {
+      assert.ok(!schema.properties.finding.enum.includes('useful'));
+      assert.ok(schema.properties.symptom.enum.includes('race_condition'));
+    } else {
+      assert.equal(schema.properties.timeline.items.additionalProperties, false);
+      assert.ok(schema.properties.module.enum.includes('turnJournal'));
+    }
+    const content = JSON.stringify(request.model === 'gpt-6-luna'
+      ? {finding:'action', components:['mr'], symptom:'race_condition'}
+      : {cause:'concurrency', module:'turnJournal', checks:['deduplicate'],timeline:[{intent:'retry',result:'duplicate'}]});
+    return { choices:[{ message:{content}, finish_reason:'stop' }] };
+  } } } };
+  const wire = (name: string) => new AzureChatModel(client as never, name);
+  const event: Evidence = { helpful:false,connected:false,scenario:'general',prompt:'Try again' };
+  const assessment = await new FeedbackAgent(wire('gpt-6-luna')).assess(event);
+  const agent = new DiagnosisAgent(wire('gpt-6.2-sol'),wire('gpt-6.3-astra'),async () => 'source');
+  assert.equal((await agent.inspect(event,assessment,'No duplicate writes'))?.depth,'deep');
+  assert.deepEqual(stages,['feedback_classification','feedback_diagnosis']);
 });

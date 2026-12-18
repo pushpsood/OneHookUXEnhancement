@@ -28,3 +28,15 @@ test('controlled diagnosis never copies private text and deep fixes require mult
     test:"test('retry', () => { assert.ok(true); });" };
   assert.throws(() => buildCandidate({deep:true,scenario:'memory'},docs, proposal), /Invalid regression/);
 });
+
+test('a deep diagnosis uses its own pinned modules and refuses arbitrary timeline fields', async () => {
+  const { sources } = await import('../proposal.mjs');
+  const plan = { depth:'deep', cause:'state', focus:'memory', module:'turnJournal', checks:['isolate_sessions'],
+    timeline:[{intent:'start',result:'answered'}, {intent:'retry',result:'stale_state'}] };
+  assert.deepEqual(approvedDiagnosis({ ...plan, private:'private' }), plan);
+  assert.ok(sources('opener',plan.focus).includes('backend/src/agent/turnJournal.ts'));
+  assert.ok(!sources('opener','../../secrets').includes('backend/src/agent/turnJournal.ts'));
+  for (const patch of [{focus:'../secret'}, {module:'product'}, {timeline:[{...plan.timeline[0],text:'private'}]},
+      {timeline:[{intent:'start',result:'private'}]}, {timeline:plan.timeline.concat(plan.timeline)}])
+    assert.equal(approvedDiagnosis({...plan,...patch}),undefined);
+});

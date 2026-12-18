@@ -35,7 +35,7 @@ export function repository(gh, azure, s, save, live) {
           return;
         if (
           path !== test &&
-          (!old.has(path) || !sources(b.scenario).includes(path) || !editable.includes(path))
+          (!old.has(path) || !sources(b.scenario, s.report.diagnosis?.focus).includes(path) || !editable.includes(path))
         )
           return;
         tree.push({ path, mode: '100644', type: 'blob', sha: file.sha });
@@ -58,7 +58,7 @@ export function repository(gh, azure, s, save, live) {
         const base = await gh('commits/main');
         if (s.original && b.base !== base.sha) return;
         b.base = base.sha;
-        const files = await inspectSource(gh, b.base, c.scenario);
+        const files = await inspectSource(gh, b.base, c.scenario, c.diagnosis?.focus);
         let regression = c.journey === 'both_please' ? politeTest : undefined;
         if (s.original) {
           const path = 'backend/src/__tests__/feedback_' + c.key.slice(0, 20) + '.test.ts';
@@ -66,7 +66,7 @@ export function repository(gh, azure, s, save, live) {
           if (file.type !== 'file' || file.encoding !== 'base64' || file.size > 15000) return;
           regression = Buffer.from(file.content, 'base64').toString('utf8');
         }
-        const failed = s.failed && (await inspectSource(gh, s.failed.head, c.scenario));
+        const failed = s.failed && (await inspectSource(gh, s.failed.head, c.scenario, c.diagnosis?.focus));
         // The full original source is already present. Only send changed lines from a failed
         // attempt so a second copy of a large module can't exhaust the deployment's quota.
         const changes = {};

@@ -12,7 +12,16 @@ cp dist/{plaintextChatSessionStore.js,telemetry.js,revision} "$work/dist/"
 cp dist/agent/{model,guardrails}.js "$work/dist/agent/"
 # Immutable, selected public source from this build for isolated diagnosis. No repository or shell access.
 mkdir -p "$work/dist/feedback/source"
-cp src/agent/{orchestrator,memberOutput,runTurn,discover,followUp,specialists,conversation,memory,turnJournal,capabilities}.ts "$work/dist/feedback/source/"
+cp dist/feedback/reviewScope.json "$work/dist/feedback/"
+node - "$work/dist/feedback/source" <<'NODE'
+const { copyFileSync } = require('node:fs');
+const { scopes, knowledge } = require('./dist/feedback/reviewScope.json');
+for (const name of new Set(Object.values(scopes).flat())) {
+  if (!/^[A-Za-z]+$/.test(name)) throw Error('Invalid source module');
+  const area = knowledge.includes(name) ? 'knowledge' : 'agent';
+  copyFileSync('src/' + area + '/' + name + '.ts', process.argv[2] + '/' + name + '.ts');
+}
+NODE
 cp dist/feedback/{functions,worker,inbox,queue,reviewer,receipt,diagnosis}.js "$work/dist/feedback/"
 (
   cd "$work"

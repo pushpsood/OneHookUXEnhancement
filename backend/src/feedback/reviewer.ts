@@ -62,6 +62,15 @@ export interface Reviewer {
   review(input: Evidence): Promise<Finding>;
   assess?(input: Evidence): Promise<Assessment>;
 }
+export const choice = (values: readonly string[]) => ({ type: 'string', enum: values });
+export const record = (properties: Record<string,unknown>) => ({
+  type: 'object', properties, required: Object.keys(properties), additionalProperties: false,
+});
+export function structured(name: string, properties: Record<string,unknown>) {
+  return { reads: [], structured: { type: 'json_schema' as const,
+    json_schema: { name, strict: true as const, schema: record(properties) } } };
+}
+
 export class FeedbackAgent implements Reviewer {
   constructor(private readonly model: ChatModel) {}
   async review(input: Evidence): Promise<Finding> { return (await this.assess(input)).finding; }
@@ -78,7 +87,11 @@ export class FeedbackAgent implements Reviewer {
       'Use hallucinated_match for fabricated match details, pushy for pressure, follow_up for missed context, ui_timeout or api_timeout for timeouts. ' +
       'Reserve memory_corruption for cross-turn state corruption, race_condition for concurrent writes or retries, and matching_edge for complex conflicting matching rules. ' +
       'Distinguish the device used from a device bug. Use unknown when uncertain. Never choose useful for negative feedback.',
-      JSON.stringify(input), AbortSignal.timeout(10000), { simple: true, fallbackUsed: false });
+      JSON.stringify(input), AbortSignal.timeout(10000), { simple: true, fallbackUsed: false },
+      structured('feedback_classification', {
+        finding: choice(Object.keys(findings).filter(k => input.helpful || k !== 'useful')),
+        components: { type: 'array', items: choice(Object.keys(owners)) }, symptom: choice(symptoms),
+      }));
     const r = JSON.parse(output);
     if (typeof r?.finding !== 'string' || !Object.hasOwn(findings, r.finding) || (!input.helpful && r.finding === 'useful') ||
       Object.keys(r).some(k => !['finding','components','symptom'].includes(k)) ||

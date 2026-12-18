@@ -14,7 +14,7 @@ export async function revise({ gh, azure, binding: b, sha, reviews, s, save }) {
         .map((x) => ({ path: x.path, line: x.line, text: x.body.slice(0, 1000) })),
     });
   }
-  const files = await inspectSource(gh, sha, b.scenario ?? 'discover');
+  const files = await inspectSource(gh, sha, b.scenario ?? 'discover', s?.report?.diagnosis?.focus);
   const plan = await suggest(azure, { feedback, files }, true, !!s?.report?.deep);
   if (Array.isArray(plan.needs) && plan.needs.length) {
     s.needs = external(plan.needs);

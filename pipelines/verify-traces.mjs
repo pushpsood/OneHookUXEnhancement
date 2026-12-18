@@ -29,7 +29,9 @@ const query = `MrOneHookTrace_CL
 | summarize rejected=sum(publicReject), drafted=countif(member > 0 and sol > 0),
     quick=countif(member > 0 and luna > 0), homepage=countif(visitor > 0 and luna > 0), triage=sum(reviewer),
     linked=countif(array_length(set_intersect(enqueue, delivery)) > 0)`;
-for (let attempt = 0; attempt < 22; attempt++) {
+// Azure can acknowledge ingestion several minutes before the rows are queryable.
+let counts;
+for (let attempt = 0; attempt < 49; attempt++) {
   if (attempt) await delay(10000);
   const res = await fetch('https://api.loganalytics.azure.com/v1/workspaces/' + workspace + '/query', {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
@@ -39,9 +41,10 @@ for (let attempt = 0; attempt < 22; attempt++) {
   if (!res || res.status === 429 || res.status >= 500) continue;
   assert.ok(res.ok, 'Gamma Monitor query returned HTTP ' + res.status);
   const [rejected, drafted, quick, homepage, triage, linked] = (await res.json()).tables[0].rows[0];
+  counts = { rejected, drafted, quick, homepage, triage, linked };
   if (rejected && drafted && quick && homepage && triage && linked) {
     console.log('Verified public rejection, Sol advice, Luna homepage, quick turn, triage and linked feedback delivery.');
     process.exit(0);
   }
 }
-throw Error('Gamma trace verification incomplete after waiting for ingestion');
+throw Error('Gamma trace verification incomplete after waiting for ingestion. Counts ' + JSON.stringify(counts));

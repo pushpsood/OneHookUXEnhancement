@@ -1,3 +1,7 @@
+import { existsSync, readFileSync } from 'node:fs';
+const shipped = new URL('./reviewScope.json', import.meta.url);
+export const policy = JSON.parse(readFileSync(existsSync(shipped) ? shipped :
+  new URL('../../backend/src/feedback/reviewScope.json', import.meta.url), 'utf8'));
 import { createHash } from 'node:crypto';
 import { prepare } from './proposal.mjs';
 import { reconcile } from './workflow.mjs';
@@ -65,13 +69,18 @@ const symptoms = new Set([
 // Project a bounded diagnosis even if a malformed or old record is read.
 // Never copy text from the rating, model or admin surface into the case.
 export function approvedDiagnosis(plan) {
-  if (!plan || !['standard','deep'].includes(plan.depth)
-    || !['prompt','validation','routing','state','concurrency','matching','unknown'].includes(plan.cause)
-    || !['orchestrator','memberOutput','runTurn','discover','followUp','specialists','conversation','memory','turnJournal','capabilities'].includes(plan.module)
+  const { scopes, checks, causes, intents, outcomes } = policy;
+  if (!plan || !['standard','deep'].includes(plan.depth) || !causes.includes(plan.cause)
     || !Array.isArray(plan.checks) || !plan.checks.length || plan.checks.length > 5 ||
-    !plan.checks.every(x => ['grounding','respect_boundary','continue_task','reset_topic','no_write','isolate_sessions',
-      'preserve_order','deduplicate','retry_safe','honor_filters','timeout','clarify'].includes(x))) return;
-  return { depth: plan.depth, cause: plan.cause, module: plan.module, checks: [...new Set(plan.checks)] };
+    !plan.checks.every(x => checks.includes(x))) return;
+  const safe = { depth: plan.depth, cause: plan.cause, module: plan.module, checks: [...new Set(plan.checks)] };
+  // Previously issued reports have neither a timeline nor a focus.
+  if (plan.timeline === undefined && plan.focus === undefined)
+    return Object.values(scopes).flat().includes(plan.module) ? safe : undefined;
+  if (typeof plan.focus !== 'string' || !Object.hasOwn(scopes, plan.focus) || !scopes[plan.focus].includes(plan.module)
+    || !Array.isArray(plan.timeline) || plan.timeline.length > 3 ||
+    !plan.timeline.every(t => t && intents.includes(t.intent) && outcomes.includes(t.result) && Object.keys(t).length === 2)) return;
+  return { ...safe, focus: plan.focus, timeline: plan.timeline.map(({intent,result}) => ({intent,result})) };
 }
 
 export function readReport(ref, data) {
@@ -127,7 +136,10 @@ export function readReport(ref, data) {
   const selection = scenario === 'discover' && symptom === 'both_please';
   const flow = selection
     ? 'Find someone who likes ice cream. Reply Hiking, then Don’t save, then Both please. Expect both topics and no preference write.'
-    : scenarios[scenario];
+    : diagnosis?.timeline?.length
+      ? 'Replay with synthetic data in this order. ' + diagnosis.timeline.map((t,i) =>
+          'Turn ' + (i+1) + ' request ' + t.intent + ', observed ' + t.result + '.').join(' ')
+      : scenarios[scenario];
   const checks = [];
   if (symptom === 'hallucinated_match') checks.push('Omit one claimed profile detail. Verify a missing field cannot become a shared fact.');
   if (symptom === 'pushy') checks.push('Decline contact and verify the assistant respects that boundary.');
