@@ -161,8 +161,8 @@ test('refresh reuses identical file blobs only and refuses any overlap or branch
   assert.equal(writes, 0);
   trees[head] = changes;
   assert.equal(await io.refresh(head, base), next);
-  assert.equal(writes, 3);
-  assert.deepEqual(s.prepared, { from: head, to: next, base });
+  assert.equal(writes, 2); // Only prepare a tree and commit. Publication requires a separate replay.
+  assert.equal(s.prepared, undefined);
 });
 
 test('stale PR base metadata cannot send an approved head to the wrong intake revision', async () => {

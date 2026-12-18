@@ -1,3 +1,4 @@
+import { candidateStatus } from './candidate-proof.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import { acceptDiagnosis, resumeInterrupted } from './diagnosis.mjs';
 import { app } from '@azure/functions';
@@ -204,6 +205,7 @@ app.http('inspectReview', {
           action: s.report?.action,
           related: s.related,
           proof: s.proofRun,
+          ...candidateStatus(s),
           validation: s.validationRun,
           baseline: s.baselineJob?.run,
           replay: s.replayJob?.run,

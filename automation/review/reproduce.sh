@@ -2,7 +2,11 @@
 # No service connection, secure files, member credentials or model secrets in this job.
 set -euo pipefail
 [[ $BEFORE =~ ^[0-9a-f]{40}$ && $AFTER =~ ^[0-9a-f]{40}$ && $AFTER != "$BEFORE" ]]
-root=$(mktemp -d)
+[[ $TICKET =~ ^[0-9a-f]{64}$ ]]
+root="${AGENT_TEMPDIRECTORY:?}/feedback-proof"
+mkdir "$root"
+image='node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8'
+docker pull "$image" >/dev/null
 for sha in "$BEFORE" "$AFTER"; do
   mkdir "$root/$sha"
   curl -fsSL --retry 3 "https://codeload.github.com/pushpsood/OneHookUXEnhancement/tar.gz/$sha" | tar -xz --strip-components=1 -C "$root/$sha"
@@ -26,6 +30,7 @@ def paths(tree):
 a,b = paths(base),paths(tip)
 test, = b.keys()-a.keys()
 assert re.fullmatch('backend/src/__tests__/feedback_[a-f0-9]{20}[.]test[.]ts',test)
+assert test == 'backend/src/__tests__/feedback_'+os.environ['TICKET'][:20]+'.test.ts'
 assert not a.keys()-b.keys()
 changed = {k for k,v in a.items() if v.read_bytes()!=b[k].read_bytes()}
 assert changed and all(re.fullmatch('backend/src/(agent|knowledge)/[a-zA-Z]+[.]ts',k) for k in changed)
@@ -49,7 +54,9 @@ for sha in "$BEFORE" "$AFTER"; do
     fi
   fi
   result=0
-  env -i PATH="$PATH" HOME="$root" timeout 40s node --test --test-reporter=tap "dist/__tests__/$testfile" >"$root/result" 2>&1 || result=$?
+  timeout 40s docker run --rm --network=none --read-only --user=1000:1000 --memory=1g --pids-limit=96 \
+    --cap-drop=ALL --security-opt=no-new-privileges --tmpfs=/tmp:rw,noexec,nosuid,size=16m \
+    -v "$PWD:/app:ro" -w /app "$image" node --test --test-reporter=tap "dist/__tests__/$testfile" >"$root/result" 2>&1 || result=$?
   grep -qx '# tests 1' "$root/result"
   grep -qx '# skipped 0' "$root/result"
   if [[ $sha == "$BEFORE" ]]; then

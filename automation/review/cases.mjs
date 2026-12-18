@@ -271,6 +271,7 @@ export function readReport(ref, data) {
 
 export function title(c, s) {
   if (s.resolved) return 'Verified in gamma';
+  if (s.last === 'checking revision') return 'Checking revised conversation before publication';
   if (s.last === 'abandoned') return 'Abandoned by reviewer · ticket still open';
   if (s.last === 'fix reverted') return 'Reopened after revert · developer investigation';
   if (s.last === 'manual merge needs investigation') return 'Manual merge without valid approval · blocked';
@@ -358,7 +359,9 @@ export function boardFields(c, s) {
         s.abandoned.comment.slice(6) +
         '">Reviewer reason</a>. '
       : '') +
-    build('Regression', s.proof ?? s.proofRun) +
+    (s.candidateJob?.run === s.proofRun && s.proofRun
+      ? build('Regression and candidate API replay', s.proofRun)
+      : build('Regression', s.proof ?? s.proofRun)) +
     build('Validation', s.validationRun) +
     build('Gamma', s.release) +
     build('API reproduction', s.baseline?.run ?? s.baselineJob?.run) +

@@ -108,3 +108,12 @@ The authenticated status endpoint accepts a POST with probe=exercise to enqueue 
 A worker release PR has no member ticket. On an open bot-authored PR for the deployed automation package, an authorized reviewer can ask how a change was tested in a conversation or inline comment. The worker checks the current head, branch, repository, changed paths and successful pipeline 4 run. It cites passing tests from the public file and the verified test summary. If an older comment refers to a file that has changed, ask on the current revision. The original GitHub delivery can be redelivered after deployment if it arrived before the handler was available.
 
 These questions use a separate receipt for each comment. They cannot create a ticket, grant approval, change code, merge, deploy or trigger branch cleanup. The worker release still requires human review and a separate merge. A ticket-specific gamma replay belongs to a feedback fix.
+
+
+### Proving a conversation before review
+
+The first authenticated gamma replay establishes the failure. Pipeline 4 then uses its pinned runner to run the exact same synthetic turns and assertions through the compiled candidate member API. The host checks the reply and structured result for every turn, the session history, and deletion. Only synthetic messages cross the isolated container boundary. The test server uses an ephemeral signing key, an in-memory blob store and the gamma route configuration. It has no access to a real member, secrets or external networks. Unavailable dependencies block publication. Never substitute generated replies or a successful helper test for this check.
+
+A successful proof belongs to one Azure run, repository, ticket, baseline, candidate, script and runner commit. The worker requires both the original regression test and a separate successful conversation task with the expected digest. A missing task, wrong digest, prior run or stale branch cannot open a pull request. Revisions and base refreshes use an unreferenced commit until the same checks pass. The worker checks ownership and current review state again before advancing the branch. A changed head still requires new human review. Keep the runner ref in candidate-proof.mjs available when cleaning up work branches.
+
+After merge, the authenticated gamma replay runs again on the deployed revision. Only that replay and a successful release can resolve a ticket.
