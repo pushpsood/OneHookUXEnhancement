@@ -114,7 +114,8 @@ test('a new main requires independent proof and fresh review before it can ship'
   assert.equal(await reconcile(io, state), 'waiting for feedback intake on main');
   assert.ok(!state.merge);
   intake = true;
-  assert.equal(await reconcile(io, state), 'waiting for gamma');
+  assert.equal(await reconcile(io, state), 'waiting for owner merge');
+  assert.ok(!state.merge);
 });
 
 test('refresh reuses identical file blobs only and refuses any overlap or branch widening', async () => {

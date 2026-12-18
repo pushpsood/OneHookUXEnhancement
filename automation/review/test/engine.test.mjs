@@ -115,6 +115,7 @@ test('event chain from first dispatch through human approval, deployment, verifi
           user: { type: 'Bot', id: b.bot },
           state: merged ? 'closed' : 'open',
           merged,
+          merged_by: merged ? { type: 'User', id: 48652538 } : null,
           merge_commit_sha: merge,
           base: { ref: 'main', repo: { id: b.repo }, sha: base },
           head: { ref: b.branch, repo: { id: b.repo }, sha },
@@ -124,11 +125,7 @@ test('event chain from first dispatch through human approval, deployment, verifi
           : [],
       }),
       validated: async () => true,
-      merge: async () => {
-        merged = true;
-        actions.push('merge');
-        return merge;
-      },
+      merge: async () => assert.fail('Worker cannot merge'),
       released: async () => deployed && 31,
       baseline: async () => true,
       replay: async () => replayed ? {run:32} : null,
@@ -154,6 +151,8 @@ test('event chain from first dispatch through human approval, deployment, verifi
   assert.deepEqual(actions, ['candidate', 'PR']);
   reviewed = true;
   await advance(s, api);
+  assert.equal(s.last, 'waiting for owner merge');
+  merged = true;
   await advance(s, api);
   assert.equal(s.last, 'awaiting gamma verification');
   deployed = true;
@@ -162,7 +161,7 @@ test('event chain from first dispatch through human approval, deployment, verifi
   replayed = true;
   await advance(s, api);
   await advance(s, api);
-  assert.deepEqual(actions, ['candidate', 'PR', 'merge', 'resolve', 'email']);
+  assert.deepEqual(actions, ['candidate', 'PR', 'resolve', 'email']);
 });
 
 test('replay after a lost Boards reply finds the same private work item', async () => {

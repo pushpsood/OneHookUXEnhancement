@@ -119,7 +119,7 @@ function fixture(fields = {}) {
   return { io, state, calls };
 }
 const closed = async () => ({
-  pr: { ...pr, state: 'closed', merged: true, merge_commit_sha: merge },
+  pr: { ...pr, state: 'closed', merged: true, merge_commit_sha: merge, merged_by: { type: 'User', id: 48652538 } },
   reviews: [approve],
 });
 test('approval is re-read before merge and missing checks block', async () => {
@@ -133,19 +133,29 @@ test('approval is re-read before merge and missing checks block', async () => {
     assert.deepEqual(calls, []);
   }
 });
+test('only the owner can advance a newly merged PR to release verification', async () => {
+  for (const actor of [undefined, { type: 'Bot', id: 48652538 }, { type: 'User', id: 4, login: 'pushpsood' }]) {
+    const snapshot = await closed();
+    snapshot.pr.merged_by = actor;
+    const { io, state, calls } = fixture({ snapshot: async () => snapshot });
+    assert.equal(await reconcile(io, state), 'blocked');
+    assert.equal(state.merge, undefined);
+    assert.deepEqual(calls, []);
+  }
+});
 test('merged PR stays open as a ticket until exact release and API replay pass, then resolves once', async () => {
   const { io, state, calls } = fixture();
-  await reconcile(io, state);
-  assert.deepEqual(calls, ['merge ' + sha]);
+  assert.equal(await reconcile(io, state), 'waiting for owner merge');
+  assert.deepEqual(calls, []);
   io.snapshot = closed;
   for (const key of ['released', 'replay', 'current', 'resolve']) {
     const hold = { ...io, [key]: async () => false };
     await reconcile(hold, state);
-    assert.deepEqual(calls, ['merge ' + sha]);
+    assert.deepEqual(calls, []);
   }
   await reconcile(io, state);
   await reconcile(io, state);
-  assert.deepEqual(calls, ['merge ' + sha, 'resolve', 'email']);
+  assert.deepEqual(calls, ['resolve', 'email']);
 });
 test('mail retry cannot resolve twice and a revised head needs fresh approval', async () => {
   const { io, state, calls } = fixture({ snapshot: closed, notify: async () => false });

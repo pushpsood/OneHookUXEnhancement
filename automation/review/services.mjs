@@ -5,7 +5,7 @@ import { BlockBlobClient, ContainerClient } from '@azure/storage-blob';
 import { QueueClient } from '@azure/storage-queue';
 import { checksOK, deniedOperation } from './policy.mjs';
 import { boards } from './board.mjs';
-import { mainRevision, repository, reviewSnapshot } from './repository.mjs';
+import { repository, reviewSnapshot } from './repository.mjs';
 import { readReport, ticketUpdate, isRef } from './cases.mjs';
 import { revise } from './revision.mjs';
 import { decode } from './api-replay.mjs';
@@ -489,12 +489,6 @@ export async function adapters(cfg, s, save) {
       if (!ok && check_runs.some((c) => c.status === 'completed' && c.conclusion !== 'success'))
         s.validationStatus = 'repository checks blocked';
       return ok;
-    },
-    async merge(sha) {
-      if (!(await live()) || (await mainRevision(gh)) !== binding.base) throw Error('Stale merge');
-      const result = await gh('pulls/' + binding.pr + '/merge', 'PUT', { sha, merge_method: 'merge' });
-      if (!result.merged) throw Error('Merge refused');
-      return result.sha;
     },
     revise: (sha, reviews) => revise({ gh, azure: meter.azure, binding, sha, reviews, save, s }),
     async released(sha) {
