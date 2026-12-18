@@ -36,6 +36,27 @@ export function links(s) {
   return values.filter(Boolean);
 }
 
+// Only an explicit operator reconcile can revisit a legacy manual case.
+export function reopenEvidence(s, latest) {
+  if (
+    !s?.finished ||
+    s.last !== 'investigate' ||
+    s.report.action !== 'investigate' ||
+    latest?.action !== 'investigate' ||
+    !latest.replayOnly ||
+    latest.key !== s.report.key ||
+    s.investigation ||
+    s.head ||
+    s.binding.pr ||
+    s.resolved ||
+    s.needs?.length
+  )
+    return false;
+  s.report = latest;
+  s.finished = false;
+  return true;
+}
+
 export async function advance(s, api) {
   const c = s.report;
   if (
@@ -59,7 +80,13 @@ export async function advance(s, api) {
   if (!s.board) await api.board();
   let outcome = s.paused ? 'paused' : c.action;
   try {
-    if (!s.paused && c.action === 'fix' && !s.needs?.length) {
+    if (!s.paused && c.action === 'investigate' && c.replayOnly && !s.needs?.length) {
+      const io = api.evidence();
+      const result = await io.baseline();
+      if (result === null) outcome = 'reproducing in gamma';
+      else if (result) outcome = pause(s, 'confirmed');
+      else outcome = await recover(s, (await io.failureKind?.('baseline')) ?? 'baseline', io);
+    } else if (!s.paused && c.action === 'fix' && !s.needs?.length) {
       const parent = await api.related();
       if (parent) {
         s.related = parent.board;

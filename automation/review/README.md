@@ -10,7 +10,10 @@ flowchart TD
   Queue --> Verify[Read current version and ownership]
   Verify --> Board[Private Azure Boards issue]
   Board -->|External or mixed ownership| External[Open handoff with affected systems]
-  Board -->|Unclear, unsafe or access sensitive| Human[Developer investigation]
+  Board -->|Unsafe or ownership unclear| Human[Developer investigation]
+  Board -->|Known owner and uncertain cause| Evidence[Replay only with synthetic inputs]
+  Evidence -->|Defect observed| Manual[Notify developer for diagnosis]
+  Evidence -->|Inconclusive| Paused
   Board -->|Mr. OneHook| Baseline[Replay synthetic turns on current gamma]
   Baseline -->|Defect observed| Repro[Prepare scoped patch and regression]
   Baseline -->|Inconclusive| Classify[Luna classifies the failure]
@@ -40,6 +43,8 @@ flowchart TD
 [The investigation ledger](investigation.mjs) is stored with the leased case. Each cycle permits two standard patch drafts, two deep drafts and three infrastructure retries. Complex cases can skip the standard drafts. The worker can try one alternative synthetic setup if no defect was confirmed. Once the failing assertion is proven it is frozen. Neither a generated correction nor guidance may remove an assertion. A retry cannot reuse an earlier code change.
 
 A rating revision has at most three cycles, 18 engineering model requests, 240,000 engineering tokens and 18 requested pipeline runs. Each request is reserved before dispatch. Token reservations use the request size in bytes, a framing allowance and the completion limit. Reported usage replaces the reservation after a successful response. Ambiguous requests keep their reservation. The caps apply to the engineering worker. Initial feedback intake, ordinary chat, automatic deployments and Azure infrastructure have separate consumption. The ledger is a usage guard, not an Azure invoice.
+
+When intake identifies Mr. OneHook as the sole owner but cannot identify a cause, the worker can run a synthetic replay for eligible personal conversations. This path never opens a GitHub session, creates a patch or resolves a ticket. Confirmed failures need developer diagnosis. Inconclusive attempts can take guided input within the same limits. An operator can reconcile a previously parked investigation using the authenticated status endpoint for that exact case. The worker checks the current rating and ownership again before a replay.
 
 A stopped investigation stays open. The worker updates the existing Azure Boards issue and emails the configured gamma engineering mailbox with the observed symptom, expected behavior, bounded history and links. A stable mail operation identifier is reused for status checks. In the [Admin desk](https://admin.onehook.club/onehook/gamma/_feedback), select an investigation focus and expected behavior and confirm resume. The existing ticket version, confirmed checks, PR approval gates and lifetime limits remain binding. The queue carries only opaque references. A corrected rating or deletion invalidates the old case.
 

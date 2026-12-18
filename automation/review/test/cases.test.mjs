@@ -117,11 +117,14 @@ test('an externally merged PR without matching approval cannot resolve a ticket'
   assert.ok(!s.resolved);
 });
 
-test('failed proof distinguishes an invalid reproduction from a broken candidate before escalation',async()=>{
-  const s={binding:{},head:'b'.repeat(40),proving:'b'.repeat(40),proofRun:8};
-  for(const red of [true,false]) {
-    const outcome=await prepare(snapshot(),s,{prove:async()=>false,failedAssertion:async()=>red});
-    assert.equal(outcome,red?'candidate failed':'regression unproven');
+test('failed proof distinguishes an invalid reproduction from a broken candidate before escalation', async () => {
+  const s = { binding: {}, head: 'b'.repeat(40), proving: 'b'.repeat(40), proofRun: 8 };
+  for (const red of [true, false]) {
+    const outcome = await prepare(snapshot(), s, {
+      prove: async () => false,
+      failedAssertion: async () => red,
+    });
+    assert.equal(outcome, red ? 'candidate failed' : 'regression unproven');
     assert.ok(!s.binding.pr);
   }
 });
@@ -252,4 +255,66 @@ test('client controls need an owner, and each concrete defect has a specific rep
       'investigate',
     );
   }
+});
+
+test('an inconclusive diagnosis can collect synthetic evidence without authority to propose code', async () => {
+  const { advance, initial, reopenEvidence } = await import('../engine.mjs');
+  const { planFor } = await import('../replay-plan.mjs');
+  const req = { components: ['mr'], action: 'investigate', symptom: 'both_please' };
+  const c = snapshot({ engineering: req });
+  assert.equal(c.action, 'investigate');
+  assert.equal(c.replayOnly, true);
+  for (const other of [
+    { scope: 'connection' },
+    { helpful: true },
+    { finding: 'unsafe' },
+    { finding: 'other' },
+    { scenario: 'memory' },
+    { engineering: { ...req, components: ['unknown'] } },
+    { engineering: { ...req, components: ['mr', 'web'] } },
+    { engineering: { ...req, symptom: 'access' } },
+    { engineering: { ...req, symptom: 'privacy' } },
+  ])
+    assert.ok(!snapshot({ engineering: req, ...other })?.replayOnly);
+  const original = (await planFor(c)).turns;
+  const guided = (await planFor(c, undefined, { cycle: 2, guidance: { focus: 'reproduction' } })).turns;
+  assert.equal(original.length, 4);
+  assert.notEqual(original[0].message, guided[0].message);
+  assert.deepEqual(
+    original.map((t) => t.expect),
+    guided.map((t) => t.expect),
+  );
+  assert.deepEqual(original.at(-1), guided.at(-1));
+  const s = initial(structuredClone(c), {
+    binding: { repo: 1326883329, bot: 370386274, reviewers: ['human'] },
+  });
+  delete s.report.replayOnly;
+  Object.assign(s, { board: 2, finished: true, last: 'investigate' });
+  assert.equal(reopenEvidence(s, { ...c, key: 'unrelated' }), false);
+  assert.ok(reopenEvidence(s, c));
+  let command,
+    result = false;
+  const api = {
+    save: async () => {},
+    board: async () => {},
+    valid: async () => true,
+    reflect: async () => true,
+    guidance: async () => command,
+    adapters: async () => assert.fail('repository credentials requested'),
+    evidence: () => ({ save: async () => {}, baseline: async () => result }),
+  };
+  await advance(s, api);
+  assert.equal(s.last, 'paused');
+  const projection = ticketUpdate(row, c, s).ticket;
+  assert.ok(projection.engineering.replayOnly && projection.engineering.investigation.canResume);
+  command = { caseKey: c.key, cycle: 1, focus: 'state', expectation: 'continue_task' };
+  result = true;
+  await advance(s, api);
+  assert.equal(s.last, 'paused');
+  assert.equal(s.investigation.cycle, 2);
+  assert.equal(s.investigation.reason, 'confirmed');
+  assert.equal(ticketUpdate(row, c, s).ticket.engineering.investigation.canResume, false);
+  assert.equal(s.head, undefined);
+  assert.equal(s.resolved, undefined);
+  assert.equal(reopenEvidence(s, c), false);
 });

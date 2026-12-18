@@ -3,6 +3,7 @@ import { timingSafeEqual, createHash } from 'node:crypto';
 import { controls, classify } from './investigation.mjs';
 import {
   modelRequest,
+  evidence,
   sendIntervention,
   config,
   queue,
@@ -18,7 +19,7 @@ import {
 } from './services.mjs';
 import { validSignature } from './policy.mjs';
 import { isRef } from './cases.mjs';
-import { initial, links, advance } from './engine.mjs';
+import { initial, links, advance, reopenEvidence } from './engine.mjs';
 
 const response = (status) => ({ status });
 const same = (a, b) =>
@@ -268,6 +269,8 @@ app.storageQueue('processReview', {
       const keep = setInterval(() => lease.renewLease().catch(() => {}), 20000);
       try {
         const s = await read(client);
+        if (event.kind === 'reconcile' && s?.last === 'investigate')
+          reopenEvidence(s, (await readCase(s.report.ref))?.c);
         if (
           !s ||
           (s.finished &&
@@ -305,6 +308,7 @@ app.storageQueue('processReview', {
           await advance(s, {
             save,
             valid,
+            evidence: () => evidence(s, save),
             guidance: async () => (await readCase(c.ref))?.data?.guidance,
             classify: (reason) => classify(s, reason, controls(s, save, modelRequest).azure),
             board: () => board(c, s, save),

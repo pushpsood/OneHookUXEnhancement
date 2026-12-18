@@ -38,12 +38,25 @@ async function generate(azure, evidence) {
 }
 
 export async function planFor(c, azure, investigation) {
-  if (c.action !== 'fix' || c.connected || ['files', 'commonGround', 'memory'].includes(c.scenario)) return;
+  const evidenceOnly = c.action === 'investigate' && c.replayOnly === true;
+  if (
+    (!evidenceOnly && c.action !== 'fix') ||
+    c.connected ||
+    ['files', 'commonGround', 'memory'].includes(c.scenario)
+  )
+    return;
   if (c.scenario === 'discover' && c.symptom === 'both_please' && c.journey === 'both_please') {
+    // A developer can vary the synthetic setup, never the assertion or the rated turn.
+    const focus = investigation?.guidance?.focus;
+    const alternate = ['reproduction', 'routing', 'state', 'matching'].includes(focus);
     return validatePlan({
       turns: [
         {
-          message: 'Find someone who likes ice cream',
+          message: alternate
+            ? investigation.cycle === 3
+              ? 'Find someone who enjoys ice cream'
+              : 'Find me someone who enjoys ice cream'
+            : 'Find someone who likes ice cream',
           expect: [{ topics: ['ice cream'] }, { noSave: true }],
         },
         { message: 'Hiking', expect: [{ kind: 'refine' }, { alternative: ['hiking'] }, { context: true }] },
@@ -65,7 +78,7 @@ export async function planFor(c, azure, investigation) {
   if (
     !d?.timeline?.length ||
     d.constraints?.flat().includes('unsupported') ||
-    d.cause === 'unknown' ||
+    (d.cause === 'unknown' && !evidenceOnly) ||
     d.timeline.some((t) => t.intent === 'other') ||
     ['answered', 'other', 'timed_out', 'duplicate', 'wrong_order'].includes(d.timeline.at(-1).result) ||
     d.checks.some((k) => ['isolate_sessions', 'deduplicate', 'retry_safe', 'timeout'].includes(k)) ||
@@ -90,11 +103,18 @@ export async function planFor(c, azure, investigation) {
   }
   if (plan.turns.length !== d.timeline.length) return;
   if (investigation?.previousPlan) {
-    const prior=investigation.previousPlan;
-    if (prior.turns.length !== plan.turns.length || prior.turns.every((t,i)=>t.message===plan.turns[i].message)) return;
+    const prior = investigation.previousPlan;
+    if (
+      prior.turns.length !== plan.turns.length ||
+      prior.turns.every((t, i) => t.message === plan.turns[i].message)
+    )
+      return;
     // Only the synthetic phrasing may change. Retain every original assertion.
-    for (const [i,t] of prior.turns.entries()) {
-      if(t.expect.some(rule=>!plan.turns[i].expect.some(r=>JSON.stringify(r)===JSON.stringify(rule)))) return;
+    for (const [i, t] of prior.turns.entries()) {
+      if (
+        t.expect.some((rule) => !plan.turns[i].expect.some((r) => JSON.stringify(r) === JSON.stringify(rule)))
+      )
+        return;
     }
   }
   const final = plan.turns.at(-1).expect;

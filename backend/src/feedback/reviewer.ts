@@ -134,7 +134,7 @@ export function disposition(assessment: Assessment, fallback: boolean) {
       ['privacy','access','missing_control','keyboard_overlap','control_crash','control_clipped','ui_timeout','api_timeout'].includes(symptom) ? 'investigate' : 'fix';
   const owner = components.map(k => owners[k]).join(', ');
   return { action, components, symptom, owner } as {action:string; components:Owner[]; symptom:string; owner:string; signature?:string; diagnosis?: Diagnosis;
-    caseKey?:string; status?:string; investigation?:import('../generated/mrOneHookModels').FeedbackInvestigation };
+    replayOnly?:boolean; caseKey?:string; status?:string; investigation?:import('../generated/mrOneHookModels').FeedbackInvestigation };
 }
 
 export function report(id: string, at: number, event: Evidence, finding: Finding, fallback: boolean, assessment?: Assessment) {

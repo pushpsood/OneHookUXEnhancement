@@ -1,8 +1,12 @@
 import { summary } from './investigation.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 const shipped = new URL('./reviewScope.json', import.meta.url);
-export const policy = JSON.parse(readFileSync(existsSync(shipped) ? shipped :
-  new URL('../../backend/src/feedback/reviewScope.json', import.meta.url), 'utf8'));
+export const policy = JSON.parse(
+  readFileSync(
+    existsSync(shipped) ? shipped : new URL('../../backend/src/feedback/reviewScope.json', import.meta.url),
+    'utf8',
+  ),
+);
 import { createHash } from 'node:crypto';
 import { prepare } from './proposal.mjs';
 import { reconcile } from './workflow.mjs';
@@ -46,7 +50,13 @@ const tasks = {
   other: 'Investigate with synthetic inputs before suggesting a fix.',
 };
 const symptoms = new Set([
-  'hallucinated_match', 'pushy', 'api_timeout', 'ui_timeout', 'race_condition', 'memory_corruption', 'matching_edge',
+  'hallucinated_match',
+  'pushy',
+  'api_timeout',
+  'ui_timeout',
+  'race_condition',
+  'memory_corruption',
+  'matching_edge',
   'follow_up',
   'lost_choice',
   'both_please',
@@ -71,23 +81,51 @@ const symptoms = new Set([
 // Never copy text from the rating, model or admin surface into the case.
 export function approvedDiagnosis(plan) {
   const { scopes, checks, causes, intents, outcomes } = policy;
-  if (!plan || !['standard','deep'].includes(plan.depth) || !causes.includes(plan.cause)
-    || !Array.isArray(plan.checks) || !plan.checks.length || plan.checks.length > 5 ||
-    !plan.checks.every(x => checks.includes(x))) return;
+  if (
+    !plan ||
+    !['standard', 'deep'].includes(plan.depth) ||
+    !causes.includes(plan.cause) ||
+    !Array.isArray(plan.checks) ||
+    !plan.checks.length ||
+    plan.checks.length > 5 ||
+    !plan.checks.every((x) => checks.includes(x))
+  )
+    return;
   const safe = { depth: plan.depth, cause: plan.cause, module: plan.module, checks: [...new Set(plan.checks)] };
   // Previously issued reports have neither a timeline nor a focus.
   if (plan.timeline === undefined && plan.focus === undefined)
     return Object.values(scopes).flat().includes(plan.module) ? safe : undefined;
-  if (typeof plan.focus !== 'string' || !Object.hasOwn(scopes, plan.focus) || !scopes[plan.focus].includes(plan.module)
-    || !Array.isArray(plan.timeline) || plan.timeline.length > 3 ||
-    !plan.timeline.every(t => t && intents.includes(t.intent) && outcomes.includes(t.result) && Object.keys(t).length === 2)) return;
+  if (
+    typeof plan.focus !== 'string' ||
+    !Object.hasOwn(scopes, plan.focus) ||
+    !scopes[plan.focus].includes(plan.module) ||
+    !Array.isArray(plan.timeline) ||
+    plan.timeline.length > 3 ||
+    !plan.timeline.every(
+      (t) => t && intents.includes(t.intent) && outcomes.includes(t.result) && Object.keys(t).length === 2,
+    )
+  )
+    return;
   if (plan.slots !== undefined) {
-    if (!Array.isArray(plan.slots) || plan.slots.length !== plan.timeline.length ||
-        !plan.slots.every(a=>Array.isArray(a) && a.length<=8 && new Set(a).size===a.length &&
-          a.every(k=>typeof k==='string' && Object.hasOwn(policy.replaySlots,k)))) return;
-    safe.constraints = plan.slots.map(row=>row.map(k=>policy.replaySlots[k]));
+    if (
+      !Array.isArray(plan.slots) ||
+      plan.slots.length !== plan.timeline.length ||
+      !plan.slots.every(
+        (a) =>
+          Array.isArray(a) &&
+          a.length <= 8 &&
+          new Set(a).size === a.length &&
+          a.every((k) => typeof k === 'string' && Object.hasOwn(policy.replaySlots, k)),
+      )
+    )
+      return;
+    safe.constraints = plan.slots.map((row) => row.map((k) => policy.replaySlots[k]));
   }
-  return { ...safe, focus: plan.focus, timeline: plan.timeline.map(({intent,result}) => ({intent,result})) };
+  return {
+    ...safe,
+    focus: plan.focus,
+    timeline: plan.timeline.map(({ intent, result }) => ({ intent, result })),
+  };
 }
 
 export function readReport(ref, data) {
@@ -121,37 +159,59 @@ export function readReport(ref, data) {
   const outside = parts.some((k) => k !== 'mr' && k !== 'unknown');
   const symptom = symptoms.has(planned?.symptom) ? planned.symptom : 'other';
   const diagnosis = approvedDiagnosis(planned?.diagnosis);
-  const deep = diagnosis?.depth === 'deep' || ['memory_corruption','race_condition','matching_edge'].includes(symptom)
-    || (scenario === 'memory' && ['lost_context','action','inaccurate'].includes(finding))
-    || (scenario === 'discover' && symptom === 'ranking');
+  const deep =
+    diagnosis?.depth === 'deep' ||
+    ['memory_corruption', 'race_condition', 'matching_edge'].includes(symptom) ||
+    (scenario === 'memory' && ['lost_context', 'action', 'inaccurate'].includes(finding)) ||
+    (scenario === 'discover' && symptom === 'ranking');
+  const owned =
+    parts.length === 1 &&
+    parts[0] === 'mr' &&
+    !['unsafe', 'other'].includes(finding) &&
+    ![
+      'access',
+      'ui_timeout',
+      'api_timeout',
+      'privacy',
+      'missing_control',
+      'keyboard_overlap',
+      'control_crash',
+      'control_clipped',
+    ].includes(symptom);
   const action = outside
     ? 'handoff'
-    : parts.length === 1 &&
-        parts[0] === 'mr' &&
-        planned?.action === 'fix' && (!planned.diagnosis || (diagnosis && diagnosis.cause !== 'unknown')) &&
-        !['unsafe', 'other'].includes(finding) &&
-        ![
-          'access', 'ui_timeout', 'api_timeout',
-          'privacy',
-          'missing_control',
-          'keyboard_overlap',
-          'control_crash',
-          'control_clipped',
-        ].includes(symptom)
+    : owned && planned?.action === 'fix' && (!planned.diagnosis || (diagnosis && diagnosis.cause !== 'unknown'))
       ? 'fix'
       : 'investigate';
   const selection = scenario === 'discover' && symptom === 'both_please';
+  // A verified owner and reproducible scenario can justify a read-only check.
+  // Neither an inconclusive diagnosis nor operator guidance grants write access.
+  const replayOnly =
+    owned &&
+    !t.helpful &&
+    t.scope === 'personal' &&
+    action === 'investigate' &&
+    planned?.action === 'investigate' &&
+    !['memory', 'files', 'commonGround'].includes(scenario) &&
+    (selection || (diagnosis?.cause === 'unknown' && diagnosis.timeline?.length > 0));
   const flow = selection
     ? 'Find someone who likes ice cream. Reply Hiking, then Don’t save, then Both please. Expect both topics and no preference write.'
     : diagnosis?.timeline?.length
-      ? 'Replay with synthetic data in this order. ' + diagnosis.timeline.map((t,i) =>
-          'Turn ' + (i+1) + ' request ' + t.intent + ', observed ' + t.result + '.').join(' ')
+      ? 'Replay with synthetic data in this order. ' +
+        diagnosis.timeline
+          .map((t, i) => 'Turn ' + (i + 1) + ' request ' + t.intent + ', observed ' + t.result + '.')
+          .join(' ')
       : scenarios[scenario];
   const checks = [];
-  if (symptom === 'hallucinated_match') checks.push('Omit one claimed profile detail. Verify a missing field cannot become a shared fact.');
+  if (symptom === 'hallucinated_match')
+    checks.push('Omit one claimed profile detail. Verify a missing field cannot become a shared fact.');
   if (symptom === 'pushy') checks.push('Decline contact and verify the assistant respects that boundary.');
-  if (symptom === 'api_timeout' || symptom === 'ui_timeout') checks.push('Bound the deadline and check cancellation and recovery.');
-  if (deep) checks.push('Cover the original failure sequence, a clean control and a conflicting or reordered sequence.');
+  if (symptom === 'api_timeout' || symptom === 'ui_timeout')
+    checks.push('Bound the deadline and check cancellation and recovery.');
+  if (deep)
+    checks.push(
+      'Cover the original failure sequence, a clean control and a conflicting or reordered sequence.',
+    );
   if (symptom === 'keyboard_overlap')
     checks.push(
       'Focus the composer. Open and dismiss the software keyboard. Verify the control stays visible and tappable above the keyboard.',
@@ -176,8 +236,7 @@ export function readReport(ref, data) {
   }
   if (parts.includes('admin'))
     checks.push('Verify the gamma Admin view with the intended role and a synthetic ticket.');
-  if (parts.includes('infra'))
-    checks.push('Check gamma service health, release timing and dependency errors.');
+  if (parts.includes('infra')) checks.push('Check gamma service health, release timing and dependency errors.');
   const repro = [flow, ...checks].join(' ');
   const key = hash(JSON.stringify([ref, t.at, data.fingerprint]));
   const group = hash(JSON.stringify([scenario, finding, symptom, scope, t.scope, planned?.signature ?? key]));
@@ -186,6 +245,7 @@ export function readReport(ref, data) {
     at: t.at,
     key,
     group,
+    ...(replayOnly && { replayOnly: true }),
     ref,
     action,
     scope,
@@ -194,7 +254,8 @@ export function readReport(ref, data) {
     finding,
     repro,
     expected: tasks[finding],
-    deep, ...(diagnosis && { diagnosis }),
+    deep,
+    ...(diagnosis && { diagnosis }),
     journey: selection ? 'both_please' : scenario,
     connected: t.scope === 'connection',
   };
@@ -204,7 +265,10 @@ export function title(c, s) {
   if (s.resolved) return 'Verified in gamma';
   if (s.last === 'handoff') return 'External change required';
   if (s.last === 'investigate') return 'Developer investigation';
-  if (s.last === 'paused') return summary(s).canResume ? 'Developer guidance needed' : 'Investigation limit reached';
+  if (s.last === 'paused' && s.investigation?.reason === 'confirmed')
+    return 'Reproduced in gamma · developer diagnosis required';
+  if (s.last === 'paused')
+    return summary(s).canResume ? 'Developer guidance needed' : 'Investigation limit reached';
   if (s.last === 'retrying') return 'Retry scheduled';
   if (s.last === 'unconfirmed') return 'Reproduction unconfirmed';
   if (s.last === 'waiting' || s.last === 'waiting for review') return 'Human review required';
@@ -216,13 +280,14 @@ export function ticketUpdate(data, c, s) {
   const review = title(c, s) + ' · ' + c.scope + ' · Azure Boards #' + s.board;
   const engineering = {
     ...data.ticket.engineering,
-    ...(s.investigation && { investigation:summary(s) }),
+    ...(s.investigation && { investigation: summary(s) }),
+    ...(c.replayOnly && { replayOnly: true }),
     caseKey: c.key,
     status: s.last,
     componentsLabel: c.scope,
     board: s.board,
-    ...(s.baselineJob && { baselineBuild:s.baselineJob.run }),
-    ...(s.replayJob && { replayBuild:s.replayJob.run }),
+    ...(s.baselineJob && { baselineBuild: s.baselineJob.run }),
+    ...(s.replayJob && { replayBuild: s.replayJob.run }),
     ...(s.related && { related: s.related }),
     ...(s.binding?.pr && { pr: s.binding.pr }),
   };
@@ -233,6 +298,10 @@ export function ticketUpdate(data, c, s) {
       engineering,
       review,
       reproduce: c.repro,
+      ...(c.replayOnly && {
+        prompt:
+          'Replay only. The cause is uncertain. Check the expected behavior in gamma. A developer must diagnose any confirmed failure. This investigation cannot create a code change.',
+      }),
       ...(s.last === 'handoff' && {
         prompt:
           'Requires changes in ' +
@@ -266,7 +335,8 @@ export function boardFields(c, s) {
     : s.last === 'Investigating' ||
         s.last === 'handoff' ||
         s.last === 'investigate' ||
-        s.last === 'paused' || s.last === 'unconfirmed'
+        s.last === 'paused' ||
+        s.last === 'unconfirmed'
       ? 'To Do'
       : 'Doing';
   return {

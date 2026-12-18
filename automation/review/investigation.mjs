@@ -45,7 +45,8 @@ export function summary(s) {
   const canResume = !!(
     s.paused &&
     !s.resolved &&
-    s.report.action === 'fix' &&
+    (s.report.action === 'fix' || (s.report.action === 'investigate' && s.report.replayOnly === true)) &&
+    j.reason !== 'confirmed' &&
     !s.needs?.length &&
     !spent(j) &&
     j.cycle < limits.cycles &&

@@ -72,7 +72,7 @@ test('Azurite: a vote survives deletion and a fresh chat, two restarted workers 
   for await (const _ of container.listBlobsFlat({ prefix: 'feedback/' })) assert.fail('retained after account erasure');
 });
 
-test('Azurite: only one admin can reserve a resume, retries recover without exposing guidance or touching the vote', async()=>{
+for (const action of ['fix','investigate']) test(`Azurite: only one admin can resume ${action}, recovery preserves the vote and private guidance`, async()=>{
   const container=BlobServiceClient.fromConnectionString(process.env.AZURITE_CONNECTION_STRING!).getContainerClient('resume'+Date.now());
   await container.create();
   try {
@@ -88,7 +88,7 @@ test('Azurite: only one admin can reserve a resume, retries recover without expo
     await worker.deliver(jobs[0]);
     const path=jobs[0]!.ref;
     const row=(await db.read(path))!;
-    Object.assign(row.data.ticket!.engineering,{caseKey:'a'.repeat(64),action:'fix',status:'paused',
+    Object.assign(row.data.ticket!.engineering,{caseKey:'a'.repeat(64),action,replayOnly:action==='investigate',status:'paused',
       investigation:{phase:'paused',reason:'candidate',cycle:1,tokens:300,tokenLimit:240000,calls:2,runs:3,canResume:true,history:['draft sol']}});
     assert.ok(await db.write(path,row.data,row.etag));
     const desk=new TicketDesk(container,db,keys,queue);

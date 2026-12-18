@@ -270,7 +270,9 @@ export async function sendIntervention(cfg, s, save, send = azure) {
       'https://admin.onehook.club/onehook/gamma/_feedback',
       budget.canResume
         ? 'Review the evidence and submit guidance in OneHook Admin.'
-        : 'Automatic attempts are exhausted. Review the case manually.',
+        : budget.reason === 'confirmed'
+          ? 'The failure reproduced in gamma. A developer must diagnose it before making a change.'
+          : 'Automatic attempts are exhausted. Review the case manually.',
     ].join('\n');
     await send(
       base + '/emails:send?api-version=2023-03-31',
@@ -346,6 +348,40 @@ export async function inspectReplay(id) {
 }
 export const replayDuplicate = (s, parent, save) => linked(s, parent, replayIO(save, s));
 
+async function failureKind(s, failed) {
+  const id =
+    failed === 'baseline'
+      ? s.baselineJob?.run
+      : failed === 'verification'
+        ? s.replayJob?.run
+        : failed === 'validation'
+          ? s.validationRun
+          : failed === 'reproduction' || failed === 'candidate'
+            ? s.proofRun
+            : undefined;
+  if (!id) return failed;
+  const path = 'build/builds/' + id;
+  const records = (await ado(path + '/timeline')).records;
+  const task = records.find((r) => r.type === 'Task' && r.result === 'failed');
+  if (!task) return failed;
+  if (/^(Checkout |Initialize job|Use Node)/.test(task.name)) return 'infrastructure';
+  if (!Number.isSafeInteger(task.log?.id)) return failed;
+  const log = await ado(path + '/logs/' + task.log.id);
+  const transient =
+    /Unexpected gamma HTTP status (?:408|429|5\d\d)$|Unhealthy gamma$|Synthetic sign-in failed$|Unable to complete authenticated gamma API replay$|npm error code (?:ECONNRESET|ETIMEDOUT|EAI_AGAIN)$/;
+  return log.value?.some((line) => transient.test(line)) ? 'infrastructure' : failed;
+}
+
+// Keep the credential-bearing GitHub adapter unreachable from evidence-only runs.
+export function evidence(s, save) {
+  return {
+    save,
+    baseline: () => before(s, replayIO(save, s)),
+    classify: (reason) => classify(s, reason, controls(s, save, azure).azure),
+    failureKind: (failed) => failureKind(s, failed),
+  };
+}
+
 export async function adapters(cfg, s, save) {
   const meter = controls(s, save, azure);
   const binding = s.binding;
@@ -398,29 +434,7 @@ export async function adapters(cfg, s, save) {
       );
     },
     classify: (reason) => classify(s, reason, meter.azure),
-    async failureKind(failed) {
-      const id =
-        failed === 'baseline'
-          ? s.baselineJob?.run
-          : failed === 'verification'
-            ? s.replayJob?.run
-            : failed === 'validation'
-              ? s.validationRun
-              : failed === 'reproduction' || failed === 'candidate'
-                ? s.proofRun
-                : undefined;
-      if (!id) return failed;
-      const path = 'build/builds/' + id;
-      const records = (await ado(path + '/timeline')).records;
-      const task = records.find((r) => r.type === 'Task' && r.result === 'failed');
-      if (!task) return failed;
-      if (/^(Checkout |Initialize job|Use Node)/.test(task.name)) return 'infrastructure';
-      if (!Number.isSafeInteger(task.log?.id)) return failed;
-      const log = await ado(path + '/logs/' + task.log.id);
-      const transient =
-        /Unexpected gamma HTTP status (?:408|429|5\d\d)$|Unhealthy gamma$|Synthetic sign-in failed$|Unable to complete authenticated gamma API replay$|npm error code (?:ECONNRESET|ETIMEDOUT|EAI_AGAIN)$/;
-      return log.value?.some((line) => transient.test(line)) ? 'infrastructure' : failed;
-    },
+    failureKind: (failed) => failureKind(s, failed),
     ...repository(gh, meter.azure, s, save, live),
     async validated(sha) {
       s.validationStatus = 'validation pending';
