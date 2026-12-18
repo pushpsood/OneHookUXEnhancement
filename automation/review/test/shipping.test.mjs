@@ -16,7 +16,7 @@ test('client evidence requires every hosted client and the release revision', ()
   assert.match(yaml, /Web,Android,iOS/);
   assert.match(yaml, /condition: always\(\)/);
   assert.doesNotMatch(yaml, /continueOnError|prod\b/);
-  assert.match(file('login.mjs'), /get\('x-onehook-revision'\)===EXPECT_REVISION/);
+  assert.match(file('synthetic-login.mjs'), /get\('x-onehook-revision'\)\s*===\s*EXPECT_REVISION/);
 });
 
 test('simulator boot precedes login and compiled products are separate from client test evidence', () => {

@@ -1,0 +1,43 @@
+# Pipeline 3 runs only the signed-in gamma API replay. No deployment identity.
+trigger: none
+pr: none
+parameters:
+  - name: ticket
+    type: string
+    default: unset
+  - name: revision
+    type: string
+    default: unset
+  - name: mode
+    type: string
+    values: [reproduce, verify]
+  - name: script
+    type: string
+    default: unset
+  - name: digest
+    type: string
+    default: unset
+variables:
+  - group: gamma-review-clients
+pool:
+  vmImage: ubuntu-24.04
+steps:
+  - checkout: self
+    persistCredentials: false
+    fetchDepth: 1
+    fetchTags: false
+  - task: NodeTool@0
+    inputs:
+      versionSpec: '22.x'
+  - bash: node automation/review/run-api.mjs
+    displayName: Replay ticket conversation against gamma API
+    timeoutInMinutes: 6
+    env:
+      TICKET: ${{ parameters.ticket }}
+      EXPECT_REVISION: ${{ parameters.revision }}
+      PHASE: ${{ parameters.mode }}
+      SCRIPT: ${{ parameters.script }}
+      DIGEST: ${{ parameters.digest }}
+      GAMMA_CLIENT: $(GAMMA_CLIENT)
+      GAMMA_ACCOUNT: $(GAMMA_ACCOUNT)
+      GAMMA_LOGIN: $(GAMMA_LOGIN)
