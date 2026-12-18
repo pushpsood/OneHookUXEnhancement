@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { decide, checksOK, validSignature, planEdit, deniedOperation } from '../policy.mjs';
 import { reconcile } from '../workflow.mjs';
+import { reviewSnapshot } from '../repository.mjs';
 
 const sha = 'a'.repeat(40);
 const merge = 'b'.repeat(40);
@@ -133,7 +134,7 @@ test('approval is re-read before merge and missing checks block', async () => {
     assert.deepEqual(calls, []);
   }
 });
-test('only the owner can advance a newly merged PR to release verification', async () => {
+test('a merged PR cannot advance on a missing, bot or unverified merger', async () => {
   for (const actor of [undefined, { type: 'Bot', id: 48652538 }, { type: 'User', id: 4, login: 'pushpsood' }]) {
     const snapshot = await closed();
     snapshot.pr.merged_by = actor;
@@ -143,9 +144,56 @@ test('only the owner can advance a newly merged PR to release verification', asy
     assert.deepEqual(calls, []);
   }
 });
+const writer = (id) => ({ type: 'User', id, permissions: { push: true } });
+const writerSnapshot = (pull, reviews, collaborators) => reviewSnapshot(async path => {
+  if (path === 'pulls/10') return pull;
+  if (path === 'pulls/10/reviews?per_page=100') return reviews;
+  if (path === 'collaborators?per_page=100') return collaborators;
+  if (path === 'git/ref/heads/main') return {ref: 'refs/heads/main', object: {type:'commit', sha:binding.base}};
+  assert.fail('Unexpected GitHub call: ' + path);
+}, binding);
+
+test('a writer can approve a bot PR and merge it or leave it to another writer', async () => {
+  for (const merger of [6, 7, 48652538]) {
+    const snapshot = await closed();
+    snapshot.pr.merged_by = { type: 'User', id: merger };
+    const { io, state, calls } = fixture({
+      snapshot: () => writerSnapshot(snapshot.pr, [{ ...approve, user: writer(6) }], [writer(6), writer(7)]),
+    });
+    assert.equal(await reconcile(io, state), 'complete');
+    assert.deepEqual(calls, ['resolve', 'email']);
+    assert.deepEqual(binding.reviewers, [4], 'PR review must not confer access to worker commands');
+  }
+});
+
+test('revoked access, author identity, a read-only reviewer and a bot cannot supply approval', async () => {
+  for (const user of [owner, { type: 'User', id: binding.bot }, writer(8), {type:'Bot', id:6}]) {
+    const { io, state, calls } = fixture({
+      snapshot: () => writerSnapshot(pr, [{ ...approve, user }],
+        [writer(6), writer(binding.bot), { ...writer(8), permissions: { push: false } }]),
+    });
+    assert.equal(await reconcile(io, state), 'waiting');
+    assert.deepEqual(calls, []);
+  }
+});
+
+test('a second snapshot must still authorize the approval and a merge needs its own writer', async () => {
+  let active = true;
+  const { io, state, calls } = fixture({
+    snapshot: () => writerSnapshot(pr, [approve], active ? [writer(4)] : []),
+    validated: async () => { active = false; return true; },
+  });
+  assert.equal(await reconcile(io, state), 'review changed');
+  const merged = (await closed()).pr;
+  merged.merged_by = {type: 'User', id: 7};
+  io.snapshot = () => writerSnapshot(merged, [approve], [writer(4)]);
+  assert.equal(await reconcile(io, state), 'blocked');
+  assert.deepEqual(calls, []);
+});
+
 test('merged PR stays open as a ticket until exact release and API replay pass, then resolves once', async () => {
   const { io, state, calls } = fixture();
-  assert.equal(await reconcile(io, state), 'waiting for owner merge');
+  assert.equal(await reconcile(io, state), 'waiting for human merge');
   assert.deepEqual(calls, []);
   io.snapshot = closed;
   for (const key of ['released', 'replay', 'current', 'resolve']) {

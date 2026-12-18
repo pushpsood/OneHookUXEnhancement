@@ -136,7 +136,7 @@ test('a hold survives deletion and requires fresh approval after resume', async 
   await f.step();
   assert.ok(!f.effects.includes('merge'));
   f.view.reviews.push(approval(7));
-  assert.equal(await f.step(), 'waiting for owner merge');
+  assert.equal(await f.step(), 'waiting for human merge');
   assert.ok(!f.effects.includes('merge'));
 });
 test('a late pause during validation stops merge', async () => {
