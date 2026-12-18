@@ -1,3 +1,4 @@
+import { DiagnosisAgent } from '../feedback/diagnosis';
 import { FeedbackWorker } from '../feedback/worker';
 import type { ReviewEvent } from '../feedback/queue';
 import test from 'node:test';
@@ -12,7 +13,7 @@ import { SpecialistRouter, team } from '../agent/specialists';
 import { tools } from '../agent/capabilities';
 
 const exchange = { requestId: 'a', question: 'private test question', reply: 'private test answer', kind: 'refine', privateContext: false, connected: false };
-function fixture(reviewer: Reviewer) {
+function fixture(reviewer: Reviewer, diagnosis?: DiagnosisAgent) {
   let now = Date.now();
   const memory = new MemoryContainer();
   const container = memory.asContainer();
@@ -21,7 +22,7 @@ function fixture(reviewer: Reviewer) {
   const pending: ReviewEvent[] = [];
   const queue = { send: async (job: ReviewEvent) => { pending.push(job); } };
   const writer = new FeedbackInbox(store, receipts, queue, () => now);
-  const worker = new FeedbackWorker(store, receipts, reviewer, queue, () => now);
+  const worker = new FeedbackWorker(store, receipts, reviewer, queue, () => now, 'local', undefined, diagnosis);
   const inbox = Object.assign(writer, {
     drain: () => Promise.all(pending.splice(0).map(job => worker.deliver(job))),
   });
@@ -186,4 +187,25 @@ test('device words and safety reports cannot be downgraded to control defects', 
   const tone = await reviewer('insensitive').assess({...event,detail:'The reply on my iOS screen upset me.'});
   assert.equal(tone.finding,'insensitive');
   assert.deepEqual(tone.components,['mr']);
+});
+
+test('a race with uncertain ownership reaches Astra for evidence review without authorizing a patch', async () => {
+  const reviewer = new FeedbackAgent({complete: async () =>
+    '{"finding":"action","components":["unknown"],"symptom":"race_condition"}'});
+  let inspected = 0;
+  const diagnosis = new DiagnosisAgent({ complete: async () => assert.fail('routine model') }, {
+    complete: async (_,request) => {
+      inspected++;
+      assert.equal(JSON.parse(request).exchange.answer,exchange.reply);
+      return JSON.stringify({cause:'concurrency',module:'turnJournal',checks:['deduplicate'],
+        timeline:[{intent:'retry', result:'duplicate'}]});
+    }
+  }, async () => 'synthetic');
+  const {inbox,vote,row} = fixture(reviewer, diagnosis);
+  await inbox.submit('a', {...vote, detail:'An old retry repeated an action'});
+  await inbox.drain();
+  assert.equal(inspected,1);
+  assert.equal(row().ticket.engineering.action,'investigate');
+  assert.equal(row().ticket.engineering.diagnosis.depth,'deep');
+  assert.doesNotMatch(JSON.stringify(row()),/private test|sealed|pending/);
 });

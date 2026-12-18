@@ -44,7 +44,7 @@ const id = (size: number) => randomBytes(size).toString('hex');
 const statusOf = (n: unknown) => typeof n === 'number' && Number.isInteger(n) && n >= 100 && n <= 599 ? n : 0;
 const sources = new Set(('app index auth contextRoutes contextPrompt memberRouting model channel runTurn orchestrator ' +
   'memberOutput memberControls actions memory turnJournal turnStorage turnContext guardrails router product forecast feedback ' +
-  'worker functions reviewer queue inbox receipt admin attachmentProcessor attachmentRoutes attachmentAi attachmentUsage ' +
+  'worker functions reviewer diagnosis chatRouting queue inbox receipt admin attachmentProcessor attachmentRoutes attachmentAi attachmentUsage ' +
   'attachmentStore oneHookApiClient oneHookDataClient matchingStatusClient matchingSuggestionClient stateMembershipClient ' +
   'plaintextChatSessionStore chatQuota messageCertificates proStore proSubscriptionService proRoutes proHandoverWorker ' +
   'uxErasureWorker sigv4Signer azureAwsCredentials').split(' '));

@@ -65,7 +65,8 @@ export class FeedbackWorker {
       finding = 'other' as const;
     }
     const ticket = report(path.split('/').at(-1)!.slice(0, -5), leased.at, event, finding, fallback, assessment);
-    if (this.diagnosis && assessment && !event.helpful && ['fix', 'handoff'].includes(ticket.engineering.action)) {
+    // Diagnosis and permission to change a repository are independent decisions.
+    if (this.diagnosis && assessment && !event.helpful) {
       const verdict = assessment;
       try {
         const plan = await span('feedback.diagnose', () => this.diagnosis!.inspect(event, verdict, ticket.prompt));

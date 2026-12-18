@@ -52,8 +52,8 @@ export class DiagnosisAgent {
   async inspect(input: Evidence, assessment: Assessment, expected: string): Promise<Diagnosis | undefined> {
     const deep = deepIssue(input, assessment);
     const { action } = disposition(assessment, false);
-    if (input.helpful || (action !== 'fix' && !(deep && action === 'handoff')) ||
-        ['unsafe', 'other'].includes(assessment.finding) || ['privacy', 'access'].includes(assessment.symptom) ||
+    if (input.helpful || (action !== 'fix' && !deep) ||
+        assessment.finding === 'unsafe' || (assessment.finding === 'other' && !deep) || ['privacy', 'access'].includes(assessment.symptom) ||
         (!input.prompt && !input.detail)) return;
     const count = input.prompt ? 1 + (input.prior?.length ?? 0) : 0;
     const diagnose = async (focus: Focus, useDeep: boolean) => {
