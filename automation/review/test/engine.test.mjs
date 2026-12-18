@@ -151,7 +151,7 @@ test('event chain from first dispatch through human approval, deployment, verifi
   assert.deepEqual(actions, ['candidate', 'PR']);
   reviewed = true;
   await advance(s, api);
-  assert.equal(s.last, 'waiting for owner merge');
+  assert.equal(s.last, 'waiting for human merge');
   merged = true;
   await advance(s, api);
   assert.equal(s.last, 'awaiting gamma verification');

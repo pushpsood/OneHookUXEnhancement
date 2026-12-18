@@ -93,7 +93,7 @@ export function approved(s, view) {
     p.merged &&
     sha(p.merge_commit_sha) &&
     Number.isFinite(Date.parse(p.merged_at)) &&
-    decide(b, p, view.reviews) === 'merged'
+    decide(b, p, view.reviews, view.writers) === 'merged'
   );
 }
 export async function mergedTree(gh, s, revision) {
