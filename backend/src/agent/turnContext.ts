@@ -9,12 +9,16 @@ import {
   unavailableCertificateVerifier, type CertifiedItem, type MessageCertificateVerifier,
 } from '../messageCertificates';
 import type { AttachmentStore } from '../attachmentStore';
-import type { AttachmentProcessingQueue, AttachmentProcessor } from '../attachmentProcessor';
+import type { AttachmentProcessor } from '../attachmentProcessor';
 import type { AttachmentUsageLedger } from '../attachmentUsage';
 
 export interface AttachmentServices {
   store: AttachmentStore;
-  queue: AttachmentProcessingQueue;
+  queue: {
+    prepare?(subject: string, attachmentId: string, leaseUntil: string): Promise<void>;
+    enqueue(subject: string, attachmentId: string, owned?: boolean): void | Promise<void>;
+    isAbandoned(record: StoredAttachment['record']): boolean;
+  };
   processor: AttachmentProcessor;
   usage: AttachmentUsageLedger;
 }
@@ -37,7 +41,7 @@ export async function turnContext(
     if (!found) throw new Refusal(404, 'ATTACHMENT_NOT_FOUND');
     const record = found.record;
     if (record.status === 'PROCESSING') {
-      if (services.attachments!.queue.isAbandoned(record)) services.attachments!.queue.enqueue(subject, record.attachmentId);
+      if (services.attachments!.queue.isAbandoned(record)) await services.attachments!.queue.enqueue(subject, record.attachmentId);
       throw new Refusal(409, 'ATTACHMENT_NOT_READY');
     }
     if (record.status === 'FAILED' || record.place === 'saved') throw new Refusal(400, 'ATTACHMENT_NOT_USABLE');

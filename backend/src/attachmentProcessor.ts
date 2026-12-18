@@ -314,15 +314,18 @@ export class AttachmentProcessingQueue {
     }
   }
 
-  private async process(subject: string, attachmentId: string, owned: boolean): Promise<void> {
+  // A queued upload may spend its original lease exactly once. Compare the lease and
+  // claim the same ETag so a duplicate delivery cannot take over an active extraction.
+  async process(subject: string, attachmentId: string, owned: boolean | string): Promise<void> {
     let stored: StoredAttachment | undefined;
     try {
       stored = await this.store.get(subject, attachmentId);
       if (!stored || stored.record.status !== 'PROCESSING') return;
       // Another instance is processing it right now.
-      if (!owned && !this.isAbandoned(stored.record)) return;
+      if (owned !== true && owned !== stored.record.leaseUntil && !this.isAbandoned(stored.record)) return;
       stored = await this.store.update(subject, stored, {
-        ...stored.record, leaseUntil: new Date(this.now().getTime() + LEASE_MS).toISOString(), updatedAt: this.now().toISOString(),
+        ...stored.record, leaseUntil: new Date(Math.max(this.now().getTime() + LEASE_MS,
+          typeof owned === 'string' ? Date.parse(owned) + 1 : 0)).toISOString(), updatedAt: this.now().toISOString(),
       });
     } catch (error) {
       recordError(error);

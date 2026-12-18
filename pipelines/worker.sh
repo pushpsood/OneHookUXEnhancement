@@ -8,7 +8,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/dist/feedback" "$work/dist/agent"
 cp worker/{package.json,package-lock.json,host.json} "$work/"
-cp dist/{plaintextChatSessionStore.js,telemetry.js,revision} "$work/dist/"
+cp dist/{plaintextChatSessionStore.js,sealedEnvelope.js,telemetry.js,revision} "$work/dist/"
 cp dist/agent/{model,guardrails}.js "$work/dist/agent/"
 # Immutable, selected public source from this build for isolated diagnosis. No repository or shell access.
 mkdir -p "$work/dist/feedback/source"

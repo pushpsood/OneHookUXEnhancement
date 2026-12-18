@@ -198,12 +198,14 @@ export function registerAttachmentRoutes(router: Router, deps: AttachmentRouteDe
           leaseUntil: new Date(now.getTime() + 3 * 60_000).toISOString(),
         };
         try {
+          // Publish first in isolated mode. A failed publish cannot strand an accepted upload.
+          await attachments.queue.prepare?.(subject, attachmentId, record.leaseUntil!);
           await attachments.store.create(subject, record, bytes);
         } catch (error) {
           await attachments.usage.settle(subject, decision.month, estimate, 0).catch(() => undefined);
           throw error;
         }
-        attachments.queue.enqueue(subject, attachmentId, true);
+        if (!attachments.queue.prepare) await attachments.queue.enqueue(subject, attachmentId, true);
         res.status(202).json({ attachment: toChatAttachment(record) });
       } catch (error) {
         recordError(error);
@@ -237,7 +239,7 @@ export function registerAttachmentRoutes(router: Router, deps: AttachmentRouteDe
           return;
         }
         // Interrupted elsewhere (restart, deploy): take it over here.
-        if (attachments.queue.isAbandoned(found.record)) attachments.queue.enqueue(req.auth!.subject, attachmentId);
+        if (attachments.queue.isAbandoned(found.record)) await attachments.queue.enqueue(req.auth!.subject, attachmentId);
         res.json({ attachment: toChatAttachment(found.record) });
       } catch (error) {
         recordError(error);

@@ -32,7 +32,7 @@ const faults = [
 type Fault = typeof faults[number];
 type Outcome = 'ok' | 'failed' | 'rejected' | 'degraded' | 'aborted';
 export interface TraceRow {
-  TimeGenerated: string; Service: 'api' | 'feedback'; Revision: string;
+  TimeGenerated: string; Service: 'api' | 'feedback' | 'erasure' | 'handover' | 'renewals' | 'media'; Revision: string;
   TraceId: string; SpanId: string; ParentId: string;
   Operation: Operation; Outcome: Outcome; Fault: Fault | ''; Source: string;
   DurationMs: number; Status: number;

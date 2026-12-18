@@ -144,9 +144,14 @@ export class AttachmentStore {
     let bytes: Buffer;
     let etag: string;
     try {
-      const [content, properties] = await Promise.all([blob.downloadToBuffer(), blob.getProperties()]);
-      bytes = content;
-      etag = properties.etag ?? '';
+      // Bind the bytes and their ETag to the same response. A second replica can claim
+      // an upload between separate GET and HEAD operations.
+      const response = await blob.download();
+      if (!response.etag || !response.readableStreamBody) throw Error('Incomplete attachment record');
+      const chunks: Buffer[] = [];
+      for await (const chunk of response.readableStreamBody) chunks.push(Buffer.from(chunk));
+      bytes = Buffer.concat(chunks);
+      etag = response.etag;
     } catch (error) {
       if (statusOf(error) === 404) return undefined;
       throw error;

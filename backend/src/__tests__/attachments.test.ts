@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { randomUUID } from 'node:crypto';
+import { deliverMedia, MediaPublisher } from '../mediaQueue';
+import { SealedEnvelope } from '../sealedEnvelope';
+import { randomBytes, randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { detectAttachmentType, zipEntryNames } from '../attachmentTypes';
@@ -519,4 +521,34 @@ test('a match-chat file is uploaded unbound and bound by the chat turn\'s certif
     server.close();
     jwks.close();
   }
+});
+
+test('isolated media workers never publish the member identity or charge twice on duplicate delivery', async () => {
+  const store = new AttachmentStore(new MemoryContainer().asContainer());
+  const ledger = new AttachmentUsageLedger(new ProStore(new MemoryProTable()), {burstFiles:100, burstWindowMs:600000});
+  const keys = new SealedEnvelope(randomBytes(32));
+  let message = '', calls = 0;
+  const producer = new MediaPublisher(async () => keys, async (text, delay) => {
+    assert.equal(delay, 3);
+    message = text;
+  });
+  const lease = new Date(Date.now()+180000).toISOString();
+  const r = record({leaseUntil:lease, kind:'image', reader:'vision', mediaType:'image/png', extension:'png'});
+  const processor = new AttachmentProcessor({
+    vision:{describe:async()=>{calls++;return {text:'ok', inputTokens:10, outputTokens:1};}},
+  },DEFAULT_ATTACHMENT_RATES, 50);
+  const makeWorker = () => new AttachmentProcessingQueue(store,processor,ledger,1,quiet);
+  await producer.prepare('m1',r.attachmentId,lease);
+  assert.ok(!message.includes(r.attachmentId) && !message.includes('subject'));
+  await assert.rejects(deliverMedia(message,keys,store,makeWorker()),/not committed/);
+  await store.create('m1',r,Buffer.from('synthetic'));
+  await assert.rejects(deliverMedia(message,new SealedEnvelope(randomBytes(32)),store,makeWorker()));
+  const attempts=await Promise.allSettled(Array.from({length:20},()=>deliverMedia(message,keys,store,makeWorker())));
+  assert.ok(attempts.some(a=>a.status==='fulfilled'));
+  assert.equal((await store.get('m1',r.attachmentId))?.record.status,'READY');
+  await deliverMedia(message,keys,store,makeWorker());
+  assert.equal(calls,1);
+  await store.delete('m1',r.attachmentId);
+  await deliverMedia(message,keys,store,makeWorker(),Date.now()+200000);
+  assert.equal(await store.get('m1',r.attachmentId),undefined);
 });

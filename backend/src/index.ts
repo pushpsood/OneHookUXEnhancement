@@ -1,3 +1,6 @@
+import { mediaProcessor, stateDependencies } from './computeDependencies';
+import { httpMode } from './computeMode';
+import { mediaPublisher } from './mediaQueue';
 import { monitor } from './telemetry';
 import { memberOutput } from './agent/memberOutput';
 import { AzureReviewQueue } from './feedback/queue';
@@ -20,32 +23,22 @@ import { PlaintextChatSessionStore } from './plaintextChatSessionStore';
 import { OneHookDataClient, type RequestSigner } from './oneHookDataClient';
 import { MatchingSuggestionClient } from './matchingSuggestionClient';
 import { MatchingStatusClient } from './matchingStatusClient';
-import { TableClient } from '@azure/data-tables';
-import { TableChatQuota } from './chatQuota';
 import { SigV4RequestSigner } from './sigv4Signer';
-import { createAzureWebIdentityCredentialProvider } from './azureAwsCredentials';
-import { fromNodeProviderChain } from '@aws-sdk/credential-providers';
 import { SQSClient } from '@aws-sdk/client-sqs';
-import type { AwsCredentialIdentityProvider } from '@smithy/types';
 import {
   SqsErasureQueue,
   UxErasureWorker,
   createUserDataEraser,
   loadUxErasureConfig,
 } from './uxErasureWorker';
-import { AzureProTable, ProStore } from './proStore';
-import { ProSubscriptionService } from './proSubscriptionService';
-import { FakeProPaymentProvider } from './proPayments';
-import { unavailableMembershipDirectory } from './membershipDirectory';
-import { StateMembershipClient } from './stateMembershipClient';
 import { ProHandoverWorker, ProRenewalScheduler } from './proHandoverWorker';
 import { AttachmentStore } from './attachmentStore';
-import { AttachmentProcessingQueue, AttachmentProcessor, FfmpegFrameExtractor, resolveFfmpegPath } from './attachmentProcessor';
+import { AttachmentProcessingQueue } from './attachmentProcessor';
 import { AttachmentUsageLedger } from './attachmentUsage';
-import { AzureDocumentReader, AzureTranscriber, AzureVisionReader } from './attachmentAi';
 import { createMessageCertificateVerifier } from './messageCertificates';
 
 dotenv.config();
+const isolated = httpMode(process.env) === 'api';
 const credential = new DefaultAzureCredential();
 const revisionFile = join(__dirname, 'revision');
 const revision = existsSync(revisionFile) ? readFileSync(revisionFile, 'utf8').trim() : '';
@@ -118,53 +111,8 @@ const productContext = productGuide(async () => {
 // Authenticated product/connection context is isolated from anonymous chat and disabled by default.
 const contextualConfig = loadContextualFeatureConfig();
 
-// AWS credentials for every OneHook AWS call (SigV4 routes and the erasure queue).
-// Cross-cloud: exchange the Azure managed-identity token for OneHook-MrOneHook-<stage>-Role credentials via
-// STS AssumeRoleWithWebIdentity. No long-lived AWS keys live on the App Service. Without a role ARN and
-// audience, the ambient AWS provider chain (env/web-identity file/instance role) is used.
-const awsCredentials: AwsCredentialIdentityProvider = contextualConfig.oneHookDataApiAwsRoleArn
-  && contextualConfig.oneHookDataApiAwsWebIdentityAudience
-  ? createAzureWebIdentityCredentialProvider({
-      credential,
-      audience: contextualConfig.oneHookDataApiAwsWebIdentityAudience,
-      roleArn: contextualConfig.oneHookDataApiAwsRoleArn,
-      region: contextualConfig.oneHookDataApiAwsRegion,
-    })
-  : fromNodeProviderChain();
-
-// Free-tier daily message counters (the quota ledger), shared by the chat route and account erasure.
-const chatQuota = contextualConfig.chatQuotaTableName && storageAccountName
-  ? new TableChatQuota(new TableClient(
-      `https://${storageAccountName}.table.core.windows.net`, contextualConfig.chatQuotaTableName, credential))
-  : undefined;
-
-// Mr OneHook Pro: subscriptions, ledger, notices and the attachment allowance (one Azure Table). Built
-// whenever the table is configured, so existing subscriptions are honoured even while purchases are off.
-const proStore = contextualConfig.pro.tableName && storageAccountName
-  ? new ProStore(new AzureProTable(new TableClient(
-      `https://${storageAccountName}.table.core.windows.net`, contextualConfig.pro.tableName, credential)))
-  : undefined;
-if (contextualConfig.pro.missing.length > 0) console.warn('[WARN] Mr OneHook Pro:', contextualConfig.pro.missing.join(', '));
-// The fake provider moves no money (config refuses it in prod). No real provider is wired yet.
-const paymentProvider = contextualConfig.pro.paymentProvider === 'fake' ? new FakeProPaymentProvider() : undefined;
-// What Mr OneHook Pro reads from State (IAM-only, SigV4 with the federated role). Without a State URL every
-// renewal, refund, kept-Pro and handover waits (fails closed) instead of guessing.
-const membershipDirectory = contextualConfig.oneHookDataApiUrl
-  ? new StateMembershipClient(
-      contextualConfig.oneHookDataApiUrl,
-      new SigV4RequestSigner(contextualConfig.oneHookDataApiAwsRegion, contextualConfig.oneHookDataApiAwsService, awsCredentials),
-      contextualConfig.dataApiTimeoutMs,
-    )
-  : unavailableMembershipDirectory;
-const proService = proStore
-  ? new ProSubscriptionService({
-      store: proStore,
-      ...(paymentProvider ? { provider: paymentProvider } : {}),
-      directory: membershipDirectory,
-      prices: contextualConfig.pro.prices,
-      currency: contextualConfig.pro.currency,
-    })
-  : undefined;
+const { awsCredentials, chatQuota, proStore, proService } =
+  stateDependencies(contextualConfig, credential, storageAccountName);
 
 let contextualServices: ContextualServices | undefined;
 if (contextualConfig.ready && blobServiceClient) {
@@ -214,31 +162,11 @@ if (contextualConfig.ready && blobServiceClient) {
   const attachmentConfig = contextualConfig.attachments;
   if (attachmentConfig.missing.length > 0) console.warn('[WARN] Chat attachments are off:', attachmentConfig.missing.join(', '));
   if (attachmentConfig.ready && proStore) {
-    const visionClient = new AzureOpenAI({
-      endpoint, azureADTokenProvider, deployment: attachmentConfig.visionDeployment,
-      apiVersion: process.env.AZURE_OPENAI_VISION_API_VERSION?.trim() || '2024-10-21',
-    });
-    const transcriber = attachmentConfig.transcriptionDeployment && attachmentConfig.transcriptionEndpoint
-      ? new AzureTranscriber(new AzureOpenAI({
-          endpoint: attachmentConfig.transcriptionEndpoint, azureADTokenProvider, deployment: attachmentConfig.transcriptionDeployment,
-          apiVersion: process.env.AZURE_OPENAI_TRANSCRIPTION_API_VERSION?.trim() || '2025-04-01-preview',
-        }), attachmentConfig.transcriptionDeployment)
-      : undefined;
-    if (!transcriber) console.warn('[WARN] Audio and video attachments are off (needs AZURE_OPENAI_TRANSCRIPTION_DEPLOYMENT)');
-    const documents = attachmentConfig.documentIntelligenceEndpoint
-      ? new AzureDocumentReader(attachmentConfig.documentIntelligenceEndpoint, credential)
-      : undefined;
-    if (!documents) console.warn('[WARN] PDF and Office attachments are off (needs AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT)');
-    const ffmpegPath = resolveFfmpegPath(attachmentConfig.ffmpegPath);
-    if (!ffmpegPath) console.warn('[WARN] Video frames are off (no ffmpeg); only the sound of videos is read');
-    const processor = new AttachmentProcessor({
-      vision: new AzureVisionReader(visionClient, attachmentConfig.visionDeployment),
-      ...(transcriber ? { transcriber } : {}),
-      ...(documents ? { documents } : {}),
-      ...(ffmpegPath ? { frames: new FfmpegFrameExtractor(ffmpegPath) } : {}),
-    }, attachmentConfig.rates, attachmentConfig.maxDocumentPages);
+    const processor = mediaProcessor(attachmentConfig, credential);
     const usage = new AttachmentUsageLedger(proStore, attachmentConfig);
-    attachments = { store: attachmentStore, processor, usage, queue: new AttachmentProcessingQueue(attachmentStore, processor, usage) };
+    attachments = { store: attachmentStore, processor, usage, queue: isolated
+      ? mediaPublisher(storageAccountName!, sessionContainer, credential)
+      : new AttachmentProcessingQueue(attachmentStore, processor, usage) };
   }
   const feedback = contextualConfig.stage === 'gamma' && process.env.FEEDBACK_QUEUE_ACCOUNT
     ? startFeedback(sessionContainer, new AzureReviewQueue(process.env.FEEDBACK_QUEUE_ACCOUNT, credential)) : undefined;
@@ -290,7 +218,7 @@ const erasureConfig = loadUxErasureConfig();
 let erasureWorker: UxErasureWorker | undefined;
 if (erasureConfig.problems.length > 0) {
   console.warn('[WARN] Account erasure worker is off:', erasureConfig.problems.join(', '));
-} else if (erasureConfig.configured) {
+} else if (!isolated && erasureConfig.configured) {
   if (!blobServiceClient || !contextualConfig.sessionContainerName) {
     console.warn('[WARN] Account erasure worker is off: needs AZURE_STORAGE_ACCOUNT and AZURE_SESSION_CONTAINER');
   } else {
@@ -318,7 +246,7 @@ if (erasureConfig.problems.length > 0) {
 // membership's Pro handover events. Both need State (fail closed until its operations exist).
 let renewalScheduler: ProRenewalScheduler | undefined;
 let handoverWorker: ProHandoverWorker | undefined;
-if (proService && contextualConfig.ready) {
+if (!isolated && proService && contextualConfig.ready) {
   renewalScheduler = new ProRenewalScheduler(proService, contextualConfig.pro.renewalIntervalMs);
   renewalScheduler.start();
   const handoverQueue = loadUxErasureConfig({ UX_ERASURE_QUEUE_URL: contextualConfig.pro.entitlementQueueUrl });

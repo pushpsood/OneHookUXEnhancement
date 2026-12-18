@@ -8,6 +8,7 @@ trigger:
     include:
       - backend/**
       - sdk/**
+      - serverless/**
       - infra/**
       - pipelines/**
       - azure-pipelines.yml
@@ -60,6 +61,11 @@ stages:
               terraform -chdir=infra/identity init -backend=false -input=false -lockfile=readonly
               terraform -chdir=infra/identity validate
             displayName: Validate infrastructure without Azure credentials
+          - bash: |
+              set -euo pipefail
+              az bicep build --file serverless/gamma.bicep --stdout > "$(Agent.TempDirectory)/gamma-compute.json"
+              bash serverless/image.sh "$(Build.ArtifactStagingDirectory)"
+            displayName: Validate gamma Container Apps and smoke test the isolated Linux package
           - publish: $(Build.ArtifactStagingDirectory)
             artifact: release
   - ${{ if ne(parameters.release, 'validate') }}:
