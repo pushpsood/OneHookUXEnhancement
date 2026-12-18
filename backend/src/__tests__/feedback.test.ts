@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { MemoryContainer } from './helpers/memoryContainer';
-import { BlobInbox, FeedbackInbox, InvalidVote } from '../feedback/inbox';
+import { BlobInbox, FeedbackInbox, InvalidVote, VoteLocked } from '../feedback/inbox';
 import { Receipts } from '../feedback/receipt';
 import { FeedbackAgent, type Evidence, type Reviewer } from '../feedback/reviewer';
 import { PlaintextChatSessionStore } from '../plaintextChatSessionStore';
@@ -43,7 +43,7 @@ test('member binding, tamper detection, expiration and no caller-controlled tran
   assert.equal(memory.names().length, 0);
 });
 
-test('optional detail, repeat delivery and late corrections update one ticket, then remove all evidence', async () => {
+test('one immutable vote and its optional explanation produce one ticket even on retry', async () => {
   const seen: Evidence[] = [];
   const { inbox, memory, vote, row, tick } = fixture({ review: async event => { seen.push(event); return 'lost_context'; } });
   await inbox.submit('a', vote);
@@ -61,10 +61,12 @@ test('optional detail, repeat delivery and late corrections update one ticket, t
   assert.doesNotMatch(JSON.stringify(row()), /private test|forgot hiking|sealed|pending/);
   await inbox.submit('a', vote);
   assert.ok(row().ticket);
-  await inbox.submit('a', { ...vote, helpful: true });
-  tick(20000);
+  await assert.rejects(inbox.submit('a', { ...vote, helpful: true }), VoteLocked);
+  await assert.rejects(inbox.submit('a', { ...vote, detail: 'another note' }), VoteLocked);
+  tick(60000);
   await inbox.drain();
-  assert.equal(row().ticket.helpful, true);
+  assert.equal(seen.length,1);
+  assert.equal(row().ticket.helpful, false);
   assert.equal(memory.names().length, 1);
 });
 
@@ -89,7 +91,7 @@ test('private content is excluded, and account erasure during analysis cannot re
     return 'other';
   } });
   await inbox.submit('a', { feedbackToken: inbox.issue('a', { ...exchange, connected: true }), helpful: false });
-  tick(20000);
+  tick(60000);
   await inbox.drain();
   assert.ok(captured);
   assert.equal(captured.prompt, undefined);
@@ -208,4 +210,38 @@ test('a race with uncertain ownership reaches Astra for evidence review without 
   assert.equal(row().ticket.engineering.action,'investigate');
   assert.equal(row().ticket.engineering.diagnosis.depth,'deep');
   assert.doesNotMatch(JSON.stringify(row()),/private test|sealed|pending/);
+});
+
+test('restored ratings are private and the original deadline cannot move on a retry or late explanation', async () => {
+  const {inbox,vote,tick,row}=fixture({review:async()=> 'lost_context'});
+  const initial=await inbox.record('a',vote);
+  assert.equal(initial.rating.helpful,false);
+  assert.equal(initial.rating.hasDetail,false);
+  assert.ok(initial.rating.explainUntil);
+  assert.equal((await inbox.ratings('b',['a'])).size,0);
+  assert.deepEqual((await inbox.ratings('a',['a'])).get('a'),initial.rating);
+  tick(59999);
+  assert.deepEqual(await inbox.record('a',vote),initial);
+  await assert.rejects(inbox.record('a',{...vote,helpful:true}),VoteLocked);
+  tick(1);
+  await assert.rejects(inbox.record('a',{...vote,detail:'expired'}),VoteLocked);
+  await inbox.drain();
+  assert.equal(row().ticket.helpful,false);
+  assert.deepEqual((await inbox.ratings('a',['a'])).get('a'),{helpful:false,hasDetail:false});
+});
+
+test('concurrent explanations select one winner and an identical retry is harmless',async()=>{
+  const seen:Evidence[]=[];
+  const {inbox,vote,tick}=fixture({review:async event=>{seen.push(event);return 'confusing'}});
+  await inbox.submit('a',vote);
+  tick(500);
+  const attempts=await Promise.allSettled(Array.from({length:8},(_,i)=>inbox.submit('a',{...vote,detail:'explanation '+i})));
+  assert.equal(attempts.filter(r=>r.status==='fulfilled').length,1);
+  await inbox.drain();
+  assert.equal(seen.length,1);
+  assert.equal(seen[0]?.helpful,false);
+  await inbox.submit('a',{...vote,detail:seen[0]?.detail});
+  assert.deepEqual((await inbox.ratings('a',['a'])).get('a'),{helpful:false,hasDetail:true});
+  await inbox.drain();
+  assert.equal(seen.length,1);
 });

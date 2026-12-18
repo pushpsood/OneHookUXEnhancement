@@ -552,13 +552,18 @@ test('(c) every route answers bodies that match its declared responses in mr-one
 
     // SubmitChatFeedback
     const route = chat + '/feedback';
-    const rated = await call('rated reply', 200, { method: 'POST', path: chat, as: ['rater','SUPER'], body: { message: 'Weekly check-in' } });
+    const rated = await call('rated reply', 200, { method: 'POST', path: chat, as: ['rater','SUPER'], body: { message: 'Weekly check-in', sessionOptions:{persist:true} } });
     const vote = { feedbackToken: rated.feedbackToken, helpful: false };
     await call('feedback without auth', 401, { method: 'POST', path: route, as: 'none', body: vote });
     await call('different member', 400, { method: 'POST', path: route, as: ['other','SUPER'], body: vote });
     await call('feedback off', 404, { method: 'POST', path: route, app: 'off', body: vote });
     await call('feedback not configured', 503, { method: 'POST', path: route, app: 'notConfigured', body: vote });
-    for (let i = 0; i < 20; i++) await call('idempotent vote', 200, { method: 'POST', path: route, as: ['rater','SUPER'], body: vote });
+    const acknowledgement = await call('immutable vote',200,{method:'POST',path:route,as:['rater','SUPER'],body:vote});
+    assert.equal(acknowledgement.rating.helpful,false);
+    await call('cannot change vote',409,{method:'POST',path:route,as:['rater','SUPER'],body:{...vote,helpful:true}});
+    const restored = await call('restore vote',200,{method:'GET',path:chat+'/sessions/'+rated.session.sessionId,as:['rater','SUPER']});
+    assert.deepEqual(restored.session.messages.at(-1).rating,acknowledgement.rating);
+    for (let i = 0; i < 18; i++) await call('idempotent vote', 200, { method: 'POST', path: route, as: ['rater','SUPER'], body: vote });
     await call('feedback limit', 429, { method: 'POST', path: route, as: ['rater','SUPER'], body: vote });
 
     // ListChatSessions

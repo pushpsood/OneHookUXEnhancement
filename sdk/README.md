@@ -615,7 +615,7 @@ List open gamma tickets. Supply an opaque revision handle to resolve one. Config
 
 ### `SubmitChatFeedback`
 
-Rate a reply once. Send the same token and vote again with an optional note to update the review. Show the retention notice before rating. A rated excerpt survives chat deletion until review. Never log the token or note.
+The first choice is final. A member may add one explanation to that choice before the server deadline, 60 seconds after the first vote. Review waits for the explanation or deadline. A conflicting vote or late explanation returns HTTP 409. An identical retry returns the original acknowledgement. Restore the saved selection from `rating` on the assistant turn. Show the retention notice before rating. A rated excerpt survives chat deletion until review. Never log the token or note.
 
 - **HTTP:** `POST /api/member/product-connection-chat/feedback` · **Auth:** `cognito` · **Success:** `200`
 - **Command:** `SubmitChatFeedbackCommand`
@@ -904,6 +904,7 @@ Empty response object `{}` returned on `204 No Content`.
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `feedbackToken` | `string` | No | Opaque receipt for this assistant reply. |
+| `rating` | `ReplyRating` | No | This member’s saved rating. Disable the vote controls when present. |
 | `nextStep` | `ChatNextStep` | No | Optional server-owned choices for the latest reply. Ignore stale or unknown choices. |
 | `role` | `ChatSessionRole` | Yes | `user` or `assistant`. |
 | `content` | `string` | Yes | Message text (1 to 16000 characters). |
@@ -1059,11 +1060,20 @@ Empty response object `{}` returned on `204 No Content`.
 | `helpful` | `boolean` | Yes | True for thumbs up. |
 | `detail` | `string` | No | Optional note up to 1000 characters. |
 
+#### `ReplyRating`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `helpful` | `boolean` | Yes | Original vote. |
+| `hasDetail` | `boolean` | Yes | Whether an explanation was supplied. |
+| `explainUntil` | `string` | No | UTC deadline for adding one explanation. Absence means the rating is final. |
+
 #### `SubmitChatFeedbackResponse`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `accepted` | `boolean` | Yes | Vote stored. |
+| `rating` | `ReplyRating` | No | The saved selection and explanation status. |
 | `reviewed` | `boolean` | No | Repeat of an already reviewed vote. |
 
 #### `ListChatSessionsResponse`

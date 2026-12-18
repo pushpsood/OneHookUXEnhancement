@@ -24,9 +24,13 @@ export function startFeedback(container: ContainerClient, queue: ReviewQueue): F
   void initialize();
   return {
     issue: (subject, turn) => inbox?.issue(subject, turn),
-    submit: async (subject, input) => {
+    ratings: async (subject, ids) => {
       if (!inbox) throw new Error('Review unavailable');
-      return inbox.submit(subject, input);
+      return inbox.ratings(subject, ids);
+    },
+    record: async (subject, input) => {
+      if (!inbox) throw new Error('Review unavailable');
+      return inbox.record(subject, input);
     },
     review: async (body, actor) => {
       if (!desk) throw new Error('Review unavailable');

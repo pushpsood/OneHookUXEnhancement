@@ -121,6 +121,7 @@ export interface ChatSessionLimitReachedErrorResponseContent {
 }
 
 export interface ChatSessionMessage {
+  rating?: ReplyRating;
   /** Optional opaque member-bound proof for rating an assistant reply. */
   feedbackToken?: string;
   nextStep?: ChatNextStep;
@@ -540,6 +541,14 @@ export interface PurchaseMrOneHookProResponseContent {
   notices: ProNotice[];
 }
 
+/** Visible only to the member who rated this reply. Explanation text is never returned. */
+export interface ReplyRating {
+  helpful: boolean;
+  hasDetail: boolean;
+  /** UTC deadline for the one optional explanation. Absent when the rating is final. */
+  explainUntil?: string;
+}
+
 export interface ReviewChatFeedbackRequestContent {
   cursor?: string;
   resume?: string;
@@ -592,6 +601,7 @@ export interface SubmitChatFeedbackRequestContent {
 }
 
 export interface SubmitChatFeedbackResponseContent {
+  rating?: ReplyRating;
   reviewed?: boolean;
   accepted: boolean;
 }

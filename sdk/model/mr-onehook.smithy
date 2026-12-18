@@ -169,14 +169,14 @@ structure FeedbackTicket {
     hasDetail: Boolean
 }
 
-/// Rate a specific reply. Repeating a vote or adding details updates the same review.
+/// Rate once. Exact retries are idempotent. The original choice accepts one optional explanation for 60 seconds.
 /// A rated excerpt can survive chat deletion until review. Never send files or message certificates.
 @idempotent
 @http(method: "POST", uri: "/api/member/product-connection-chat/feedback")
 operation SubmitChatFeedback {
     input: SubmitChatFeedbackRequest,
     output: SubmitChatFeedbackResponse,
-    errors: [BadRequestError, UnauthorizedError, NotFoundError, TooManyRequestsError, ServiceUnavailableError]
+    errors: [BadRequestError, UnauthorizedError, NotFoundError, ConflictError, TooManyRequestsError, ServiceUnavailableError]
 }
 
 @sensitive
@@ -194,7 +194,18 @@ structure SubmitChatFeedbackRequest {
     detail: FeedbackDetail
 }
 
+/// Visible only to the member who rated this reply. Explanation text is never returned.
+structure ReplyRating {
+    @required
+    helpful: Boolean,
+    @required
+    hasDetail: Boolean,
+    /// UTC deadline for the one optional explanation. Absent when the rating is final.
+    explainUntil: String
+}
+
 structure SubmitChatFeedbackResponse {
+    rating: ReplyRating,
     reviewed: Boolean,
     @required
     accepted: Boolean
@@ -705,6 +716,7 @@ list ChatSessionMessageList {
 }
 
 structure ChatSessionMessage {
+    rating: ReplyRating,
     /// Optional opaque member-bound proof for rating an assistant reply.
     feedbackToken: FeedbackToken,
     nextStep: ChatNextStep,

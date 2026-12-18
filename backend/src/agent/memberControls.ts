@@ -1,4 +1,5 @@
 import { span } from '../telemetry';
+import { VoteLocked } from '../feedback/inbox';
 import { restoredFeedback } from '../feedback/turn';
 import { myPlan, planRules } from '../knowledge/plans';
 import type { ContextualChatInput } from '../contextTypes';
@@ -24,7 +25,12 @@ export async function memberControl(
     if (services.feedback && session) {
       const token = restoredFeedback(services.feedback, subject, !!session.matchId, session.messages, session.messages.length - 1);
       if (!token.feedbackToken) throw new Refusal(503, 'FEEDBACK_UNAVAILABLE');
-      await services.feedback.submit(subject, { ...token, helpful: rating[1]!.toLowerCase() === 'helpful' });
+      try {
+        await services.feedback.record(subject, { ...token, helpful: rating[1]!.toLowerCase() === 'helpful' });
+      } catch (err) {
+        if (err instanceof VoteLocked) return 'You already rated that reply. Your original choice is saved.';
+        throw err;
+      }
       return 'Thank you for the feedback.';
     }
     if (!services.actions) throw new Refusal(503, 'ACTIONS_NOT_CONFIGURED');

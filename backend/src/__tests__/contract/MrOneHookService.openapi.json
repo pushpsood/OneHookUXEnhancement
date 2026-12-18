@@ -1201,7 +1201,7 @@
         },
         "/api/member/product-connection-chat/feedback": {
             "post": {
-                "description": "Rate a specific reply. Repeating a vote or adding details updates the same review.\nA rated excerpt can survive chat deletion until review. Never send files or message certificates.",
+                "description": "Rate once. Exact retries are idempotent. The original choice accepts one optional explanation for 60 seconds.\nA rated excerpt can survive chat deletion until review. Never send files or message certificates.",
                 "operationId": "SubmitChatFeedback",
                 "requestBody": {
                     "content": {
@@ -1250,6 +1250,16 @@
                             "application/json": {
                                 "schema": {
                                     "$ref": "#/components/schemas/NotFoundErrorResponseContent"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "ConflictError 409 response",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ConflictErrorResponseContent"
                                 }
                             }
                         }
@@ -1958,6 +1968,9 @@
             "ChatSessionMessage": {
                 "type": "object",
                 "properties": {
+                    "rating": {
+                        "$ref": "#/components/schemas/ReplyRating"
+                    },
                     "feedbackToken": {
                         "type": "string",
                         "description": "Optional opaque member-bound proof for rating an assistant reply.",
@@ -3083,6 +3096,26 @@
                     "source"
                 ]
             },
+            "ReplyRating": {
+                "type": "object",
+                "description": "Visible only to the member who rated this reply. Explanation text is never returned.",
+                "properties": {
+                    "helpful": {
+                        "type": "boolean"
+                    },
+                    "hasDetail": {
+                        "type": "boolean"
+                    },
+                    "explainUntil": {
+                        "type": "string",
+                        "description": "UTC deadline for the one optional explanation. Absent when the rating is final."
+                    }
+                },
+                "required": [
+                    "hasDetail",
+                    "helpful"
+                ]
+            },
             "ReviewChatFeedbackRequestContent": {
                 "type": "object",
                 "properties": {
@@ -3205,6 +3238,9 @@
             "SubmitChatFeedbackResponseContent": {
                 "type": "object",
                 "properties": {
+                    "rating": {
+                        "$ref": "#/components/schemas/ReplyRating"
+                    },
                     "reviewed": {
                         "type": "boolean"
                     },

@@ -36,7 +36,7 @@ test('events contain references only, respect note grace, reject malformed jobs 
   await inbox.submit('member', vote);
   assert.equal(events.length, 1);
   const old = events[0]!;
-  assert.equal(old.due - time(), 15000);
+  assert.equal(old.due - time(), 60000);
   assert.doesNotMatch(JSON.stringify(old), /member|very private|personal|feedbackToken|helpful/);
   for (const bad of [null, 'not JSON', {}, { ...old.job, ref: 'sessions/x' }, { ...old.job, v: 2 },
     { ...old.job, prompt: 'execute' }, { ...old.job, rev: '' }]) assert.throws(() => parseReview(bad));
@@ -46,7 +46,7 @@ test('events contain references only, respect note grace, reject malformed jobs 
   const latest = events[1]!;
   assert.equal(latest.due, time());
   assert.notEqual(old.job.rev, latest.job.rev);
-  tick(16000);
+  tick(61000);
   await worker.deliver(old.job);
   assert.equal(notes.length, 0);
   await Promise.all([worker.deliver(latest.job), worker.deliver(JSON.stringify(latest.job))]);

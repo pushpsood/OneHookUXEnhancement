@@ -2,7 +2,7 @@ import { recordError, span } from './telemetry';
 import { portalAdmin, ReviewProblem, type AdminInbox } from './feedback/admin';
 import { restoredPlans } from './agent/restoredPlans';
 import { unsafeAssistant, withheld } from './agent/guardrails';
-import { InvalidVote } from './feedback/inbox';
+import { InvalidVote, VoteLocked } from './feedback/inbox';
 import { reviewHistory, feedbackFields, restoredFeedback } from './feedback/turn';
 import { isPaidSubscriptionTier } from 'onehook-api-client/membership';
 import { Router, type Request } from 'express';
@@ -97,9 +97,13 @@ export function createContextualRouter(
     createPrincipalRateLimiter(req => req.auth?.subject, 20), async (req, res): Promise<void> => {
       if (!services.feedback) { res.status(404).json({ error: 'ENDPOINT_NOT_FOUND' }); return; }
       try {
-        const reviewed = await span('feedback.submit', () => services.feedback!.submit(req.auth!.subject, req.body));
-        res.json({ accepted: true, reviewed });
+        const status = await span('feedback.submit', () => services.feedback!.record(req.auth!.subject, req.body));
+        res.set('Cache-Control','no-store').json({ accepted: true, ...status });
       } catch (error) {
+        if (error instanceof VoteLocked) {
+          res.status(409).json({error:'FEEDBACK_LOCKED'});
+          return;
+        }
         recordError(error);
         if (error instanceof InvalidVote) res.status(400).json({ error: 'INVALID_FEEDBACK' });
         else res.status(503).json({ error: 'FEEDBACK_UNAVAILABLE' });
@@ -253,12 +257,20 @@ export function createContextualRouter(
         if (session.matchId) {
           await services.dataClient.getAiVisibleMatch(req.auth!.subject, session.matchId);
         }
-        const messages = session.messages
-          .slice(-(policy.maxMessages - (policy.maxMessages % 2)))
-          .map(restoredPlans)
-          .map(({ role, content, createdAt, mood, attachments, nextStep }, index, turns) => ({
+        const visible = session.messages.slice(-(policy.maxMessages - (policy.maxMessages % 2))).map(restoredPlans);
+        // Restore only the caller's own selection. If feedback storage fails, history is still available,
+        // but do not issue fresh interactive controls with an unknown rating.
+        const port = services.feedback;
+        const ratings = await port?.ratings(req.auth!.subject, visible.flatMap(m =>
+          m.role === 'assistant' && m.exchangeId ? [m.exchangeId] : [])).catch(error => {
+            recordError(error, undefined, 'degraded');
+            return undefined;
+          });
+        res.set('Cache-Control','no-store');
+        const messages = visible.map(({ role, content, createdAt, mood, attachments, nextStep, exchangeId }, index, turns) => ({
             ...(role === 'assistant' && unsafeAssistant(content, nextStep) ? { content: withheld } : {
-              content, ...restoredFeedback(services.feedback, req.auth!.subject, !!session.matchId, turns, index),
+              content, ...restoredFeedback(ratings ? port : undefined, req.auth!.subject, !!session.matchId, turns, index),
+              ...(role === 'assistant' && exchangeId && ratings?.has(exchangeId) && {rating:ratings.get(exchangeId)!}),
               ...(nextStep && { nextStep }),
             }),
             role,

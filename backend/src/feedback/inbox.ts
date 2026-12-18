@@ -6,7 +6,10 @@ import { clean, type Exchange, type Receipt, type Receipts } from './receipt';
 import { eventFor, type ReviewQueue } from './queue';
 import type { Evidence, Ticket } from './reviewer';
 
-interface Pending { sealed: string; due: number; attempts: number; at: number }
+import type { ReplyRating } from '../generated/mrOneHookModels';
+
+export const explanationWindowMs = 60_000;
+interface Pending { sealed: string; due: number; attempts: number; at: number; explainUntil?: number; hasDetail?: boolean }
 interface Record {
   version: 1;
   fingerprint: string;
@@ -20,6 +23,7 @@ export interface InboxStore {
   read(path: string): Promise<{ data: Record; etag: string } | undefined>;
   write(path: string, data: Record, etag?: string): Promise<boolean>;
   due(now: number): AsyncIterable<string>;
+  existing?(prefix: string, wanted: Set<string>): Promise<string[]>;
 }
 const conflicts = (error: unknown) => [409,412].includes((error as {statusCode:number}).statusCode);
 
@@ -54,6 +58,16 @@ export class BlobInbox implements InboxStore {
       return false;
     }
   }
+  // One member-scoped listing skips reads for unrated messages. Never scan another member's partition.
+  async existing(prefix: string, wanted: Set<string>) {
+    const found: string[] = [];
+    for await (const item of this.container.listBlobsFlat({ prefix })) {
+      if (wanted.has(item.name)) found.push(item.name);
+      if (found.length === wanted.size) break;
+    }
+    return found;
+  }
+
   async *due(now: number) {
     for await (const item of this.container.listBlobsFlat({ prefix: 'feedback/', includeMetadata: true })) {
       if (item.metadata?.status === 'open' && item.metadata.dispatch !== 'complete'
@@ -64,9 +78,18 @@ export class BlobInbox implements InboxStore {
 }
 
 export class InvalidVote extends Error {}
+export class VoteLocked extends Error {}
+function project(data: Record, now: number): ReplyRating {
+  const p = data.pending;
+  const hasDetail = data.ticket?.hasDetail ?? p?.hasDetail ?? false;
+  return { helpful: data.helpful, hasDetail,
+    ...(!hasDetail && p && !p.attempts && p.explainUntil && now < p.explainUntil
+      ? { explainUntil: new Date(p.explainUntil).toISOString() } : {}) };
+}
 export interface FeedbackPort {
   issue(subject: string, exchange: Exchange): string | undefined;
-  submit(subject: string, input: unknown): Promise<boolean>;
+  record(subject: string, input: unknown): Promise<{reviewed: boolean; rating: ReplyRating}>;
+  ratings(subject: string, exchanges: string[]): Promise<Map<string, ReplyRating>>;
 }
 
 // One authoritative envelope per member + response. A conditional replacement
@@ -76,7 +99,30 @@ export class FeedbackInbox implements FeedbackPort {
     private readonly now: () => number = Date.now) {}
   issue(subject: string, turn: Exchange) { return this.receipts.issue(subject, turn, this.now()); }
 
+  async ratings(subject: string, exchanges: string[]) {
+    const ratings = new Map<string, ReplyRating>();
+    if (!exchanges.length) return ratings;
+    const prefix = 'feedback/' + stableReference(subject) + '/';
+    const ids = new Map(exchanges.map(exchange =>
+      [prefix + stableReference(JSON.stringify([subject, exchange])) + '.json', exchange]));
+    const paths = ids.size > 2 && this.store.existing ?
+      await this.store.existing(prefix, new Set(ids.keys())) : [...ids.keys()];
+    for (let i=0; i<paths.length; i+=6) {
+      await Promise.all(paths.slice(i,i+6).map(async path => {
+        const id = ids.get(path);
+        if (!id) return;
+        const row = await this.store.read(path);
+        if (row) ratings.set(id, project(row.data, this.now()));
+      }));
+    }
+    return ratings;
+  }
+
   async submit(subject: string, input: unknown) {
+    return (await this.record(subject, input)).reviewed;
+  }
+
+  async record(subject: string, input: unknown) {
     if (!input || typeof input !== 'object' || Object.keys(input).some(k => !['helpful','feedbackToken','detail'].includes(k))) throw new InvalidVote();
     const { helpful, feedbackToken, detail } = input as { helpful?: unknown; feedbackToken?: unknown; detail?: unknown };
     if (typeof helpful !== 'boolean' || typeof feedbackToken !== 'string' || feedbackToken.length > 12000 ||
@@ -92,14 +138,32 @@ export class FeedbackInbox implements FeedbackPort {
     for (let attempt = 0; attempt < 4; attempt++) {
       try {
         const existing = await this.store.read(path);
-        if (existing?.data.fingerprint === fingerprint || (existing?.data.helpful === helpful && !detail)) return !!existing.data.ticket;
-        const pending = { sealed: this.receipts.seal(path, event), at, due: at + (detail ? 0 : 15000), attempts: 0 };
-        if (await this.store.write(path, { version: 1, fingerprint, helpful, pending }, existing?.etag)) {
+        const now = this.now();
+        let evidence = event;
+        if (existing) {
+          const previous = existing.data;
+          if (previous.helpful !== helpful) throw new VoteLocked();
+          // A retry acknowledges the same record and never extends the window.
+          if (!detail || previous.fingerprint === fingerprint)
+            return { reviewed: !!previous.ticket, rating: project(previous, now) };
+          const first = previous.pending;
+          if (previous.ticket || !first || first.attempts || first.hasDetail ||
+              !first.explainUntil || now >= first.explainUntil) throw new VoteLocked();
+          // A restored receipt cannot replace the evidence attached to the first vote.
+          const original: Evidence = this.receipts.open(path, first.sealed);
+          evidence = { ...original, detail: event.detail! };
+        }
+        const start = existing?.data.pending?.at ?? at;
+        const pending = { sealed: this.receipts.seal(path, evidence), at:start, attempts:0,
+          due: detail ? now : start + explanationWindowMs, hasDetail:!!detail,
+          ...(!detail && { explainUntil:start + explanationWindowMs }) };
+        const data: Record = { version:1, fingerprint, helpful, pending };
+        if (await this.store.write(path, data, existing?.etag)) {
           // The conditional write is the commit point. Failed or interrupted
           // sends leave a durable, independently recoverable pending record.
           try { await this.queue.send(eventFor(path, pending.sealed), pending.due); }
           catch (error) { recordError(error, undefined, 'degraded'); }
-          return false;
+          return { reviewed:false, rating:project(data, this.now()) };
         }
       } catch (error) { if (!conflicts(error)) throw error; }
     }
