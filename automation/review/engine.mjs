@@ -21,6 +21,9 @@ export function initial(c, cfg) {
 }
 
 export function links(s) {
+  // A linked ticket owns only its API run. The parent continues to own
+  // GitHub, deployment and baseline callbacks for the shared fix.
+  if (s.related) return s.replayJob?.run ? ['run-' + s.replayJob.run] : [];
   const values = [
     s.binding.pr && 'pr-' + s.binding.pr,
     s.head && 'sha-' + s.head,
@@ -66,6 +69,9 @@ export async function advance(s, api) {
         }
       }
     } else {
+      // Recovery may promote a report after an earlier investigation ended
+      // without a fix. Its new investigation then owns its own links.
+      delete s.related;
       const io = await api.adapters();
       if (s.prepared && s.head === s.prepared.from && (await io.snapshot()).pr.head.sha === s.prepared.to) {
         s.head = s.prepared.to;

@@ -134,6 +134,7 @@ test('a duplicate must earn its own gamma replay even when its parent has alread
   await advance(s, api);
   assert.deepEqual(actions, ['resolved']);
   assert.equal(s.replay.run, 3);
+  assert.deepEqual(links(s), ['run-3'], 'never overwrite the original PR or merge event indexes');
 });
 test('private, ambiguous, external or ungrounded tickets cannot fall back to a generic conversation', async () => {
   for (const extra of [
