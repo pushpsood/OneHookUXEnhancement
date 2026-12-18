@@ -271,6 +271,14 @@ export function readReport(ref, data) {
 
 export function title(c, s) {
   if (s.resolved) return 'Verified in gamma';
+  if (s.last === 'abandoned') return 'Abandoned by reviewer · ticket still open';
+  if (s.last === 'fix reverted') return 'Reopened after revert · developer investigation';
+  if (s.last === 'manual merge needs investigation') return 'Manual merge without valid approval · blocked';
+  if (s.last === 'merge evidence missing') return 'Merged change needs verification evidence';
+  if (s.last === 'paused' && s.investigation?.reason === 'verification')
+    return 'Gamma replay failed · developer guidance required';
+  if (s.mergeKind === 'manual' && !s.paused) return 'Manual merge · ' + s.last;
+  if (s.reminder && ['waiting', 'waiting for review'].includes(s.last)) return 'Human review overdue';
   if (s.last === 'handoff') return 'External change required';
   if (s.last === 'investigate') return 'Developer investigation';
   if (s.last === 'paused' && s.investigation?.reason === 'confirmed')
@@ -297,6 +305,7 @@ export function ticketUpdate(data, c, s) {
     ...(s.baselineJob && { baselineBuild: s.baselineJob.run }),
     ...(s.replayJob && { replayBuild: s.replayJob.run }),
     ...(s.related && { related: s.related }),
+    ...(s.mergeKind && { mergeKind: s.mergeKind }),
     ...(s.binding?.pr && { pr: s.binding.pr }),
   };
   if (s.developerDiagnosis) {
@@ -342,6 +351,13 @@ export function boardFields(c, s) {
   const progress =
     link('https://github.com/pushpsood/OneHookUXEnhancement/pull/', 'GitHub PR #', s.binding?.pr) +
     link('https://dev.azure.com/onehookclub/OneHook/_workitems/edit/', 'Related work item #', s.related) +
+    (s.abandoned?.comment?.startsWith('issue-') && /^issue-\d+$/.test(s.abandoned.comment)
+      ? '<a href="https://github.com/pushpsood/OneHookUXEnhancement/pull/' +
+        s.binding.pr +
+        '#issuecomment-' +
+        s.abandoned.comment.slice(6) +
+        '">Reviewer reason</a>. '
+      : '') +
     build('Regression', s.proof ?? s.proofRun) +
     build('Validation', s.validationRun) +
     build('Gamma', s.release) +

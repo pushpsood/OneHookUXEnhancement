@@ -1,3 +1,15 @@
+import { intent } from './discussion.mjs';
+import {
+  approved,
+  branchHead,
+  cleanup,
+  compareDelete,
+  detectRevert,
+  enrich,
+  identity as boundPR,
+  mergedTree,
+  ownedBranch,
+} from './lifecycle.mjs';
 import { controls, classify, summary } from './investigation.mjs';
 import { createHash } from 'node:crypto';
 import { ManagedIdentityCredential } from '@azure/identity';
@@ -49,7 +61,19 @@ async function request(url, token, method = 'GET', body, headers = {}) {
     },
     body: body ? JSON.stringify(body) : undefined,
   });
-  if (!res.ok || res.headers.get('link')?.includes('rel="next"')) {
+  const more = res.headers.get('link')?.includes('rel="next"');
+  const paged =
+    method === 'GET' &&
+    url.startsWith('https://api.github.com/repos/' + repo + '/') &&
+    /\/(?:pulls|issues)\/\d+\/(?:reviews|comments)\?per_page=100(?:&page=\d+)?$/.test(url);
+  if (more && paged && res.ok) {
+    const next = new URL(url);
+    const page = Number(next.searchParams.get('page') ?? 1);
+    if (page >= 5) throw Error('Discussion limit exceeded');
+    next.searchParams.set('page', String(page + 1));
+    return [...(await res.json()), ...(await request(next.href, token))];
+  }
+  if (!res.ok || more) {
     const detail = await res.json().catch(() => ({}));
     const category = /^[a-zA-Z]{1,80}$/.test(detail?.typeKey ?? '') ? ' ' + detail.typeKey : '';
     const failure = Error(new URL(url).hostname + ' status ' + res.status + category);
@@ -87,12 +111,15 @@ async function github(cfg, write) {
       repository_ids: [cfg.binding.repo],
       permissions: {
         checks: 'read',
-        contents: write ? 'write' : 'read',
+        contents: write === true ? 'write' : 'read',
         pull_requests: write ? 'write' : 'read',
       },
     },
   );
-  return (path, ...args) => request('https://api.github.com/repos/' + repo + '/' + path, auth.token, ...args);
+  const gh = (path, ...args) =>
+    request('https://api.github.com/repos/' + repo + '/' + path, auth.token, ...args);
+  if (write === true) gh.remove = (branch, head) => compareDelete(auth.token, branch, head);
+  return gh;
 }
 
 export async function current(sha) {
@@ -179,6 +206,7 @@ export async function update(c, s, proof) {
     };
   }
   const terminal =
+    !!s.binding.pr ||
     !!proof ||
     [
       'handoff',
@@ -211,7 +239,16 @@ async function notify(cfg, s, save) {
   const scope = 'https://communication.azure.com/.default';
   const status = () => azure(base + '/emails/operations/' + b.operation + '?api-version=2023-03-31', scope);
   if (!/^[a-z0-9-]+@onehook[.]club$/.test(cfg.recipient)) throw Error('Invalid alert recipient');
-  if (!s.mailStarted) {
+  if (s.mailStarted) {
+    try {
+      const op = await status();
+      if (['Failed', 'Canceled'].includes(op.status)) throw Error('Email failed');
+      return op.status === 'Succeeded';
+    } catch (e) {
+      if (!e.message.includes(' status 404')) throw e;
+    }
+  }
+  {
     s.mailStarted = true;
     await save();
     const text = [
@@ -265,7 +302,12 @@ export async function sendIntervention(cfg, s, save, send = azure) {
       'OneHook gamma feedback #' + b.id.slice(0, 10) + ' needs developer investigation.',
       'Observed symptom ' + s.report.symptom + '. Expected behavior follows.',
       s.report.expected,
-      'Reason ' + budget.reason + '. Cycle ' + budget.cycle + '.',
+      ...(a === s.reminder
+        ? [
+            'PR #' + b.pr + ' needs attention. Current status is ' + s.last + '.',
+            'https://github.com/' + repo + '/pull/' + b.pr,
+          ]
+        : ['Reason ' + budget.reason + '. Cycle ' + budget.cycle + '.']),
       budget.calls +
         ' model calls, ' +
         budget.tokens +
@@ -275,11 +317,13 @@ export async function sendIntervention(cfg, s, save, send = azure) {
       ...budget.history,
       'https://dev.azure.com/onehookclub/OneHook/_workitems/edit/' + s.board,
       'https://admin.onehook.club/onehook/gamma/_feedback',
-      budget.canResume
-        ? 'Review the evidence and submit guidance in OneHook Admin.'
-        : budget.reason === 'confirmed'
-          ? 'The failure reproduced in gamma. A developer must diagnose it before making a change.'
-          : 'Automatic attempts are exhausted. Review the case manually.',
+      a === s.reminder
+        ? 'Review the PR and its evidence. This alert cannot grant merge approval.'
+        : budget.canResume
+          ? 'Review the evidence and submit guidance in OneHook Admin.'
+          : budget.reason === 'confirmed'
+            ? 'The failure reproduced in gamma. A developer must diagnose it before making a change.'
+            : 'Automatic attempts are exhausted. Review the case manually.',
     ].join('\n');
     await send(
       base + '/emails:send?api-version=2023-03-31',
@@ -396,7 +440,34 @@ export async function adapters(cfg, s, save) {
   const c = s.report;
   const gh = await github({ ...cfg, binding }, cfg.enable);
   const live = async () => (await readCase(c.ref))?.c?.key === c.key;
-  const snapshot = () => reviewSnapshot(gh, binding);
+  if (
+    binding.repo !== cfg.binding.repo ||
+    binding.bot !== cfg.binding.bot ||
+    !ownedBranch(binding.branch, c.key)
+  )
+    throw Error('Binding mismatch');
+  binding.reviewers = cfg.binding.reviewers;
+  const snapshot = async () => enrich(gh, binding, await reviewSnapshot(gh, binding));
+  const writable = async () => {
+    const pr = await gh('pulls/' + binding.pr);
+    return boundPR(s, pr) && pr.head.sha === s.head && !pr.merged && (await live());
+  };
+  const green = async (sha, build) => {
+    const { check_runs } = await gh('commits/' + sha + '/check-runs?filter=latest&per_page=100');
+    const trusted = check_runs.some(
+      (c) =>
+        c.name === 'Mr OneHook' &&
+        c.app?.id === 9426 &&
+        c.details_url?.endsWith('buildId=' + build.id) &&
+        c.conclusion === 'success',
+    );
+    const ok = await checksOK(check_runs, sha, trusted, (id) =>
+      gh('check-runs/' + id + '/annotations?per_page=100'),
+    );
+    if (!ok && check_runs.some((c) => c.status === 'completed' && c.conclusion !== 'success'))
+      s.validationStatus = 'repository checks blocked';
+    return ok;
+  };
   const proofRunner =
     s.developerDiagnosis?.remedy === 'date_constraints'
       ? { branch: 'refs/heads/codex/feedback-diagnosis', proof: '315b52b95312fc3b794100c41bc0dd4b0fff75bd' }
@@ -430,6 +501,45 @@ export async function adapters(cfg, s, save) {
     binding,
     save,
     snapshot,
+    intent: (body) => intent(meter.azure, body),
+    async reply(body) {
+      if (!(await live())) throw Error('Case changed');
+      return gh('issues/' + binding.pr + '/comments', 'POST', { body });
+    },
+    async changePR(state) {
+      if (!['closed', 'open'].includes(state) || !(await writable())) throw Error('Stale PR');
+      return gh('pulls/' + binding.pr, 'PATCH', { state });
+    },
+    async mergedEvidence(revision) {
+      if (!s.proof || !s.validationRun || s.proving !== s.head || s.validating !== s.head) return false;
+      const [proof, validation] = await Promise.all(
+        [s.proof, s.validationRun].map((id) => ado('build/builds/' + id)),
+      );
+      const ok = (build, id, version, ref) =>
+        build.repository?.id === repo &&
+        build.definition?.id === id &&
+        !build.deleted &&
+        build.reason !== 'pullRequest' &&
+        build.sourceVersion === version &&
+        build.sourceBranch === ref;
+      if (
+        !ok(proof, 4, proofRunner.proof, proofRunner.branch) ||
+        proof.templateParameters?.before !== binding.base ||
+        proof.templateParameters?.after !== s.head ||
+        !ok(validation, 1, s.head, 'refs/heads/' + binding.branch) ||
+        validation.templateParameters?.release !== 'validate'
+      )
+        return false;
+      return (
+        (await passed(proof, ['Prove regression before and after the proposed edit'])) &&
+        (await passed(validation, [
+          'Verify contracts, unit, integration and stress tests, package app',
+          'Validate infrastructure without Azure credentials',
+        ])) &&
+        (await green(s.head, validation)) &&
+        (await mergedTree(gh, s, revision))
+      );
+    },
     current,
     prove,
     async failedAssertion(id) {
@@ -488,20 +598,7 @@ export async function adapters(cfg, s, save) {
         if (build.status === 'completed') s.validationStatus = 'validation failed';
         return false;
       }
-      const { check_runs } = await gh('commits/' + sha + '/check-runs?filter=latest&per_page=100');
-      const trusted = check_runs.some(
-        (c) =>
-          c.name === 'Mr OneHook' &&
-          c.app?.id === 9426 &&
-          c.details_url?.endsWith('buildId=' + build.id) &&
-          c.conclusion === 'success',
-      );
-      const ok = await checksOK(check_runs, sha, trusted, (id) =>
-        gh('check-runs/' + id + '/annotations?per_page=100'),
-      );
-      if (!ok && check_runs.some((c) => c.status === 'completed' && c.conclusion !== 'success'))
-        s.validationStatus = 'repository checks blocked';
-      return ok;
+      return green(sha, build);
     },
     async merge(sha) {
       if (!(await live()) || (await mainRevision(gh)) !== binding.base) throw Error('Stale merge');
@@ -509,11 +606,15 @@ export async function adapters(cfg, s, save) {
       if (!result.merged) throw Error('Merge refused');
       return result.sha;
     },
-    revise: (sha, reviews) => revise({ gh, azure: meter.azure, binding, sha, reviews, save, s }),
+    revise: (sha, reviews) =>
+      revise({ gh, azure: meter.azure, binding, sha, reviews, save, s, allowed: writable }),
     async released(sha) {
+      delete s.releaseStatus;
       const run = (await runs(pipeline, sha)).find(
         (x) => x.sourceBranch === 'refs/heads/main' && (x.templateParameters?.release ?? 'gamma') === 'gamma',
       );
+      if (run?.status === 'completed' && run.result !== 'succeeded')
+        s.releaseStatus = 'gamma deployment failed';
       if (
         !(await passed(run, [
           'gamma',
@@ -522,11 +623,203 @@ export async function adapters(cfg, s, save) {
         ]))
       )
         return false;
-      return (await current(sha)) && run.id;
+      if (!(await current(sha))) {
+        s.releaseStatus = 'gamma revision changed';
+        return false;
+      }
+      return run.id;
     },
     baseline: () => before(s, replayIO(save, s)),
     replay: (sha) => verify(s, sha, replayIO(save, s)),
     resolve: (proof) => update(c, s, proof),
     notify: () => notify({ ...cfg, binding }, s, save),
   };
+}
+
+// Keep the original resolution as evidence. Only reopen the record that this
+// exact operation closed. A replacement rating always belongs to its own case.
+export async function reopenReverted(s, revision, read = readCase) {
+  const c = s.report;
+  const row = await read(c.ref);
+  const d = row?.data;
+  if (
+    !row?.etag ||
+    d?.ticket?.stage !== 'gamma' ||
+    d.ticket.source !== 'Mr OneHook' ||
+    d.ticket.engineering?.caseKey !== c.key
+  )
+    return false;
+  if (
+    d.previousResolution?.operation === s.binding.operation &&
+    d.ticket.status === 'open' &&
+    d.ticket.engineering.status === 'fix reverted'
+  )
+    return true;
+  if (
+    d.ticket.status !== 'resolved' ||
+    d.resolution?.operation !== s.binding.operation ||
+    d.resolution.revision !== s.merge ||
+    d.resolution.replay?.digest !== s.replay?.digest
+  )
+    return false;
+  const data = ticketUpdate(d, c, { ...s, last: 'fix reverted', resolved: false });
+  data.previousResolution = { ...data.resolution, revertedAt: revision };
+  delete data.resolution;
+  data.ticket.status = 'open';
+  data.ticket.prompt =
+    'The changed source files were restored to their pre-fix versions. Investigate the regression and request fresh approval for any new fix.';
+  await row.blob.uploadData(Buffer.from(JSON.stringify(data)), {
+    conditions: { ifMatch: row.etag },
+    metadata: { status: 'open', dispatch: 'complete', due: '0' },
+  });
+  return true;
+}
+
+export async function maintain(cfg, s, save) {
+  if (
+    !s.done ||
+    !s.resolved ||
+    !s.merge ||
+    !ownedBranch(s.binding.branch, s.report.key) ||
+    s.binding.repo !== cfg.binding.repo ||
+    s.binding.bot !== cfg.binding.bot
+  )
+    return;
+  const gh = await github(cfg, cfg.enable);
+  s.binding.reviewers = cfg.binding.reviewers;
+  const main = await mainRevision(gh);
+  if (main !== s.checkedMain) {
+    if (await detectRevert(s, main, (x) => gh('git/trees/' + x + '?recursive=1'))) {
+      if ((await mainRevision(gh)) !== main) return;
+      if (await reopenReverted(s, main)) {
+        s.last = 'fix reverted';
+        s.resolved = false;
+        s.done = false;
+        s.reverted = main;
+        await board(s.report, s, save);
+        await save();
+      }
+      return;
+    }
+    s.checkedMain = main;
+  }
+  if (!s.related && !['deleted', 'absent'].includes(s.cleanup)) {
+    const result = await cleanup(s, {
+      snapshot: () => reviewSnapshot(gh, s.binding),
+      branch: (b) => branchHead(gh, b),
+      async dependents(b) {
+        const list = await Promise.all(
+          ['head=pushpsood:' + b, 'base=' + b].map((q) => gh('pulls?state=open&' + q + '&per_page=100')),
+        );
+        return list.some((x) => x.length);
+      },
+      async verified() {
+        if (!validProof(s, { release: s.release, replay: s.replay, revision: s.merge })) return false;
+        const row = await readCase(s.report.ref);
+        const d = row?.data;
+        if (
+          d?.ticket?.status !== 'resolved' ||
+          d.resolution?.operation !== s.binding.operation ||
+          d.resolution.revision !== s.merge ||
+          d.resolution.replay?.digest !== s.replay.digest
+        )
+          return false;
+        const item = await ado('wit/workitems/' + s.board);
+        return (
+          item.fields['System.State'] === 'Done' &&
+          item.fields['System.AreaPath'] === 'OneHook\\Mr OneHook Feedback' &&
+          item.fields['System.Title'].includes('MR-' + s.report.key.slice(0, 20)) &&
+          (await mergedTree(gh, s, s.merge))
+        );
+      },
+      remove: gh.remove,
+    });
+    if (result) s.cleanup = result;
+  }
+  await save();
+}
+
+// Read-only cross-check of a historical approval and the exact deployed proof.
+// No case writes, model calls, PR comments or build triggers.
+export async function audit(cfg, s) {
+  if (
+    !s?.done ||
+    !s.resolved ||
+    s.related ||
+    s.binding.repo !== cfg.binding.repo ||
+    s.binding.bot !== cfg.binding.bot ||
+    !ownedBranch(s.binding.branch, s.report.key)
+  )
+    return;
+  const gh = await github(cfg, false);
+  const b = { ...s.binding, reviewers: cfg.binding.reviewers };
+  const view = await enrich(gh, b, await reviewSnapshot(gh, b));
+
+  const revision = s.merge;
+  return {
+    pr: b.pr,
+    approval: approved({ ...s, binding: b }, view) && view.pr.merge_commit_sha === revision,
+    mergedBy: view.pr.merged_by?.type === 'User' ? 'human' : 'app',
+    exactChange: await mergedTree(gh, s, revision),
+    proof: validProof(s, { revision, release: s.release, replay: s.replay }),
+    replay: await inspectReplay(s.replay.run, s.replay.digest),
+    branchPresent: !!(await branchHead(gh, b.branch)),
+    discussionRead: Array.isArray(view.events),
+  };
+}
+
+// An operator may publish the deployed automation package for human review.
+// This route can only open a draft for a verified, automation-only commit.
+// It cannot choose a caller-supplied ref, edit contents, approve or merge.
+export async function publishReview(cfg, manifest) {
+  const { build, sha } = manifest;
+  if (!Number.isSafeInteger(build) || !/^([0-9a-f]{40})$/.test(sha)) throw Error('Invalid manifest');
+  const run = await ado('build/builds/' + build);
+  if (
+    run.definition?.id !== 4 ||
+    run.sourceVersion !== sha ||
+    run.repository?.id !== repo ||
+    run.status !== 'completed' ||
+    run.result !== 'succeeded' ||
+    run.deleted ||
+    !/^refs\/heads\/codex\/feedback-[a-z0-9-]+$/.test(run.sourceBranch)
+  )
+    throw Error('Invalid verification');
+  const branch = run.sourceBranch.slice(11);
+  const gh = await github(cfg, 'review');
+  const base = await mainRevision(gh);
+  const ref = await gh('git/ref/heads/' + branch);
+  const comparison = await gh('compare/' + base + '...' + sha);
+  if (
+    ref.object?.sha !== sha ||
+    comparison.status !== 'ahead' ||
+    !comparison.files?.length ||
+    comparison.files.length >= 300 ||
+    !comparison.files.every((x) =>
+      [x.filename, x.previous_filename ?? x.filename].every((path) => path.startsWith('automation/review/')),
+    )
+  )
+    throw Error('Unverified scope');
+  const existing = await gh('pulls?head=pushpsood:' + branch + '&state=all&base=main&per_page=100');
+  if (existing.length)
+    return existing.length === 1 && existing[0].user?.id === cfg.binding.bot ? existing[0].number : null;
+  const pr = await gh('pulls', 'POST', {
+    title: 'Reconcile Mr OneHook feedback reviews, manual merges and verified cleanup in gamma',
+    head: branch,
+    base: 'main',
+    draft: true,
+    body: [
+      'This draft covers the Azure review worker and its tests. It includes the previously deployed investigation changes.',
+      'Review the human approval gate, reviewer commands, retry handling and compare-and-delete branch cleanup. Production is outside this change.',
+      'Azure validation and package build [#' +
+        build +
+        '](' +
+        org +
+        '/_build/results?buildId=' +
+        build +
+        ').',
+      'The recovery drill isolates disruptive events from live tickets. No simulated approval grants permission to merge.',
+    ].join('\n\n'),
+  });
+  return pr.number;
 }

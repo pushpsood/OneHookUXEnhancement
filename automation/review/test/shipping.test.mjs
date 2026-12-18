@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 const file = (name) => readFileSync(new URL('../' + name, import.meta.url), 'utf8');
 
-test('host accepts signed events and queue deliveries without a scheduled poller', () => {
+test('host accepts signed events and queue deliveries with bounded recovery', () => {
   const events = file('functions.mjs');
-  assert.doesNotMatch(events, /app\.timer\(/);
+  assert.match(events, /app\.timer\('reviewSweep'/);
+  assert.match(events, /includeMetadata: ?true/);
+  assert.match(events, /maxPageSize: ?500/);
   assert.match(events, /validSignature\(raw,/);
   assert.match(events, /app\.storageQueue\(/);
   assert.match(events, /authLevel: 'function'/);
