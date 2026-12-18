@@ -751,7 +751,8 @@ export async function maintain(cfg, s, save) {
   }
   if (!s.related && !['deleted', 'absent'].includes(s.cleanup)) {
     const result = await cleanup(s, {
-      snapshot: () => reviewSnapshot(gh, s.binding),
+      snapshot: (binding) => reviewSnapshot(gh, binding),
+      priorTree: (prior) => mergedTree(gh, prior, prior.merge),
       branch: (b) => branchHead(gh, b),
       async dependents(b) {
         const list = await Promise.all(

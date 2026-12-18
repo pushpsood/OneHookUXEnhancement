@@ -233,6 +233,61 @@ test('cleanup requires verified binding, live head, no dependents and compare-an
   assert.ok(deletionPack(branch, head).includes(head + ' ' + '0'.repeat(40) + ' refs/heads/' + branch));
   assert.throws(() => deletionPack('main', head));
 });
+test('a corrected release can retire only the verified original branch of the same ticket', async () => {
+  for (const mode of [
+    'safe',
+    'duplicate',
+    'approval lost',
+    'reused',
+    'dependent',
+    'tree',
+    'other',
+    'early',
+    'proof',
+  ]) {
+    const f = fixture();
+    f.closed();
+    await f.step();
+    const original = await f.io.snapshot();
+    const retry = branch + '-retry-1';
+    const oldHead = sha('d'),
+      oldMerge = sha('e');
+    original.pr.head.sha = original.reviews[0].commit_id = oldHead;
+    original.pr.merge_commit_sha = oldMerge;
+    f.s.priorRelease = {
+      pr: 4,
+      base,
+      branch,
+      head: oldHead,
+      merge: oldMerge,
+      proof: { base, head: oldHead, run: 21 },
+      validation: 22,
+    };
+    f.s.binding.base = f.pr.base.sha = oldMerge;
+    f.s.binding.pr = f.pr.number = 5;
+    f.s.binding.branch = f.pr.head.ref = retry;
+    if (mode === 'other') f.s.priorRelease.branch = 'codex/mr-feedback-' + '0'.repeat(20);
+    if (mode === 'proof') f.s.priorRelease.proof.head = head;
+    if (mode === 'approval lost') original.reviews = [];
+    const removed = [];
+    await cleanup(f.s, {
+      snapshot: (b) => (b?.pr === 4 ? original : f.io.snapshot()),
+      verified: async () => mode !== 'early',
+      priorTree: async (prior) => prior.head === oldHead && prior.merge === oldMerge && mode !== 'tree',
+      dependents: async (b) => b === branch && mode === 'dependent',
+      branch: async (b) =>
+        b === retry ? head : mode === 'duplicate' ? null : mode === 'reused' ? head : oldHead,
+      remove: async (...args) => removed.push(args),
+    });
+    assert.deepEqual(
+      removed.filter(([b]) => b !== retry),
+      mode === 'safe' ? [[branch, oldHead]] : [],
+      mode,
+    );
+    if (mode === 'safe' || mode === 'duplicate') assert.deepEqual(removed.at(-1), [retry, head]);
+    if (mode === 'early') assert.deepEqual(removed, []);
+  }
+});
 test('exact restoration of affected files is evidence, a changed main alone is not', async () => {
   const tree = (sha) => ({
     tree: [{ path: 'backend/src/agent/discover.ts', sha, mode: '100644', type: 'blob' }],

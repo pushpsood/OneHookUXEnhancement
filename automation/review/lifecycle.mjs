@@ -112,7 +112,11 @@ export async function mergedTree(gh, s, revision) {
     (t) => new Map(t.tree.filter((x) => x.type !== 'tree').map((x) => [x.path, x.mode + ':' + x.sha])),
   );
   const paths = new Set([...base.keys(), ...head.keys(), ...prior.keys(), ...result.keys()]);
-  const test = 'backend/src/__tests__/feedback_' + s.report.key.slice(0, 20) + (s.priorRelease ? '_followup' : '') + '.test.ts';
+  const test =
+    'backend/src/__tests__/feedback_' +
+    s.report.key.slice(0, 20) +
+    (s.priorRelease ? '_followup' : '') +
+    '.test.ts';
   let files = 0,
     regression = false;
   for (const p of paths) {
@@ -139,10 +143,48 @@ export async function cleanup(s, io) {
     !ownedBranch(s.binding.branch, s.report.key)
   )
     return;
-  const { branch } = s.binding;
-  const view = await io.snapshot();
+  const view = await io.snapshot(s.binding);
   if (!approved(s, view) || view.pr.merge_commit_sha !== s.merge || !(await io.verified()))
     return 'unverified';
+  // A failed release stays linked until its correction has passed live verification.
+  // Independently recheck the original approval and tree before retiring either ref.
+  const old = s.priorRelease;
+  if (old) {
+    const branch = 'codex/mr-feedback-' + s.report.key.slice(0, 20);
+    if (
+      old.branch !== branch ||
+      s.binding.branch !== branch + '-retry-1' ||
+      s.binding.base !== old.merge ||
+      !Number.isSafeInteger(old.pr) ||
+      old.pr === s.binding.pr ||
+      ![old.head, old.base, old.merge].every(sha) ||
+      old.proof?.head !== old.head ||
+      old.proof.base !== old.base ||
+      !Number.isSafeInteger(old.proof.run) ||
+      !Number.isSafeInteger(old.validation)
+    )
+      return 'unverified';
+    const prior = {
+      binding: { ...s.binding, branch, base: old.base, pr: old.pr },
+      report: s.report,
+      head: old.head,
+      merge: old.merge,
+      reviewAfter: old.reviewAfter,
+    };
+    const previous = await io.snapshot(prior.binding);
+    if (
+      !approved(prior, previous) ||
+      previous.pr.merge_commit_sha !== old.merge ||
+      !(await io.priorTree(prior))
+    )
+      return 'unverified';
+    const result = await retireBranch(prior, io);
+    if (!['absent', 'deleted'].includes(result)) return result;
+  }
+  return retireBranch(s, io);
+}
+async function retireBranch(s, io) {
+  const { branch } = s.binding;
   if (await io.dependents(branch)) return 'in use';
   const head = await io.branch(branch);
   if (head === null) return 'absent';

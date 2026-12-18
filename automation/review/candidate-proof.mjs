@@ -202,6 +202,7 @@ export async function retryRelease(s, permit, io, now = Date.now()) {
     proof: s.candidateProof,
     validation: s.validationRun,
     mergeKind: s.mergeKind,
+    reviewAfter: s.reviewAfter,
   };
   for (const field of [
     'merge',
