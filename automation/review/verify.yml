@@ -46,7 +46,7 @@ steps:
     - bash: |
         set -euo pipefail
         cd "$(Agent.TempDirectory)/feedback-proof/$AFTER/backend"
-        node "$(Build.SourcesDirectory)/automation/review/candidate-replay.mjs"
+        timeout --kill-after=5s 90s node "$(Build.SourcesDirectory)/automation/review/candidate-replay.mjs"
       env:
         TICKET: ${{ parameters.ticket }}
         SCRIPT: ${{ parameters.script }}

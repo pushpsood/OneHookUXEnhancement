@@ -12,6 +12,7 @@ export async function replayCandidate(params, dir, launch) {
   const args = [
     'run',
     '--rm',
+    '--init',
     '-i',
     '--network=none',
     '--read-only',
@@ -56,8 +57,10 @@ export async function replayCandidate(params, dir, launch) {
     if (code !== 0) throw Error('Isolated API failed');
     return outcome;
   } finally {
-    clearTimeout(deadline);
-    child.kill();
+    if (!child.stdin.writableEnded) child.stdin.end();
+    // On a failed assertion Docker still owns the open input pipe. Drain and
+    // reap the CLI even when a server ignores EOF, within the same deadline.
+    try { await finished; } finally { clearTimeout(deadline); }
   }
 }
 
