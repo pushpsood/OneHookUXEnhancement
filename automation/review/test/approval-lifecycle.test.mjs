@@ -11,7 +11,7 @@ for (const drift of [false, true]) {
   test(
     drift
       ? 'changed main requires reproof and fresh approval before gamma'
-      : 'stale pull metadata alone permits automatic merge after approval',
+      : 'stale pull metadata alone still permits owner merge after approval',
     async () => {
       const key = '1'.repeat(64),
         old = 'a'.repeat(40),
@@ -123,12 +123,7 @@ for (const drift of [false, true]) {
         baseline: () => before(s, runner),
         snapshot: () => reviewSnapshot(gh, binding),
         validated: async (sha) => sha === validated && binding.base === main,
-        merge: async (sha) => {
-          assert.equal(sha, approved);
-          assert.equal(sha, validated);
-          effects.push('merge');
-          return merged;
-        },
+        merge: async () => assert.fail('Only the owner may merge'),
         released: async (sha) => sha === merged && released && 6,
         replay: (sha) => verify(s, sha, runner),
         current: async (sha) => live && sha === merged,
@@ -166,11 +161,14 @@ for (const drift of [false, true]) {
       assert.deepEqual(effects, []);
       approved = s.head;
       await tick();
-      assert.ok(links(s).includes('sha-' + merged));
-      await tick(); // duplicate webhook while GitHub still reports open
-      assert.equal(s.last, 'waiting for merge event');
-      Object.assign(pr, { state: 'closed', merged: true, merge_commit_sha: merged });
+      assert.equal(s.last, 'waiting for owner merge');
+      await tick(); // duplicate notification while the approved PR is still open
+      assert.equal(s.last, 'waiting for owner merge');
+      assert.ok(!links(s).includes('sha-' + merged));
+      Object.assign(pr, { state: 'closed', merged: true, merge_commit_sha: merged,
+        merged_by: { type: 'User', id: 48652538 } });
       await tick();
+      assert.ok(links(s).includes('sha-' + merged));
       assert.equal(s.last, 'awaiting gamma verification');
       released = true;
       await tick();
@@ -178,13 +176,13 @@ for (const drift of [false, true]) {
       assert.ok(links(s).includes('run-2'));
       finish(builds[1]);
       await tick();
-      assert.deepEqual(effects, ['merge']);
+      assert.deepEqual(effects, []);
       live = true;
       await tick();
       await tick();
       assert.ok(s.finished && s.done && s.resolved);
       assert.equal(builds.length, 2);
-      assert.deepEqual(effects, ['merge', 'resolve', 'mail']);
+      assert.deepEqual(effects, ['resolve', 'mail']);
     },
   );
 }

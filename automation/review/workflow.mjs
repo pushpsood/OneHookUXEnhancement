@@ -52,13 +52,15 @@ export async function reconcile(io, state) {
     if (io.intakeReady && !(await io.intakeReady(b.base))) return 'waiting for feedback intake on main';
     const current = await io.snapshot();
     if (decide(b, current.pr, current.reviews) !== 'approved') return 'review changed';
-    state.merge = await io.merge(state.head);
-    await io.save();
-    return 'waiting for gamma';
+    // Approval may arrive well before the owner decides to merge. Only observe GitHub.
+    return 'waiting for owner merge';
   }
   if (decision !== 'merged') return decision;
   const revision = pr.merge_commit_sha;
   if (!/^[a-f0-9]{40}$/.test(revision) || (state.merge && state.merge !== revision)) return 'merge changed';
+  // The permanent GitHub user ID of pushpsood. Never trust a webhook actor, display
+  // name, or merge commit author. Preserve previously checkpointed merge evidence.
+  if (!state.merge && (pr.merged_by?.type !== 'User' || pr.merged_by.id !== 48652538)) return 'blocked';
   state.merge = revision;
   if (!state.resolved) {
     const release = await io.released(revision);
