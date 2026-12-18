@@ -144,3 +144,8 @@ export function candidateStatus(s) {
     staging: s.prepared?.from === s.head ? s.prepared.to : undefined,
   };
 }
+
+// Historical audit is read-only and cannot grant permission on an active case.
+export function historicalProof(s, enabled) {
+  return enabled === false && s.done === true && s.resolved === true && !s.candidateJob && !s.candidateProof;
+}

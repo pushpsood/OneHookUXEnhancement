@@ -1,4 +1,4 @@
-import { candidateStatus } from '../candidate-proof.mjs';
+import { historicalProof, candidateStatus } from '../candidate-proof.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { envelope } from '../api-replay.mjs';
@@ -186,4 +186,17 @@ test('board listing handles unassigned, paused and pre-PR reports', () => {
   assert.deepEqual(candidateStatus({ last: 'paused', board: 1 }), {});
   assert.equal(candidateStatus({ head: old, prepared: { from: old, to: head } }).staging, head);
   assert.equal(candidateStatus({ head, prepared: { from: old, to: head } }).staging, undefined);
+});
+
+test('historical regression proof is read-only and never substitutes for a candidate replay', () => {
+  const archived = { done: true, resolved: true };
+  assert.equal(historicalProof(archived, false), true);
+  for (const enabled of [true, undefined]) assert.equal(historicalProof(archived, enabled), false);
+  for (const change of [
+    { done: false },
+    { resolved: false },
+    { candidateJob: { run: 7 } },
+    { candidateProof: { run: 8 } },
+  ])
+    assert.equal(historicalProof({ ...archived, ...change }, false), false);
 });

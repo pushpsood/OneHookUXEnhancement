@@ -1,4 +1,5 @@
 import {
+  historicalProof,
   candidateParams,
   proveCandidate,
   proved,
@@ -454,7 +455,8 @@ export async function adapters(cfg, s, save) {
     !ownedBranch(binding.branch, c.key)
   )
     throw Error('Binding mismatch');
-  if (s.resolved) return { save, notify: () => notify({ ...cfg, binding }, s, save) };
+  if (s.resolved && !(cfg.enable === false && s.done))
+    return { save, notify: () => notify({ ...cfg, binding }, s, save) };
   const gh = await github({ ...cfg, binding }, cfg.enable);
   binding.reviewers = cfg.binding.reviewers;
   const snapshot = async () => enrich(gh, binding, await reviewSnapshot(gh, binding));
@@ -545,7 +547,7 @@ export async function adapters(cfg, s, save) {
         build.sourceVersion === version &&
         build.sourceBranch === ref;
       if (
-        !(s.done && s.resolved && !s.candidateProof
+        !(historicalProof(s, cfg.enable)
           ? ok(
               proof,
               4,
@@ -791,13 +793,9 @@ export async function audit(cfg, s) {
   const view = await enrich(gh, b, await reviewSnapshot(gh, b));
 
   const revision = s.merge;
-  const evidence = await adapters(
-    { ...cfg, enable: false },
-    { ...s, binding: b, resolved: false },
-    async () => {
-      throw Error('Read only');
-    },
-  );
+  const evidence = await adapters({ ...cfg, enable: false }, { ...s, binding: b }, async () => {
+    throw Error('Read only');
+  });
   return {
     validation: await evidence.mergedEvidence(revision),
     pr: b.pr,
