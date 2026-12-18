@@ -62,10 +62,11 @@ export async function reconcile(io, state) {
   if (!state.resolved) {
     const release = await io.released(revision);
     if (!release) return 'awaiting gamma verification';
-    const clients = await io.clients(revision);
-    if (!clients || !(await io.current(revision))) return 'awaiting client verification';
-    if (!(await io.resolve({ revision, release, clients }))) return 'ticket changed';
-    Object.assign(state, { resolved: true, release, clients });
+    const replay = await io.replay(revision);
+    if (replay === false) return 'gamma replay failed';
+    if (!replay || !(await io.current(revision))) return 'awaiting gamma replay';
+    if (!(await io.resolve({ revision, release, replay }))) return 'ticket changed';
+    Object.assign(state, { resolved: true, release, replay });
     await io.save();
   }
   if (!(await io.notify(state))) return 'email pending';

@@ -86,7 +86,7 @@ test('event chain from first dispatch through human approval, deployment, verifi
     reviewed = false,
     merged = false,
     deployed = false,
-    clients = false;
+    replayed = false;
   const actions = [];
   const api = {
     save: async () => {},
@@ -130,10 +130,11 @@ test('event chain from first dispatch through human approval, deployment, verifi
         return merge;
       },
       released: async () => deployed && 31,
-      clients: async () => clients && 32,
+      baseline: async () => true,
+      replay: async () => replayed ? {run:32} : null,
       current: async (x) => x === merge,
       resolve: async (p) => {
-        assert.deepEqual(p, { revision: merge, release: 31, clients: 32 });
+        assert.deepEqual(p, { revision: merge, release: 31, replay: {run:32} });
         actions.push('resolve');
         return true;
       },
@@ -157,8 +158,8 @@ test('event chain from first dispatch through human approval, deployment, verifi
   assert.equal(s.last, 'awaiting gamma verification');
   deployed = true;
   await advance(s, api);
-  assert.equal(s.last, 'awaiting client verification');
-  clients = true;
+  assert.equal(s.last, 'awaiting gamma replay');
+  replayed = true;
   await advance(s, api);
   await advance(s, api);
   assert.deepEqual(actions, ['candidate', 'PR', 'merge', 'resolve', 'email']);

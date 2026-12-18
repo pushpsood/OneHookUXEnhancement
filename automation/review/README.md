@@ -11,7 +11,9 @@ flowchart TD
   Verify --> Board[Private Azure Boards issue]
   Board -->|External or mixed ownership| External[Open handoff with affected systems]
   Board -->|Unclear, unsafe or access sensitive| Human[Developer investigation]
-  Board -->|Mr. OneHook| Repro[Prepare scoped patch and regression]
+  Board -->|Mr. OneHook| Baseline[Replay synthetic turns on current gamma]
+  Baseline -->|Defect observed| Repro[Prepare scoped patch and regression]
+  Baseline -->|Inconclusive| Human
   Repro --> Proof[Azure runs the regression on both commits]
   Proof -->|Unconfirmed| Human
   Proof -->|Fails before and passes after| PR[Bot pull request]
@@ -19,8 +21,8 @@ flowchart TD
   Revision --> Proof
   PR -->|Human approval and validation| Merge[Merge approved head]
   Merge --> Release[Run gamma deployment and live tests]
-  Release --> Clients[Chrome, Android JVM and iOS Simulator]
-  Clients --> Confirm[Verify revision and conditional ticket update]
+  Release --> Replay[Repeat frozen API conversation on merged gamma revision]
+  Replay --> Confirm[Verify revision and conditional ticket update]
   Confirm --> Mail[Resolve board and notify gamma mailbox]
 ```
 
@@ -32,8 +34,10 @@ flowchart TD
 - [Proposal generation](proposal.mjs) consumes a typed diagnosis, a synthetic reproduction and relevant public source files. The model receives no secrets or tools. Only the listed behavior modules in this repository can change. Each proposal adds one independent regression. Tests already in the repository, other repositories, authentication, pipelines, infrastructure and deployment configuration are excluded from automated edits.
 - [Proof](reproduce.sh) runs on a disposable hosted agent without a service connection, secure files or member credentials. The original and candidate sources must compile. The original must fail an assertion and the same test must pass on the candidate. Missing evidence leaves the report open. When the base assertion is confirmed and the patch fails, the worker can try two replacement branches. It reuses the original test verbatim and starts each proposal from the same base. A failed proof can leave a candidate branch for investigation.
 - Signed GitHub webhooks and authenticated Azure DevOps build completions wake only indexed cases. The worker independently checks bot identity, repository, branch, base, head, reviewer and the Azure result. A formal change request may produce a non-forced commit and requires fresh review. Only the specific SDK billing refusal can be waived after successful equivalent Azure checks. If main changes, a clean refresh reuses the exact patch and test blobs on the new base. Overlapping files require developer intervention. Each new head needs its own proof, validation and approval. The agent also checks that main contains the feedback queue publisher before merging a fix so an old release cannot remove intake.
-- The release must pass the live API, concurrency, unit, integration, stress and browser suites for the exact merged revision. The hosted clients exercise the no-save flow and a capability-specific conversation check. The generated regression covers the defect itself. The Android runner uses the real JVM client and action selection. The iOS runner exercises UIKit in a simulator. Physical-device and full-screen interaction tests remain separate.
-- Resolution requires all three client tasks, the live revision, a conditional write and a matching readback. The private ticket records PR and build IDs. The mail operation uses a stable UUID. A retry checks the original send before recording completion. Investigate ambiguous sends before resending.
+- [Replay planning](replay-plan.mjs) receives approved categories, ordered turn outcomes and synthetic replacements for constraints. Unsupported or private cases remain open. The API step runs a fixed interpreter with no code generation, attachments, device, browser or release credentials. The test login belongs to an isolated gamma member with matching disabled.
+- [Pipeline 3](replay.yml) starts a fresh authenticated session. Setup must succeed and a final behavioral expectation must fail before a fix is attempted. A transport error, mixed revision, missing session or failed cleanup invalidates the experiment. Every request checks the pinned release. The runner verifies stored turn count, deletes its session and checks that it is gone. Only counts and a digest are logged.
+- [The resolution gate](replay-gate.mjs) requires the approved merged release, all mandatory backend suites and the same frozen script on the live merge revision. The run belongs to this rating version. Even an exact duplicate needs a fresh post-fix replay. The worker checks the runner commit, parameters, successful task and digest in Azure, then conditionally writes the ticket and reads it back. The notification uses a stable operation ID.
+- A changed vote, inconclusive baseline, failed replay, unrelated successful build or stale release keeps the ticket open. Investigate the case through Azure Boards and the linked API builds. Never put raw feedback into build parameters.
 
 ## Running and maintaining the workflow
 
@@ -44,19 +48,7 @@ flowchart TD
 ```
 
 2. Install the feedback GitHub App only on `pushpsood/OneHookUXEnhancement`. Use a non-exportable signing key named `github` in the dedicated Azure Key Vault. Request metadata and checks read, contents and pull requests write. The private `review-config` secret provides the repository and bot IDs, trusted human reviewer IDs, installation ID, webhook secrets, sender, recipient and enable switch. Old per-ticket configuration fields are ignored.
-3. In the private Azure project, grant the managed identity work item read and write on the dedicated area only. Grant build read, definition read and queue permissions on pipeline 1 for validation and pipelines 3 and 4 for client checks and proof. Allow editing queue configuration on 3 and 4 to set pinned revisions. Scope the synthetic variable group and secure files to pipeline 3. Keep the dedicated `codex/mr-feedback-tests` runner ref and the reviewed SHA pins in [services.mjs](services.mjs) available. Update pins only after reviewing the corresponding fixture and YAML changes.
+3. In the private Azure project, grant the managed identity work item read and write on the dedicated area only. Grant build read, definition read and queue permissions on pipeline 1 for validation and pipelines 3 and 4 for API replay and regression proof. Allow editing queue configuration on 3 and 4 to set pinned revisions. Scope the synthetic variable group to pipeline 3. Point it at [replay.yml](replay.yml) on the dedicated ref. It requires no secure files. Keep the dedicated `codex/mr-feedback-tests` runner ref and the reviewed SHA pins in [services.mjs](services.mjs) available. Update pins only after reviewing the corresponding fixture and YAML changes.
 4. Deploy the intake ZIP from a passing trusted build and the [review package](package.sh) to their respective gamma Functions. Verify `GET /api/review/status?probe=board` with a Function key. It validates without creating an issue. The authenticated status route supports pagination and an optional case key. A POST with a case key requests reconciliation after a failure. It cannot create a ticket or supply instructions. Inspect both poison queues and resolve permission or configuration issues before replay.
-5. Run `npm ci --ignore-scripts && npm test` here. The client pipeline’s `warmup` mode only compiles the simulator, `exercise` submits duplicate synthetic votes then deletes sessions, and `simulator` isolates iOS. Only `all` with the expected journey and revision counts toward release. The cache contains compiled simulator products only. Login occurs after simulator startup. The synthetic member has matching disabled.
-
-There is no scheduled device check or automatic production release.
-
-## Mobile test pool
-
-Azure Pipelines owns the queue and the pass/fail decision. Only the trusted gamma client definition (3) has access to the OneHook-Gamma-Mobile pool. The pool and secure inputs have branch checks for `refs/heads/codex/mr-feedback-tests`. Neither PR code nor arbitrary client branches should run on the Mac. Keep those jobs, including proof of generated changes, in disposable Microsoft-hosted environments.
-
-The hosted [routing step](mobile-route.mjs) reads the pool using the project build identity with Reader access on this pool. The default `mobile: auto` selects the expected agent ID, name, OS, architecture and capability only if it is enabled, idle and online. If that read fails or the agent is unavailable, the existing macOS and Ubuntu jobs run in Azure. Choose `mobile: hosted` for maintenance. The Mac can also decline before testing when storage is low. For release checks, the review Function checks for an unclaimed job after routing and for a lost agent. It may queue one hosted run for the same revision and journey. A cancellation or failed test is never a reason to accept a fallback. All required live steps must pass on one successful run. Only `suite: all` counts as release evidence.
-
-- The Mac runs the official ARM64 Azure Pipelines agent via `club.onehook.gamma-mobile`, a launchd job running under the non-admin `ohgamma` account. It has its own home, simulator, Android SDK, JDK 21 and credentials. It has no interactive password or cloud deployment connection. No personal access token is required at runtime. Do not copy the agent credential files or run this service under a developer's login.
-- Use `suite: probe` to check toolchains and simulator startup without logging into gamma. Use `warmup` to prepare the iOS test bundle, `simulator` or `android` to test a single client and `all` for the web and both mobile clients. Only `exercise` submits synthetic ratings. Keep the endpoint revision pinned, even when reusing a cached build.
-- The [local cache](mac-cache.sh) is under the service user's Library/Caches/OneHook-Gamma. Cache keys track the pinned input digests, fixture generator and toolchains. Backend-only changes preserve the binaries. The iOS test uses test-without-building and a separate iOS 26 simulator called OneHook Gamma CI. Android uses Gradle's incremental compiler with the test task forced to rerun. This covers the targeted JVM client journey. Full mobile suites and Android emulator coverage remain separate.
-- To pause the agent, disable it under Organization settings → Agent pools → OneHook-Gamma-Mobile → Agents. Let any current job finish. A new probe should select the hosted pool. When replacing a machine, register a new agent and update the trusted ID checks and client pin through review before enabling it. Treat the cache as disposable. Leave personal developer directories and simulators alone.
+5. Run `npm ci --ignore-scripts && npm test` here. The authenticated read-only status probe `?probe=replay&run=<id>` checks a completed replay through the managed identity. It neither schedules a job nor grants resolution.
+6. The old client template and build caches are retained for separate mobile testing. The Mac is disabled in Azure pool 11 and no feedback job targets that pool. Pipeline 3 is a hosted Linux job. It accepts only data for a specific rating version, phase and revision.

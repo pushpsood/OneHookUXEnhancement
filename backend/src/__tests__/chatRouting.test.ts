@@ -146,3 +146,20 @@ test('review inference uses strict, closed schemas on the model wire', async () 
   assert.equal((await agent.inspect(event,assessment,'No duplicate writes'))?.depth,'deep');
   assert.deepEqual(stages,['feedback_classification','feedback_diagnosis']);
 });
+
+test('replay slots preserve ordered filters and reject original values or mismatched turns', async () => {
+  const evidence: Evidence = { scenario: 'datePlan', prompt: 'Indoors', answer: 'Forgot the city',
+    prior: [{ question: 'Private city under 1731', reply: 'A cafe' }], helpful: false, connected: false };
+  const assessment: Assessment = { finding:'lost_context', components:['mr'], symptom:'follow_up' };
+  const inspect = (slots: unknown) => {
+    const model = {complete: async () => JSON.stringify({ cause:'prompt', module:'dates', checks:['honor_filters'],
+      timeline:[{intent:'start',result:'answered'},{intent:'refine',result:'lost_context'}], slots })};
+    return new DiagnosisAgent(model,model,async ()=>'source').inspect(evidence,assessment,'retain filters');
+  };
+  const safe = [['city','budget_limit'],['indoors']];
+  const result = await inspect(safe);
+  assert.deepEqual(result?.slots, safe);
+  assert.doesNotMatch(JSON.stringify(result), /1731|Private city/);
+  for (const invalid of [[],[['city'],['1731']], [['private'],[]], [['city','city'],[]]])
+    await assert.rejects(inspect(invalid), /Invalid diagnosis/);
+});

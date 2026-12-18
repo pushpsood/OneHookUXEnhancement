@@ -36,6 +36,8 @@ A push to `main` that changes the backend, SDK, infrastructure or pipeline start
 | Browser | Locally served mobile and desktop product guide in Chrome | Visit the live gamma guide, check the revision, stream a reply, send a second question and reset |
 | Live service | None | Check the running SHA, 12 health reads in batches of three, public FAQ and authentication boundaries. Gamma also exercises Azure AI and the private test pair |
 
+For isolated feedback changes, validation and gamma skip the standalone Chrome guide. [Suite selection](../pipelines/test_reports.py) checks all changed paths against the first parent. Unknown or mixed changes retain the guide suite. The [feedback workflow](../automation/review/README.md) requires ticket-specific API replay on Azure Linux before automatic resolution.
+
 The gamma-only [trace check](../pipelines/verify-traces.mjs) requires ingestion of this release's public, member and feedback worker traces in Azure Monitor. See the [monitoring runbook](gamma-monitoring.md) for setup and failure investigation.
 
 The [live tests](../pipelines/live.test.mjs) require `X-OneHook-Revision` to equal the GitHub source SHA baked into the package. They wait for App Service to finish switching versions. The stress guard fails above a two-second local HTTP p95. The [Chrome suite](../backend/scripts/guide.test.mjs) fails if the quick reply takes five seconds or longer. These are regression limits. They do not describe typical production latency.

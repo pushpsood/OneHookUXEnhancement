@@ -24,6 +24,9 @@ parameters:
 pool:
   vmImage: ubuntu-24.04
 
+variables:
+  RELEASE_TARGET: ${{ parameters.release }}
+
 stages:
   - stage: Build
     jobs:
@@ -31,6 +34,7 @@ stages:
         steps:
           - checkout: self
             persistCredentials: false
+            fetchDepth: 2
           - task: NodeTool@0
             inputs:
               versionSpec: '24.x'

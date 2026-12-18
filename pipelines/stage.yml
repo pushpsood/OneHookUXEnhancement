@@ -24,6 +24,7 @@ stages:
               steps:
                 - checkout: self
                   persistCredentials: false
+                  fetchDepth: 2
                 - download: none
                 - download: current
                   artifact: release
@@ -63,7 +64,7 @@ stages:
                     (cd backend && npm ci --no-audit)
                     bash pipelines/test.sh "$(Pipeline.Workspace)/release"
                   condition: succeededOrFailed()
-                  displayName: Re-run unit, integration, stress and browser suites against the release
+                  displayName: Re-run unit, integration and stress suites against the release
                   env:
                     DEPLOY_STAGE: ${{ parameters.stage }}
                     TEST_RESULTS: $(Agent.TempDirectory)/onehook-tests

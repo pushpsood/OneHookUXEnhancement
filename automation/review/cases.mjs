@@ -80,6 +80,12 @@ export function approvedDiagnosis(plan) {
   if (typeof plan.focus !== 'string' || !Object.hasOwn(scopes, plan.focus) || !scopes[plan.focus].includes(plan.module)
     || !Array.isArray(plan.timeline) || plan.timeline.length > 3 ||
     !plan.timeline.every(t => t && intents.includes(t.intent) && outcomes.includes(t.result) && Object.keys(t).length === 2)) return;
+  if (plan.slots !== undefined) {
+    if (!Array.isArray(plan.slots) || plan.slots.length !== plan.timeline.length ||
+        !plan.slots.every(a=>Array.isArray(a) && a.length<=8 && new Set(a).size===a.length &&
+          a.every(k=>typeof k==='string' && Object.hasOwn(policy.replaySlots,k)))) return;
+    safe.constraints = plan.slots.map(row=>row.map(k=>policy.replaySlots[k]));
+  }
   return { ...safe, focus: plan.focus, timeline: plan.timeline.map(({intent,result}) => ({intent,result})) };
 }
 
@@ -211,6 +217,8 @@ export function ticketUpdate(data, c, s) {
     status: s.last,
     componentsLabel: c.scope,
     board: s.board,
+    ...(s.baselineJob && { baselineBuild:s.baselineJob.run }),
+    ...(s.replayJob && { replayBuild:s.replayJob.run }),
     ...(s.related && { related: s.related }),
     ...(s.binding?.pr && { pr: s.binding.pr }),
   };
@@ -247,7 +255,8 @@ export function boardFields(c, s) {
     build('Regression', s.proof ?? s.proofRun) +
     build('Validation', s.validationRun) +
     build('Gamma', s.release) +
-    build('Client', s.clients ?? s.clientRun);
+    build('API reproduction', s.baseline?.run ?? s.baselineJob?.run) +
+    build('Gamma API replay', s.replayJob?.run);
   const status = s.resolved
     ? 'Done'
     : s.last === 'Investigating' ||

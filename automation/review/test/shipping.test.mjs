@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-const file = name => readFileSync(new URL('../' + name, import.meta.url), 'utf8');
+const file = (name) => readFileSync(new URL('../' + name, import.meta.url), 'utf8');
 
 test('host accepts signed events and queue deliveries without a scheduled poller', () => {
   const events = file('functions.mjs');
@@ -11,7 +11,7 @@ test('host accepts signed events and queue deliveries without a scheduled poller
   assert.match(events, /authLevel: 'function'/);
 });
 
-test('client evidence requires every hosted client and the release revision', () => {
+test('manual client checks stay isolated from gamma feedback', () => {
   const yaml = file('client.yml');
   assert.match(yaml, /Web,Android,iOS/);
   assert.match(yaml, /condition: always\(\)/);
@@ -29,5 +29,17 @@ test('simulator boot precedes login and compiled products are separate from clie
   assert.match(runner, /"bootstatus"/);
   assert.match(runner, /Executed 1 test, with 0 failures/);
   assert.match(runner, /testNoSaveRefinement/);
-  assert.match(file('services.mjs'), /\['Web', 'Android', 'iOS'\].*Verify/);
+  assert.doesNotMatch(file('services.mjs'), /stranded|mobile-route|Verify .*Discover refinement/);
+});
+
+test('the privileged replay uses only Linux, the fixed API interpreter and the existing synthetic login', () => {
+  const yaml = file('replay.yml');
+  assert.match(yaml, /ubuntu-24.04/);
+  assert.match(yaml, /node automation\/review\/run-api.mjs/);
+  assert.doesNotMatch(
+    yaml,
+    /client.yml|Android|macOS|client.sh|Chrome|Safari|npm |DownloadSecureFile|AzureCLI|continueOnError|production/i,
+  );
+  assert.doesNotMatch(file('run-api.mjs'), /writeFile|exec\(|spawn\(/);
+  assert.doesNotMatch(file('package.sh'), /mobile-route|test-ios|mac-steps|client.yml/);
 });

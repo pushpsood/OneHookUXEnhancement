@@ -25,7 +25,9 @@ export function links(s) {
     s.binding.pr && 'pr-' + s.binding.pr,
     s.head && 'sha-' + s.head,
     s.merge && 'sha-' + s.merge,
-    ...[s.proofRun, s.validationRun, s.clientRun].filter(Boolean).map((n) => 'run-' + n),
+    ...[s.proofRun, s.validationRun, s.baselineJob?.run, s.replayJob?.run]
+      .filter(Boolean)
+      .map((n) => 'run-' + n),
   ];
   return values.filter(Boolean);
 }
@@ -47,15 +49,17 @@ export async function advance(s, api) {
     if (parent) {
       s.related = parent.board;
       outcome = 'related';
-      if (parent.resolved && parent.merge && parent.clients && parent.release) {
-        const proof = { revision: parent.merge, clients: parent.clients, release: parent.release };
+      if (parent.resolved && parent.merge && parent.release) {
+        const replay = await api.replayDuplicate(parent);
+        outcome = replay === false ? 'gamma replay failed' : 'awaiting gamma replay';
+        const proof = { revision: parent.merge, replay, release: parent.release };
         s.binding.pr = parent.binding.pr;
-        if (await api.resolveDuplicate(proof)) {
+        if (replay && (await api.resolveDuplicate(proof))) {
           Object.assign(s, {
             resolved: true,
             done: true,
             merge: parent.merge,
-            clients: parent.clients,
+            replay,
             release: parent.release,
           });
           outcome = 'verified duplicate';
@@ -68,7 +72,8 @@ export async function advance(s, api) {
         if (s.prepared.base) s.binding.base = s.prepared.base;
         delete s.proof;
       }
-      outcome = await route(c, s, io);
+      const ready = s.resolved ? true : await io.baseline();
+      outcome = ready === null ? 'reproducing in gamma' : ready ? await route(c, s, io) : 'unconfirmed';
     }
   }
   if (s.needs?.length) {

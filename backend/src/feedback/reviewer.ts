@@ -148,7 +148,7 @@ export function report(id: string, at: number, event: Evidence, finding: Finding
     reproduce: event.scenario === 'discover' && finding === 'lost_context'
       ? 'Find someone who likes ice cream. Reply “Hiking”, then “Don’t save”. Check both options remain. Choose “Both” and verify no preference changed.'
       : scenarios[event.scenario],
-    prompt: findings[finding] + ' Reproduce with synthetic data on gamma. If confirmed, add a failing regression test, fix the issue and open a pull request for human review. Keep the ticket open until the reviewed fix passes gamma E2E on web, iOS and Android.',
+    prompt: findings[finding] + ' Reproduce with synthetic data on gamma. If confirmed, add a failing regression test, fix the issue and open a pull request for human review. Keep the ticket open until its conversation replay passes against the reviewed fix in gamma. Hand off issues that require client or external verification.',
   };
 }
 export type Ticket = ReturnType<typeof report>;

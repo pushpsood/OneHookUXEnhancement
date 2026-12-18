@@ -9,5 +9,5 @@ npm test
 node --check functions.mjs
 node --check services.mjs
 zip -qr "$dest" package.json package-lock.json host.json node_modules \
-  functions.mjs services.mjs revision.mjs policy.mjs workflow.mjs board.mjs cases.mjs proposal.mjs engine.mjs repository.mjs mobile-route.mjs
+  functions.mjs services.mjs revision.mjs policy.mjs workflow.mjs board.mjs cases.mjs proposal.mjs engine.mjs repository.mjs api-replay.mjs replay-gate.mjs replay-plan.mjs
 zip -qj "$dest" ../../backend/src/feedback/reviewScope.json

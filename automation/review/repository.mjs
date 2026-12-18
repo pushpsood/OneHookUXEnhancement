@@ -87,6 +87,7 @@ export function repository(gh, azure, s, save, live) {
           reproduce: c.repro,
           expected: c.expected,
           ...(c.diagnosis && { diagnosisPlan: c.diagnosis }),
+          ...(s.plan && { syntheticReplay: s.plan }),
           regression,
           ...(s.failed && {
             failedAttempt: changes,

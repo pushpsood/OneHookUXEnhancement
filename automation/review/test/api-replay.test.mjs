@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { validatePlan, runConversation, envelope, decode } from '../api-replay.mjs';
 
 const key = 'a'.repeat(64),
@@ -82,7 +81,6 @@ test('sealed run parameters cannot be exchanged between ticket versions, plans o
   ])
     assert.throws(() => decode({ ...a, ...patch }));
   assert.notEqual(envelope(key, revision, 'verify', { turns: [plan.turns[0]] }).digest, a.digest);
-  assert.equal(createHash('sha256').update(JSON.stringify(plan)).digest('hex').length, 64);
 });
 test('only bounded declarative requests with meaningful positive expectations can run', () => {
   for (const x of [

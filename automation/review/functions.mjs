@@ -1,6 +1,6 @@
 import { app } from '@azure/functions';
 import { timingSafeEqual, createHash } from 'node:crypto';
-import { config, queue, state, adapters, board, readCase, update, ado, current } from './services.mjs';
+import { config, queue, state, adapters, board, readCase, update, ado, current, replayDuplicate, inspectReplay } from './services.mjs';
 import { validSignature } from './policy.mjs';
 import { isRef } from './cases.mjs';
 import { initial, links, advance } from './engine.mjs';
@@ -104,6 +104,11 @@ app.http('inspectReview', {
   handler: async (req) => {
     try {
       const cases = [];
+      if (req.method === 'GET' && req.query.get('probe') === 'replay') {
+        const id = Number(req.query.get('run'));
+        if (!Number.isSafeInteger(id) || id <= 0) return response(400);
+        return { jsonBody: { replay:await inspectReplay(id) ? 'validated' : 'rejected' } };
+      }
       if (req.method === 'GET' && req.query.get('probe') === 'board') {
         // Check the isolated identity on the actual private area, without creating a work item.
         const area = 'OneHook\\Mr OneHook Feedback';
@@ -144,7 +149,8 @@ app.http('inspectReview', {
           related: s.related,
           proof: s.proofRun,
           validation: s.validationRun,
-          clients: s.clientRun,
+          baseline: s.baselineJob?.run,
+          replay: s.replayJob?.run,
           release: s.release,
           head: s.head,
           merge: s.merge,
@@ -275,6 +281,7 @@ app.storageQueue('processReview', {
             reflect: () => update(c, s),
             related: () => related(s),
             adapters: () => adapters(cfg, s, save),
+            replayDuplicate: parent => replayDuplicate(s,parent,save),
             resolveDuplicate: async (proof) => (await current(proof.revision)) && (await update(c, s, proof)),
           });
           if (['PR opened', 'revision posted'].includes(s.last)) await enqueue({ kind: 'validate', key }, 5);

@@ -103,7 +103,7 @@ function fixture(fields = {}) {
       return merge;
     },
     released: async () => 21,
-    clients: async () => 22,
+    replay: async () => ({run:22}),
     current: async () => true,
     resolve: async () => {
       calls.push('resolve');
@@ -133,12 +133,12 @@ test('approval is re-read before merge and missing checks block', async () => {
     assert.deepEqual(calls, []);
   }
 });
-test('merged PR stays open as a ticket until exact release and client checks pass, then resolves once', async () => {
+test('merged PR stays open as a ticket until exact release and API replay pass, then resolves once', async () => {
   const { io, state, calls } = fixture();
   await reconcile(io, state);
   assert.deepEqual(calls, ['merge ' + sha]);
   io.snapshot = closed;
-  for (const key of ['released', 'clients', 'current', 'resolve']) {
+  for (const key of ['released', 'replay', 'current', 'resolve']) {
     const hold = { ...io, [key]: async () => false };
     await reconcile(hold, state);
     assert.deepEqual(calls, ['merge ' + sha]);

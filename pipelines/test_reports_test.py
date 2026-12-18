@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
-from test_reports import normalize, collect
+from test_reports import normalize, collect, feedback_only
 
 
 class ReportTests(unittest.TestCase):
@@ -43,6 +43,19 @@ class ReportTests(unittest.TestCase):
         self.report.write_text('<testsuites><testcase name="ok"/></testsuites>')
         with self.assertRaises(ValueError):
             collect(self.directory, ["unit", "integration"])
+
+
+class FeedbackSuites(unittest.TestCase):
+    def test_only_feedback_scoped_changes_skip_guide(self):
+        changes = ["backend/src/agent/discover.ts", "backend/src/__tests__/feedback_" + "a" * 20 + ".test.ts"]
+        self.assertTrue(feedback_only("validate", changes))
+        self.assertTrue(feedback_only("gamma", changes))
+        self.assertTrue(feedback_only("gamma", ["automation/review/workflow.mjs"]))
+        for target in [None, "prod", "production"]:
+            self.assertFalse(feedback_only(target, changes))
+        for other in [[], changes[:1], changes + ["backend/src/static/guide/index.html"],
+                      changes + ["backend/src/app.ts"], ["backend/src/__tests__/feedback_other.test.ts"]]:
+            self.assertFalse(feedback_only("gamma", other))
 
 
 if __name__ == "__main__":

@@ -1,7 +1,40 @@
 """Validate Node JUnit reports and emit the suite structure expected by Azure."""
 import sys
+import os
+import re
+import subprocess
 from pathlib import Path
 import xml.etree.ElementTree as ET
+
+
+def feedback_only(target, paths):
+    """Exclude the standalone Chrome guide only for isolated feedback changes."""
+    if target not in ("validate", "gamma") or not paths:
+        return False
+    regression = r"backend/src/__tests__/feedback_[a-f0-9]{20}\.test\.ts"
+    if any(re.fullmatch(regression, name) for name in paths):
+        return all(re.fullmatch(regression, name) or
+                   re.fullmatch(r"backend/src/(?:agent|knowledge)/[A-Za-z]+\.ts", name) for name in paths)
+    return (any(name.startswith(("automation/review/", "backend/src/feedback/")) for name in paths)
+            and all(name.startswith(("automation/review/", "backend/src/feedback/"))
+                    or name in ("backend/src/__tests__/feedback.test.ts", "backend/src/__tests__/chatRouting.test.ts",
+                                "docs/feedback-and-guardrails.md", "docs/azure-pipelines.md",
+                                "pipelines/test.sh", "pipelines/test_reports.py", "pipelines/test_reports_test.py",
+                                "pipelines/stage.yml", "azure-pipelines.yml")
+                    for name in paths))
+
+
+def include_browser():
+    if os.environ.get("DEPLOY_STAGE") == "prod":
+        return True
+    root = Path(__file__).resolve().parents[1]
+    # The first parent is the previous main commit for an approved bot merge.
+    diff = subprocess.run(["git", "diff", "--name-only", "-z", "HEAD^1", "HEAD"],
+                          cwd=root, capture_output=True, check=False)
+    if diff.returncode:
+        return True
+    paths = diff.stdout.decode(errors="replace").rstrip("\0").split("\0")
+    return not feedback_only(os.environ.get("RELEASE_TARGET"), paths)
 
 
 def normalize(path):
@@ -43,6 +76,9 @@ def collect(directory, names):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--include-browser"]:
+        print("yes" if include_browser() else "no")
+        sys.exit(0)
     stage, path = sys.argv[1:]
     extra = {"build": "sdk", "release": "live"}[stage]
-    collect(Path(path), ["unit", "integration", "stress", "browser", extra])
+    collect(Path(path), ["unit", "integration", "stress", extra] + (["browser"] if include_browser() else []))

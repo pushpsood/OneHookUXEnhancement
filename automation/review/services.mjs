@@ -7,7 +7,9 @@ import { boards } from './board.mjs';
 import { repository } from './repository.mjs';
 import { readReport, ticketUpdate, isRef } from './cases.mjs';
 import { revise } from './revision.mjs';
-import { stranded } from './mobile-route.mjs';
+import { decode } from './api-replay.mjs';
+import { planFor } from './replay-plan.mjs';
+import { before, verify, linked, validProof, replayTask } from './replay-gate.mjs';
 
 const account = 'ohreviewgammaag8rob';
 const repo = 'pushpsood/OneHookUXEnhancement';
@@ -16,7 +18,7 @@ const pipeline = 1;
 export const pins = {
   branch: 'refs/heads/codex/mr-feedback-tests',
   proof: '3cafb63d3ef8d15ad391ede7ca033e38c22d8dcd',
-  clients: '6130d2edddcae8394c6e0a247752abd815637e77',
+  replay: '5921776c0e8f3c5e1446d0d02f2e1c3155934970',
 };
 const vault = 'https://' + account + '.vault.azure.net';
 const devops = '499b84ac-1321-427f-aa17-267ca6975798/.default';
@@ -144,9 +146,14 @@ export async function readCase(ref) {
 }
 
 export async function update(c, s, proof) {
+  if (proof && (!validProof(s, proof) || !(await current(proof.revision)))) return false;
   const row = await readCase(c.ref);
   if (row?.data.resolution?.operation === s.binding.operation && row.data.ticket?.status === 'resolved')
-    return !!proof && row.data.resolution.revision === proof.revision;
+    return (
+      !!proof &&
+      row.data.resolution.revision === proof.revision &&
+      row.data.resolution.replay?.digest === proof.replay.digest
+    );
   if (!row?.c || row.c.key !== c.key || !row.etag) return false;
   const data = ticketUpdate(row.data, c, s);
   if (proof) {
@@ -155,6 +162,7 @@ export async function update(c, s, proof) {
     data.ticket.engineering.status = 'verified';
     data.resolution = {
       ...proof,
+      before: s.baseline.run,
       pr: s.binding.pr,
       operation: s.binding.operation,
       actor: 'onehook-feedback-agent',
@@ -163,7 +171,15 @@ export async function update(c, s, proof) {
   }
   const terminal =
     !!proof ||
-    ['handoff', 'investigate', 'unconfirmed', 'closed', 'blocked', 'manual revision needed'].includes(s.last);
+    [
+      'handoff',
+      'investigate',
+      'unconfirmed',
+      'gamma replay failed',
+      'closed',
+      'blocked',
+      'manual revision needed',
+    ].includes(s.last);
   const due = terminal ? 0 : Date.now() + (s.last === 'waiting' ? 3600_000 : 600_000);
   await row.blob.uploadData(Buffer.from(JSON.stringify(data)), {
     conditions: { ifMatch: row.etag },
@@ -174,6 +190,7 @@ export async function update(c, s, proof) {
   return (
     saved?.ticket.status === 'resolved' &&
     saved.resolution?.operation === s.binding.operation &&
+    saved.resolution.replay?.digest === proof.replay.digest &&
     saved.resolution.revision === proof.revision
   );
 }
@@ -192,7 +209,7 @@ async function notify(cfg, s, save) {
       'https://github.com/' + repo + '/pull/' + b.pr,
       'Merge ' + s.merge,
       'Gamma release ' + org + '/_build/results?buildId=' + s.release,
-      'Web, Android and iOS verification ' + org + '/_build/results?buildId=' + s.clients,
+      ...(s.replay ? ['Gamma conversation replay ' + org + '/_build/results?buildId=' + s.replay.run] : []),
       'Azure Boards #' + s.board + ' · ' + b.scenario + '. Production was untouched.',
     ].join('\n');
     await azure(
@@ -211,6 +228,61 @@ async function notify(cfg, s, save) {
   if (op.status === 'Failed' || op.status === 'Canceled') throw Error('Email failed');
   return op.status === 'Succeeded';
 }
+
+export function replayIO(save) {
+  return {
+    pins,
+    save,
+    plan: (c) => planFor(c, azure),
+    async currentRevision() {
+      const r = await fetch('https://chatbot.gamma.onehook.club/health', {
+        redirect: 'error',
+        signal: AbortSignal.timeout(10000),
+      });
+      const sha = r.headers.get('x-onehook-revision');
+      if (!r.ok || !/^[a-f0-9]{40}$/.test(sha) || (await r.json()).status !== 'ok')
+        throw Error('Gamma not ready');
+      return sha;
+    },
+    launch: (params) => trigger(3, pins.branch, pins.replay, params),
+    get: (id) => ado('build/builds/' + id),
+    async confirmed(build, name, digest) {
+      const path = 'build/builds/' + build.id;
+      const { records } = await ado(path + '/timeline');
+      const steps = records.filter((t) => t.type === 'Task' && t.name === name);
+      if (
+        steps.length !== 1 ||
+        steps[0].state !== 'completed' ||
+        steps[0].result !== 'succeeded' ||
+        !Number.isSafeInteger(steps[0].log?.id)
+      )
+        return false;
+      const logs = await ado(path + '/logs/' + steps[0].log.id);
+      return logs.value?.some((line) => line.endsWith('Verified gamma replay ' + digest)) === true;
+    },
+  };
+}
+// Read-only diagnostics use the managed identity. A probe cannot enqueue
+// a build, attach a run to a case, write a ticket or return the script.
+export async function inspectReplay(id) {
+  const reader = replayIO();
+  const b = await reader.get(id);
+  if (
+    b?.id !== id ||
+    b.definition?.id !== 3 ||
+    b.repository?.id !== repo ||
+    b.sourceBranch !== pins.branch ||
+    b.sourceVersion !== pins.replay ||
+    b.deleted ||
+    b.status !== 'completed' ||
+    b.result !== 'succeeded'
+  )
+    return false;
+  const params = b.templateParameters;
+  decode(params);
+  return reader.confirmed(b, replayTask, params.digest);
+}
+export const replayDuplicate = (s, parent, save) => linked(s, parent, replayIO(save));
 
 export async function adapters(cfg, s, save) {
   const binding = s.binding;
@@ -326,58 +398,14 @@ export async function adapters(cfg, s, save) {
         !(await passed(run, [
           'gamma',
           'Verify running revision, live API and bounded concurrency',
-          'Re-run unit, integration, stress and browser suites against the release',
+          'Publish After gamma test results',
         ]))
       )
         return false;
       return (await current(sha)) && run.id;
     },
-    async clients(sha) {
-      const c = { id: 3, branch: pins.branch, sha: pins.clients };
-      const launch = async (mobile) => {
-        const requested = await trigger(c.id, c.branch, c.sha, {
-          revision: sha,
-          suite: 'all',
-          journey: s.report.journey,
-          mobile,
-        });
-        s.clientRun = requested.id;
-        s.testing = sha;
-        if (mobile === 'hosted') s.hostedFallback = sha;
-        await save();
-        if (mobile === 'auto') {
-          await queue.sendMessage(JSON.stringify({ kind: 'reconcile', key: s.report.key }), {
-            visibilityTimeout: 240,
-          });
-        }
-      };
-      const build = (await runs(c.id, c.sha)).find(
-        (x) =>
-          x.sourceBranch === c.branch &&
-          x.templateParameters?.revision === sha &&
-          x.templateParameters.suite === 'all' &&
-          x.templateParameters.journey === s.report.journey,
-      );
-      if (!build) {
-        if (s.testing !== sha) await launch('auto');
-        return false;
-      }
-      if (
-        build.id === s.clientRun &&
-        s.hostedFallback !== sha &&
-        (build.status === 'inProgress' || build.result === 'failed')
-      ) {
-        const { records } = await ado('build/builds/' + build.id + '/timeline');
-        if (stranded(build, records)) await launch('hosted');
-        return false;
-      }
-      return (
-        (await passed(
-          build,
-          ['Web', 'Android', 'iOS'].map((x) => 'Verify ' + x + ' Discover refinement'),
-        )) && build.id
-      );
-    },
+    baseline: () => before(s, replayIO(save)),
+    replay: (sha) => verify(s, sha, replayIO(save)),
     resolve: (proof) => update(c, s, proof),
     notify: () => notify({ ...cfg, binding }, s, save),
   };
