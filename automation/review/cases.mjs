@@ -1,3 +1,4 @@
+import { summary } from './investigation.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 const shipped = new URL('./reviewScope.json', import.meta.url);
 export const policy = JSON.parse(readFileSync(existsSync(shipped) ? shipped :
@@ -203,6 +204,8 @@ export function title(c, s) {
   if (s.resolved) return 'Verified in gamma';
   if (s.last === 'handoff') return 'External change required';
   if (s.last === 'investigate') return 'Developer investigation';
+  if (s.last === 'paused') return summary(s).canResume ? 'Developer guidance needed' : 'Investigation limit reached';
+  if (s.last === 'retrying') return 'Retry scheduled';
   if (s.last === 'unconfirmed') return 'Reproduction unconfirmed';
   if (s.last === 'waiting' || s.last === 'waiting for review') return 'Human review required';
   if (s.last === 'related') return 'Linked to active investigation';
@@ -213,6 +216,7 @@ export function ticketUpdate(data, c, s) {
   const review = title(c, s) + ' · ' + c.scope + ' · Azure Boards #' + s.board;
   const engineering = {
     ...data.ticket.engineering,
+    ...(s.investigation && { investigation:summary(s) }),
     caseKey: c.key,
     status: s.last,
     componentsLabel: c.scope,
@@ -262,7 +266,7 @@ export function boardFields(c, s) {
     : s.last === 'Investigating' ||
         s.last === 'handoff' ||
         s.last === 'investigate' ||
-        s.last === 'unconfirmed'
+        s.last === 'paused' || s.last === 'unconfirmed'
       ? 'To Do'
       : 'Doing';
   return {
@@ -288,6 +292,7 @@ export function boardFields(c, s) {
       '</p><p>' +
       progress +
       '</p><p>' +
+      (s.investigation ? summary(s).history.join(' · ') + '</p><p>' : '') +
       (s.last === 'handoff'
         ? 'Requires work outside Mr. OneHook. The agent cannot edit the affected systems.'
         : 'Use only synthetic data to reproduce. Human approval is mandatory before merge.') +

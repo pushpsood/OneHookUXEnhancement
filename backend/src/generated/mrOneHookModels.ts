@@ -246,7 +246,20 @@ export interface EphemeralMessageContext {
 /** Who sent a match-chat message or file, relative to the signed-in member. Taken from the Chat certificate. */
 export type ExcerptSpeaker = "self" | "match";
 
+export interface FeedbackInvestigation {
+  phase: string;
+  reason: string;
+  canResume: boolean;
+  cycle: number;
+  calls: number;
+  tokens: number;
+  tokenLimit: number;
+  runs: number;
+  history: string[];
+}
+
 export interface FeedbackTicket {
+  investigation?: FeedbackInvestigation;
   id: string;
   at: string;
   handle: string;
@@ -529,6 +542,9 @@ export interface PurchaseMrOneHookProResponseContent {
 
 export interface ReviewChatFeedbackRequestContent {
   cursor?: string;
+  resume?: string;
+  focus?: string;
+  expectation?: string;
   resolve?: string;
 }
 

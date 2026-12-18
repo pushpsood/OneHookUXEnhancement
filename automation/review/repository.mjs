@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { beginDraft, note } from './investigation.mjs';
 import { buildCandidate, commit, inspectSource, politeTest, sources, suggest } from './proposal.mjs';
 import { editable } from './policy.mjs';
 import { external } from './revision.mjs';
@@ -79,9 +81,14 @@ export function repository(gh, azure, s, save, live) {
             .join('\n')
             .slice(0, 800);
         }
+        const deep=beginDraft(s);
+        const j=s.investigation;
+        await save();
         // Only this explicit projection is visible to the code model.
         const evidence = {
           scenario: c.scenario,
+          guidance: j.guidance,
+          failureHistory: j.history.filter(h=>h.event==='failure').slice(-6).map(({outcome,code})=>({outcome,code})),
           finding: c.finding,
           symptom: c.symptom,
           reproduce: c.repro,
@@ -91,7 +98,7 @@ export function repository(gh, azure, s, save, live) {
           regression,
           ...(s.failed && {
             failedAttempt: changes,
-            diagnosis:
+            diagnosis: !s.original ? 'The regression failed to demonstrate the defect. Rebuild the assertion using the same verified synthetic replay. Never change its expected behavior.' :
               'The original fails the immutable regression. The last candidate failed verification. Trace the failing input through each conditional in the ORIGINAL files. Replace the actual failing logic in those files. Do not repeat the failed edit.',
           }),
           ...(c.journey === 'both_please' && {
@@ -103,34 +110,20 @@ export function repository(gh, azure, s, save, live) {
               ? Object.fromEntries(Object.entries(files).filter(([path]) => path.endsWith('/discover.ts')))
               : files,
         };
-        let patch;
-        for (let attempt = 0; attempt < 2 && !patch; attempt++) {
-          const answer = await suggest(
-            azure,
-            attempt === 0
-              ? evidence
-              : {
-                  ...evidence,
-                  correction:
-                    'The prior patch did not match the source or regression format. Use a minimal unique literal and one independent test. If uncertain, return no edits.',
-                },
-            false,
-            !!c.deep,
-          );
-          if (Array.isArray(answer?.needs) && answer.needs.length) {
-            s.needs = external(answer.needs);
-            return;
-          }
-          if (Array.isArray(answer?.edits) && !answer.edits.length) return;
-          try {
-            patch = buildCandidate(c, evidence.files, { ...answer, test: regression ?? answer.test });
-            if (failed && Object.keys(files).every((path) => (patch[path] ?? files[path]) === failed[path]))
-              patch = undefined;
-          } catch {
-            /* Retry malformed output once. No partial patch is published. */
-          }
+        const answer=await suggest(azure,evidence,false,deep);
+        if (Array.isArray(answer?.needs) && answer.needs.length) {
+          s.needs=external(answer.needs); return;
         }
-        if (!patch) return;
+        let patch;
+        try {
+          // A confirmed assertion is immutable even when Sol escalates to Astra.
+          patch=buildCandidate({ ...c,deep: deep && !regression }, evidence.files, { ...answer,test: regression ?? answer.test });
+        } catch { note(s,'rejected',{code:'invalid_patch'}); return; }
+        const edits=Object.keys(patch).sort().filter(p=>!p.includes('/__tests__/')).map(p=>[p,patch[p]]);
+        const signature=createHash('sha256').update(JSON.stringify(edits)).digest('hex');
+        if(j.patches.includes(signature) || (failed && Object.keys(files).every(p=>(patch[p]??files[p])===failed[p]))) {
+          note(s,'rejected',{code:'duplicate_patch'}); return;
+        }
         if (!(await live())) return;
         s.proposal = await commit(
           gh,
@@ -138,6 +131,8 @@ export function repository(gh, azure, s, save, live) {
           patch,
           'Address Mr OneHook ' + c.scenario + ' regression with synthetic coverage',
         );
+        j.patches.push(signature);
+        note(s,'proposed',{head:s.proposal,model:deep?'astra':'sol'});
         await save();
       }
       const refs = await gh('git/matching-refs/heads/' + b.branch);

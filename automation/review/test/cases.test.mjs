@@ -117,36 +117,13 @@ test('an externally merged PR without matching approval cannot resolve a ticket'
   assert.ok(!s.resolved);
 });
 
-test('retry only a confirmed failing base, at most twice, with a new branch and fresh proof', async () => {
-  const c = snapshot();
-  const binding = { branch: 'codex/mr-feedback-abc', base: 'a'.repeat(40) };
-  const head = 'b'.repeat(40);
-  const s = { head, binding, proposal: head, proofRun: 7, proving: head };
-  let red = false,
-    attempts = 0;
-  const io = {
-    prove: async (sha) => (sha === s.proving ? false : null),
-    failedAssertion: async () => red,
-    propose: async () => {
-      assert.equal(s.proposal, undefined);
-      assert.equal(s.original, head);
-      assert.equal(s.proofRun, undefined);
-      return String(++attempts).repeat(40);
-    },
-    save: async () => {},
-  };
-  assert.equal(await prepare(c, s, io), 'unconfirmed');
-  red = true;
-  for (let i = 1; i <= 2; i++) {
-    assert.equal(await prepare(c, s, io), 'reproducing');
-    assert.equal(s.binding.branch, 'codex/mr-feedback-abc-retry-' + i);
-    assert.equal(s.head, String(i).repeat(40));
-    s.proving = s.head;
-    s.proofRun = 7 + i;
+test('failed proof distinguishes an invalid reproduction from a broken candidate before escalation',async()=>{
+  const s={binding:{},head:'b'.repeat(40),proving:'b'.repeat(40),proofRun:8};
+  for(const red of [true,false]) {
+    const outcome=await prepare(snapshot(),s,{prove:async()=>false,failedAssertion:async()=>red});
+    assert.equal(outcome,red?'candidate failed':'regression unproven');
+    assert.ok(!s.binding.pr);
   }
-  assert.equal(await prepare(c, s, io), 'unconfirmed');
-  assert.equal(attempts, 2);
-  assert.ok(!s.binding.pr);
 });
 
 test('a second proposal cannot rewrite a failing regression or move to an untested base', async () => {

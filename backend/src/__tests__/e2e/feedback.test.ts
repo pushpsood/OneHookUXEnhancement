@@ -71,3 +71,42 @@ test('Azurite: a vote survives deletion and a fresh chat, two restarted workers 
   await sessionStore.eraseUser(subject);
   for await (const _ of container.listBlobsFlat({ prefix: 'feedback/' })) assert.fail('retained after account erasure');
 });
+
+test('Azurite: only one admin can reserve a resume, retries recover without exposing guidance or touching the vote', async()=>{
+  const container=BlobServiceClient.fromConnectionString(process.env.AZURITE_CONNECTION_STRING!).getContainerClient('resume'+Date.now());
+  await container.create();
+  try {
+    const keys=await receiptKey(container);
+    const db=new BlobInbox(container);
+    const jobs:ReviewEvent[]=[];
+    const queue={send:async(job:ReviewEvent)=>{jobs.push(job);}};
+    const writer=new FeedbackInbox(db,keys,queue);
+    const feedbackToken=writer.issue('test',{requestId:randomUUID(),question:'Hello',reply:'Hello',connected:false,privateContext:false});
+    await writer.submit('test',{feedbackToken,helpful:false,detail:'synthetic review'});
+    const dispatch:string[]=[];
+    const worker=new FeedbackWorker(db,keys,{review:async()=>'confusing'},queue,Date.now,'fixture',async ref=>{dispatch.push(ref);});
+    await worker.deliver(jobs[0]);
+    const path=jobs[0]!.ref;
+    const row=(await db.read(path))!;
+    Object.assign(row.data.ticket!.engineering,{caseKey:'a'.repeat(64),action:'fix',status:'paused',
+      investigation:{phase:'paused',reason:'candidate',cycle:1,tokens:300,tokenLimit:240000,calls:2,runs:3,canResume:true,history:['draft sol']}});
+    assert.ok(await db.write(path,row.data,row.etag));
+    const desk=new TicketDesk(container,db,keys,queue);
+    const current=(await desk.review({},'tester')).tickets[0]!;
+    assert.equal(current.investigation?.canResume,true);
+    const command={resume:current.handle,focus:'concurrency',expectation:'deduplicate'};
+    await assert.rejects(desk.review({...command,resolve:current.handle},'tester'));
+    await assert.rejects(desk.review({...command,focus:'change auth'},'tester'));
+    const results=await Promise.allSettled(Array.from({length:8},()=>desk.review(command,'tester')));
+    assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
+    assert.equal(jobs.length,2);
+    assert.equal((await db.read(path))!.data.fingerprint,row.data.fingerprint);
+    await assert.rejects(desk.review(command,'tester'));
+    const status=await desk.review({},'tester');
+    assert.equal(status.tickets[0]?.investigation?.canResume,false);
+    assert.doesNotMatch(JSON.stringify([jobs,status]),/synthetic review|tester|deduplicate|concurrency/);
+    await worker.deliver(jobs[1]);
+    await worker.recover();
+    assert.deepEqual(dispatch,[path,path,path]);
+  } finally {await container.delete();}
+});

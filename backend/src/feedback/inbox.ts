@@ -13,6 +13,7 @@ interface Record {
   helpful: boolean;
   pending?: Pending;
   ticket?: Ticket;
+  guidance?: { caseKey:string; cycle:number; focus:string; expectation:string; actor:string; id:string };
   delivery?: { attempts: number; dequeueCount: number; revision: string };
 }
 export interface InboxStore {

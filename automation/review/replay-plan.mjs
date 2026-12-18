@@ -37,7 +37,7 @@ async function generate(azure, evidence) {
   }
 }
 
-export async function planFor(c, azure) {
+export async function planFor(c, azure, investigation) {
   if (c.action !== 'fix' || c.connected || ['files', 'commonGround', 'memory'].includes(c.scenario)) return;
   if (c.scenario === 'discover' && c.symptom === 'both_please' && c.journey === 'both_please') {
     return validatePlan({
@@ -80,6 +80,8 @@ export async function planFor(c, azure) {
     checks: d.checks,
     timeline: d.timeline,
     syntheticConstraints: d.constraints,
+    guidance: investigation?.guidance,
+    previousUnconfirmedPlan: investigation?.previousPlan,
   });
   try {
     validatePlan(plan);
@@ -87,6 +89,14 @@ export async function planFor(c, azure) {
     return;
   }
   if (plan.turns.length !== d.timeline.length) return;
+  if (investigation?.previousPlan) {
+    const prior=investigation.previousPlan;
+    if (prior.turns.length !== plan.turns.length || prior.turns.every((t,i)=>t.message===plan.turns[i].message)) return;
+    // Only the synthetic phrasing may change. Retain every original assertion.
+    for (const [i,t] of prior.turns.entries()) {
+      if(t.expect.some(rule=>!plan.turns[i].expect.some(r=>JSON.stringify(r)===JSON.stringify(rule)))) return;
+    }
+  }
   const final = plan.turns.at(-1).expect;
   if (!final.some((r) => r.includes || r.topics || r.alternative || (r.kind && c.finding === 'wrong_intent')))
     return;

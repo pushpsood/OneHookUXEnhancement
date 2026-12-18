@@ -1,3 +1,8 @@
+import { randomUUID } from 'node:crypto';
+import { eventFor, type ReviewQueue } from './queue';
+import type { Ticket } from './reviewer';
+import type { FeedbackInvestigation } from '../generated/mrOneHookModels';
+import policy from './reviewScope.json';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import type { ContainerClient } from '@azure/storage-blob';
 import type { FeedbackTicket, ReviewChatFeedbackResponseContent } from '../generated/mrOneHookModels';
@@ -27,15 +32,50 @@ export interface AdminInbox {
   review(body: unknown, actor: string): Promise<ReviewChatFeedbackResponseContent>;
 }
 
+function investigation(ticket: Ticket): FeedbackInvestigation | undefined {
+  const e=ticket.engineering;
+  if (!e || e.action!=='fix' || !e.caseKey || !/^[a-f0-9]{64}$/.test(e.caseKey)) return;
+  const j=e.investigation;
+  if (!j && e.status==='unconfirmed') return {phase:'paused',reason:'legacy',canResume:true,
+    cycle:1,calls:0,tokens:0,tokenLimit:240000,runs:0,history:[]};
+  if (!j || !['paused','queued','running','exhausted'].includes(j.phase) ||
+      !/^[a-z_]{1,32}$/.test(j.reason) || !Array.isArray(j.history) ||
+      ![j.cycle,j.calls,j.tokens,j.tokenLimit,j.runs].every(n=>Number.isSafeInteger(n)&&n>=0)) return;
+  return {phase:j.phase,reason:j.reason,cycle:j.cycle,calls:j.calls,tokens:j.tokens,tokenLimit:j.tokenLimit,runs:j.runs,
+    canResume:e.status==='paused' && j.phase==='paused' && j.canResume===true && j.cycle<3 && j.tokens<j.tokenLimit,
+    history:j.history.filter(s=>typeof s==='string' && /^[a-z_0-9 ]{1,100}$/.test(s)).slice(-24)};
+}
+
 export class TicketDesk implements AdminInbox {
-  constructor(private readonly container: ContainerClient, private readonly store: InboxStore, private readonly keys: Receipts) {}
+  constructor(private readonly container: ContainerClient, private readonly store: InboxStore, private readonly keys: Receipts, private readonly queue?: ReviewQueue) {}
   private decode(kind: string, input: unknown) {
     if (typeof input !== 'string' || input.length > 4096) throw new ReviewProblem(400);
     try { return this.keys.open('admin:' + kind, input); } catch { throw new ReviewProblem(400); }
   }
   async review(body: unknown, actor: string): Promise<ReviewChatFeedbackResponseContent> {
     if (!body || typeof body !== 'object' || Array.isArray(body) ||
-      Object.keys(body).some(key => !['cursor', 'resolve'].includes(key))) throw new ReviewProblem(400);
+      Object.keys(body).some(key => !['cursor', 'resolve','resume','focus','expectation'].includes(key))) throw new ReviewProblem(400);
+    if ('resume' in body || 'focus' in body || 'expectation' in body) {
+      const {resume,focus,expectation}=body as {resume?:unknown;focus?:unknown;expectation?:unknown};
+      if (Object.keys(body).length!==3 || !actor || typeof focus!=='string' || typeof expectation!=='string' ||
+          !['reproduction','infrastructure','validation','routing','state','matching','concurrency'].includes(focus) ||
+          !policy.checks.includes(expectation)) throw new ReviewProblem(400);
+      const {path,etag}=this.decode('resolve',resume);
+      const row=await this.store.read(path);
+      const ticket=row?.data.ticket;
+      if (!row || row.etag!==etag || !ticket || ticket.status!=='open' || row.data.guidance || row.data.pending)
+        throw new ReviewProblem(409);
+      const j=investigation(ticket);
+      if (!j?.canResume || !ticket.engineering.caseKey) throw new ReviewProblem(409);
+      const guidance={id:randomUUID(),actor:stableReference(actor),caseKey:ticket.engineering.caseKey,
+        cycle:j.cycle,focus,expectation};
+      const queued={...ticket,review:'Developer guidance queued',engineering:{...ticket.engineering,status:'queued',
+        investigation:{...j,phase:'queued',canResume:false}}};
+      if (!await this.store.write(path,{...row.data,ticket:queued,guidance},etag)) throw new ReviewProblem(409);
+      try { await this.queue?.send(eventFor(path,guidance.id),Date.now()); }
+      catch { /* the recovery timer redelivers the durable command */ }
+      return {tickets:[]};
+    }
     const { cursor, resolve } = body as { cursor?: unknown; resolve?: unknown };
     if (resolve !== undefined) {
       if (cursor !== undefined) throw new ReviewProblem(400);
@@ -60,7 +100,8 @@ export class TicketDesk implements AdminInbox {
         const ticket = record?.data.ticket;
         if (ticket?.status !== 'open' || !record) return;
         const { id, at, scenario, scope, finding, review, priority, reproduce, prompt, helpful, hasDetail } = ticket;
-        return { id, at, scenario, scope, finding, review, priority, reproduce, prompt, helpful, hasDetail,
+        const progress=investigation(ticket);
+        return { ...(progress && {investigation:progress}), id, at, scenario, scope, finding, review, priority, reproduce, prompt, helpful, hasDetail,
           handle: this.keys.seal('admin:resolve', { path: name, etag: record.etag }) };
       }));
       for (const item of batch) if (item) tickets.push(item);

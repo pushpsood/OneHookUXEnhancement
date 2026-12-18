@@ -2258,9 +2258,63 @@
                     "match"
                 ]
             },
+            "FeedbackInvestigation": {
+                "type": "object",
+                "properties": {
+                    "phase": {
+                        "type": "string"
+                    },
+                    "reason": {
+                        "type": "string"
+                    },
+                    "canResume": {
+                        "type": "boolean"
+                    },
+                    "cycle": {
+                        "type": "integer",
+                        "format": "int32"
+                    },
+                    "calls": {
+                        "type": "integer",
+                        "format": "int32"
+                    },
+                    "tokens": {
+                        "type": "integer",
+                        "format": "int32"
+                    },
+                    "tokenLimit": {
+                        "type": "integer",
+                        "format": "int32"
+                    },
+                    "runs": {
+                        "type": "integer",
+                        "format": "int32"
+                    },
+                    "history": {
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        }
+                    }
+                },
+                "required": [
+                    "calls",
+                    "canResume",
+                    "cycle",
+                    "history",
+                    "phase",
+                    "reason",
+                    "runs",
+                    "tokenLimit",
+                    "tokens"
+                ]
+            },
             "FeedbackTicket": {
                 "type": "object",
                 "properties": {
+                    "investigation": {
+                        "$ref": "#/components/schemas/FeedbackInvestigation"
+                    },
                     "id": {
                         "type": "string"
                     },
@@ -3033,6 +3087,15 @@
                 "type": "object",
                 "properties": {
                     "cursor": {
+                        "type": "string"
+                    },
+                    "resume": {
+                        "type": "string"
+                    },
+                    "focus": {
+                        "type": "string"
+                    },
+                    "expectation": {
                         "type": "string"
                     },
                     "resolve": {

@@ -15,7 +15,7 @@ export function startFeedback(container: ContainerClient, queue: ReviewQueue): F
       const keys = await job('feedback.initialize', () => receiptKey(container));
       const store = new BlobInbox(container);
       inbox = new FeedbackInbox(store, keys, queue);
-      desk = new TicketDesk(container, store, keys);
+      desk = new TicketDesk(container, store, keys, queue);
     } catch {
       console.error('Feedback bootstrap unavailable');
       setTimeout(initialize, 20000).unref();

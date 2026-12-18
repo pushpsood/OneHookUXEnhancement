@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { Budget, pause, recover, resume, note } from './investigation.mjs';
 import { route } from './cases.mjs';
 
 // One case per rating version, independent of PR numbers and branch names.
@@ -37,7 +38,7 @@ export function links(s) {
 
 export async function advance(s, api) {
   const c = s.report;
-  if (s.finished) return;
+  if (s.finished && !['unconfirmed','paused','gamma replay failed','manual revision needed'].includes(s.last)) return;
   if (!s.resolved && !(await api.valid())) {
     s.last = 'superseded';
     if (s.board) await api.board();
@@ -45,9 +46,16 @@ export async function advance(s, api) {
     await api.save();
     return;
   }
+  if (s.finished && !s.paused) pause(s,'legacy');
+  if (s.paused) {
+    const command=await api.guidance?.();
+    if (resume(s,command)) await api.save();
+    else if(s.finished && !command) return;
+  }
   if (!s.board) await api.board();
-  let outcome = c.action;
-  if (c.action === 'fix' && !s.needs?.length) {
+  let outcome = s.paused?'paused':c.action;
+  try {
+  if (!s.paused && c.action === 'fix' && !s.needs?.length) {
     const parent = await api.related();
     if (parent) {
       s.related = parent.board;
@@ -79,16 +87,42 @@ export async function advance(s, api) {
         delete s.proof;
       }
       const ready = s.resolved ? true : await io.baseline();
-      outcome = ready === null ? 'reproducing in gamma' : ready ? await route(c, s, io) : 'unconfirmed';
+      outcome = ready === null ? 'reproducing in gamma' : ready ? await route(c, s, io) : 'baseline failed';
+      const failed = {
+        'candidate failed':'candidate','regression unproven':'reproduction','unconfirmed':'draft',
+        'baseline failed':'baseline','gamma replay failed':'verification','validation failed':'validation',
+        'regression verification failed':'validation','manual revision needed':'revision',
+      }[outcome];
+      if(failed) {
+        const reason=await io.failureKind?.(failed) ?? failed;
+        outcome=await recover(s,reason,io);
+      }
     }
+  }
+  if (s.related && outcome==='gamma replay failed') outcome=pause(s,'verification');
+  } catch (error) {
+    if (s.resolved) throw error;
+    if (error instanceof Budget) outcome=pause(s,'budget');
+    else if (/ status (408|429|5\d\d)\b/.test(error.message) || ['TimeoutError','AbortError'].includes(error.name) ||
+        ['ECONNRESET','ETIMEDOUT','EAI_AGAIN'].includes(error.cause?.code)) {
+      outcome=await recover(s,'infrastructure',{save:api.save,classify:api.classify});
+    } else throw error;
   }
   if (s.needs?.length) {
     c.scope = s.needs.join(', ');
     outcome = 'handoff';
   }
+  if (s.investigation && outcome!==s.last && !s.paused)
+    note(s,'phase',{code:outcome.replaceAll(' ','_').toLowerCase()});
   s.last = outcome;
+  await api.save();
   if (!s.resolved && !(await api.reflect())) s.last = 'superseded';
   await api.board();
+  if(s.last==='paused') {
+    s.finished=true;
+    await api.save();
+    return;
+  }
   s.finished =
     !!s.done || ['handoff', 'investigate', 'closed', 'unconfirmed', 'superseded', 'blocked'].includes(s.last);
   await api.save();

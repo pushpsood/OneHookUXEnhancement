@@ -17,6 +17,12 @@ export class FeedbackWorker {
     const job = parseReview(raw);
     const path = job.ref;
     const current = await this.store.read(path);
+    const command=current?.data.guidance;
+    if(command && current.data.ticket?.status==='open' && current.data.ticket.engineering.status==='queued' &&
+       eventFor(path,command.id).rev===job.rev && this.dispatch) {
+      await span('feedback.dispatch',()=>this.dispatch!(path));
+      return;
+    }
     const pending = current?.data.pending;
     const now = this.now();
     if (!current || !pending || eventFor(path, pending.sealed).rev !== job.rev) return;

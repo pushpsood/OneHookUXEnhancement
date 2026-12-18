@@ -607,7 +607,7 @@ List open gamma tickets. Supply an opaque revision handle to resolve one. Config
 - **HTTP:** `POST /api/admin/mr-onehook/feedback` · **Auth:** `cognito` · **Success:** `200`
 - **Command:** `ReviewChatFeedbackCommand`
 - **Aggregated method:** `client.reviewChatFeedback(args, options?)`
-- **Input:** `ReviewChatFeedbackCommandInput` (`ReviewChatFeedbackRequest`) — optional `cursor`, `resolve`
+- **Input:** `ReviewChatFeedbackCommandInput` (`ReviewChatFeedbackRequest`) — optional `cursor`, `resolve`, `resume`, `focus`, `expectation`
 - **Output:** `ReviewChatFeedbackCommandOutput` (`ReviewChatFeedbackResponse` & `__MetadataBearer`) — `tickets`, optional `cursor`
 - **Errors:** `BadRequestError` (`400`), `UnauthorizedError` (`401`), `ForbiddenError` (`403`), `NotFoundError` (`404`), `ConflictError` (`409`), `PayloadTooLargeError` (`413`), `InternalServerError` (`500`), `ServiceUnavailableError` (`503`)
 
@@ -1008,6 +1008,9 @@ Empty response object `{}` returned on `204 No Content`.
 |---|---|---|---|
 | `cursor` | `string` | No | Continue a listing. |
 | `resolve` | `string` | No | Current ticket handle to acknowledge. |
+| `resume` | `string` | No | Current handle for a paused investigation. |
+| `focus` | `string` | No | Required investigation area with resume. |
+| `expectation` | `string` | No | Required behavioral check with resume. |
 
 #### `ReviewChatFeedbackResponse`
 
@@ -1016,10 +1019,25 @@ Empty response object `{}` returned on `204 No Content`.
 | `tickets` | `FeedbackTicket[]` | Yes | Open tickets for OneHook admins. |
 | `cursor` | `string` | No | Continue a listing. |
 
+#### `FeedbackInvestigation`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `phase` | `string` | Yes | Running, queued, paused or exhausted. |
+| `reason` | `string` | Yes | Latest decision code. |
+| `canResume` | `boolean` | Yes | Whether guidance is allowed. |
+| `cycle` | `number` | Yes | Investigation cycle, starting at one. |
+| `calls` | `number` | Yes | Engineering model calls. |
+| `tokens` | `number` | Yes | Reported or reserved tokens. |
+| `tokenLimit` | `number` | Yes | Lifetime engineering token cap. |
+| `runs` | `number` | Yes | Jobs requested. |
+| `history` | `string[]` | Yes | Controlled investigation events without user text. |
+
 #### `FeedbackTicket`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `investigation` | `FeedbackInvestigation` | No | Current gamma investigation. |
 | `id` | `string` | Yes | Opaque ticket ID |
 | `at` | `string` | Yes | UTC event time |
 | `handle` | `string` | Yes | Opaque revision for resolution |

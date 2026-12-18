@@ -104,7 +104,10 @@ operation ReviewChatFeedback {
 
 structure ReviewChatFeedbackRequest {
     cursor: String,
-    resolve: String
+    resume: String
+        focus: String
+        expectation: String
+        resolve: String
 }
 
 structure ReviewChatFeedbackResponse {
@@ -115,7 +118,31 @@ structure ReviewChatFeedbackResponse {
 
 list FeedbackTickets { member: FeedbackTicket }
 
+structure FeedbackInvestigation {
+    @required
+    phase: String
+    @required
+    reason: String
+    @required
+    canResume: Boolean
+    @required
+    cycle: Integer
+    @required
+    calls: Integer
+    @required
+    tokens: Integer
+    @required
+    tokenLimit: Integer
+    @required
+    runs: Integer
+    @required
+    history: InvestigationEntries
+}
+
+list InvestigationEntries { member: String }
+
 structure FeedbackTicket {
+    investigation: FeedbackInvestigation
     @required
     id: String,
     @required
