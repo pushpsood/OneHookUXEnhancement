@@ -1,3 +1,4 @@
+import { answerQuestion, testEvidence } from './worker-review.mjs';
 import { intent, explainPatch } from './discussion.mjs';
 import {
   approved,
@@ -792,7 +793,7 @@ export async function audit(cfg, s) {
 // An operator may publish the deployed automation package for human review.
 // This route can only open a draft for a verified, automation-only commit.
 // It cannot choose a caller-supplied ref, edit contents, approve or merge.
-export async function publishReview(cfg, manifest) {
+async function workerPackage(cfg, manifest) {
   const { build, sha } = manifest;
   if (!Number.isSafeInteger(build) || !/^([0-9a-f]{40})$/.test(sha)) throw Error('Invalid manifest');
   const run = await ado('build/builds/' + build);
@@ -821,6 +822,46 @@ export async function publishReview(cfg, manifest) {
     )
   )
     throw Error('Unverified scope');
+  return { gh, branch, sha, build, binding: cfg.binding };
+}
+
+export async function answerWorkerReview(cfg, manifest, event) {
+  const worker = await workerPackage(cfg, manifest);
+  const { gh, build } = worker;
+  const pull = 'pulls/' + event.pr;
+  const messages = event.origin === 'line' ? pull : 'issues/' + event.pr;
+  return answerQuestion(worker, event, {
+    pull: () => gh(pull),
+    comments: () => gh(messages + '/comments?per_page=100'),
+    async read(path, ref) {
+      const file = await gh('contents/' + path + '?ref=' + ref);
+      if (file.type === 'file' && file.encoding === 'base64' && file.size <= 150000)
+        return Buffer.from(file.content, 'base64').toString('utf8');
+    },
+    async evidence() {
+      const path = 'build/builds/' + build;
+      const { records } = await ado(path + '/timeline');
+      const tasks = records.filter(
+        (t) =>
+          t.type === 'Task' &&
+          t.name === 'Verify event handling, package the Function and compile both templates',
+      );
+      if (
+        tasks.length !== 1 ||
+        tasks[0].state !== 'completed' ||
+        tasks[0].result !== 'succeeded' ||
+        !Number.isSafeInteger(tasks[0].log?.id)
+      )
+        return;
+      const log = await ado(path + '/logs/' + tasks[0].log.id);
+      return testEvidence(log.value);
+    },
+    post: (route, body) => gh(route, 'POST', { body }),
+  });
+}
+
+export async function publishReview(cfg, manifest) {
+  const { gh, branch, build } = await workerPackage(cfg, manifest);
   const existing = await gh('pulls?head=pushpsood:' + branch + '&state=all&base=main&per_page=100');
   if (existing.length)
     return existing.length === 1 && existing[0].user?.id === cfg.binding.bot ? existing[0].number : null;

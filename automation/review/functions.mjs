@@ -21,7 +21,8 @@ import {
 } from './services.mjs';
 import { eventLink, reviewDue, schedule, watched } from './lifecycle.mjs';
 import { exercise } from './exercise.mjs';
-import { audit, publishReview, maintain } from './services.mjs';
+import { workerQuestion } from './worker-review.mjs';
+import { audit, publishReview, maintain, answerWorkerReview } from './services.mjs';
 import { validSignature } from './policy.mjs';
 import { isRef } from './cases.mjs';
 import { initial, links, advance, reopenEvidence } from './engine.mjs';
@@ -80,7 +81,12 @@ app.http('githubReview', {
     const link = eventLink(kind, payload);
     if (!link) return response(204);
     const pointer = await read(blob('links/' + link));
-    if (!keyOk(pointer?.key)) return response(204);
+    if (!keyOk(pointer?.key)) {
+      const question = existsSync(manifest) && workerQuestion(kind, payload, cfg.binding);
+      if (!question || !cfg.enable) return response(204);
+      await enqueue({ kind: 'workerQuestion', ...question });
+      return response(202);
+    }
     await enqueue({ kind, key: pointer.key, digest: digest(raw) });
     return response(202);
   },
@@ -334,6 +340,42 @@ app.timer('reviewSweep', {
   },
 });
 
+// One lease per comment. The bot marker repairs a lost reply acknowledgement.
+// No comment text, case keys or credentials are stored in the receipt.
+async function processWorkerQuestion(cfg, event) {
+  if (
+    !existsSync(manifest) ||
+    !['issue', 'line'].includes(event.origin) ||
+    ![event.pr, event.id].every((n) => Number.isSafeInteger(n) && n > 0)
+  )
+    return;
+  const receipt = blob('worker-discussions/' + event.pr + '-' + event.origin + '-' + event.id);
+  try {
+    await put(receipt, {}, { ifNoneMatch: '*' });
+  } catch (e) {
+    if (![409, 412].includes(e.statusCode)) throw e;
+  }
+  const lease = receipt.getBlobLeaseClient();
+  try {
+    await lease.acquireLease(60);
+  } catch (e) {
+    if (e.statusCode !== 409) throw e;
+    await enqueue(event, 20);
+    return;
+  }
+  const keep = setInterval(() => lease.renewLease().catch(() => {}), 20000);
+  try {
+    if ((await read(receipt))?.answered) return;
+    const deployed = JSON.parse(readFileSync(manifest, 'utf8'));
+    if (await answerWorkerReview(cfg, deployed, event)) {
+      await put(receipt, { answered: true, build: deployed.build }, { leaseId: lease.leaseId });
+    }
+  } finally {
+    clearInterval(keep);
+    await lease.releaseLease();
+  }
+}
+
 app.storageQueue('processReview', {
   queueName: 'review-events',
   connection: 'Events',
@@ -341,6 +383,10 @@ app.storageQueue('processReview', {
     try {
       const cfg = await config();
       if (!cfg.enable) throw Error('Disabled');
+      if (event.kind === 'workerQuestion') {
+        await processWorkerQuestion(cfg, event);
+        return;
+      }
       if (event.kind === 'exercise') {
         if (keyOk(event.run)) await put(blob('drills/latest'), { run: event.run, ...(await exercise()) });
         return;

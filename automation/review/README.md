@@ -100,3 +100,9 @@ A successful ticket-specific replay against the actual deployed gamma revision i
 ### Operator verification
 
 The authenticated status endpoint accepts a POST with probe=exercise to enqueue an isolated drill. Fetch the result with a GET using probe=exercise and the returned run. The drill calls the same state machine with simulated effects. It has no credentials or live case access. A GET with probe=audit and a completed case key independently checks real GitHub and Azure evidence without writing to them. The admin-only draft route accepts no caller-supplied source. It can publish only the deployed, successful pipeline 4 package on an automation-only feedback branch for human review.
+
+### Reviewing changes to the worker
+
+A worker release PR has no member ticket. On an open bot-authored PR for the deployed automation package, an authorized reviewer can ask how a change was tested in a conversation or inline comment. The worker checks the current head, branch, repository, changed paths and successful pipeline 4 run. It cites passing tests from the public file and the verified test summary. If an older comment refers to a file that has changed, ask on the current revision. The original GitHub delivery can be redelivered after deployment if it arrived before the handler was available.
+
+These questions use a separate receipt for each comment. They cannot create a ticket, grant approval, change code, merge, deploy or trigger branch cleanup. The worker release still requires human review and a separate merge. A ticket-specific gamma replay belongs to a feedback fix.
