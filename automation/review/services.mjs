@@ -25,10 +25,7 @@ const vault = 'https://' + account + '.vault.azure.net';
 const devops = '499b84ac-1321-427f-aa17-267ca6975798/.default';
 const identity = new ManagedIdentityCredential(process.env.AzureWebJobsStorage__clientId);
 export const state = new ContainerClient('https://' + account + '.blob.core.windows.net/state', identity);
-export const queue = new QueueClient(
-  'https://' + account + '.queue.core.windows.net/review-events',
-  identity,
-);
+export const queue = new QueueClient('https://' + account + '.queue.core.windows.net/review-events', identity);
 const encode = (x) => Buffer.from(JSON.stringify(x)).toString('base64url');
 const sha256 = (s) => createHash('sha256').update(s).digest('base64url');
 
@@ -158,7 +155,7 @@ export async function update(c, s, proof) {
     );
   if (!row?.c || row.c.key !== c.key || !row.etag) return false;
   // An admin submitted guidance after this delivery took its snapshot.
-  if (row.data.guidance?.cycle >= (s.investigation?.cycle??1)) throw Error('Guidance changed');
+  if (row.data.guidance?.cycle >= (s.investigation?.cycle ?? 1)) throw Error('Guidance changed');
   const data = ticketUpdate(row.data, c, s);
   delete data.guidance;
   if (proof) {
@@ -179,7 +176,8 @@ export async function update(c, s, proof) {
     [
       'handoff',
       'investigate',
-      'unconfirmed','paused',
+      'unconfirmed',
+      'paused',
       'gamma replay failed',
       'closed',
       'blocked',
@@ -234,48 +232,66 @@ async function notify(cfg, s, save) {
   return op.status === 'Succeeded';
 }
 
-export async function sendIntervention(cfg,s,save,send=azure) {
-  const a=s.alert;
-  if(!a || a.sent || a.tries>=8 || !s.paused) return;
-  const budget=summary(s);
-  const b=s.binding;
-  const base='https://'+cfg.endpoint;
-  const scope='https://communication.azure.com/.default';
-  if(!/^[a-z0-9-]+@onehook[.]club$/.test(cfg.recipient)) throw Error('Invalid alert recipient');
+export async function sendIntervention(cfg, s, save, send = azure) {
+  const a = s.alert;
+  if (!a || a.sent || a.tries >= 8 || !s.paused) return;
+  const budget = summary(s);
+  const b = s.binding;
+  const base = 'https://' + cfg.endpoint;
+  const scope = 'https://communication.azure.com/.default';
+  if (!/^[a-z0-9-]+@onehook[.]club$/.test(cfg.recipient)) throw Error('Invalid alert recipient');
   a.tries++;
-  const existing=a.started;
-  a.started=true;
+  const existing = a.started;
+  a.started = true;
   await save();
-  const status=()=>send(base+'/emails/operations/'+a.operation+'?api-version=2023-03-31',scope);
+  const status = () => send(base + '/emails/operations/' + a.operation + '?api-version=2023-03-31', scope);
   let op;
-  if(existing) {
-    try {op=await status();} catch(err) {if(!err.message.includes(' status 404')) throw err;}
+  if (existing) {
+    try {
+      op = await status();
+    } catch (err) {
+      if (!err.message.includes(' status 404')) throw err;
+    }
   }
-  if(!op) {
-    const plainText=[
-      'OneHook gamma feedback #'+b.id.slice(0,10)+' needs developer investigation.',
-      'Observed symptom '+s.report.symptom+'. Expected behavior follows.',
+  if (!op) {
+    const plainText = [
+      'OneHook gamma feedback #' + b.id.slice(0, 10) + ' needs developer investigation.',
+      'Observed symptom ' + s.report.symptom + '. Expected behavior follows.',
       s.report.expected,
-      'Reason '+budget.reason+'. Cycle '+budget.cycle+'.',
-      budget.calls+' model calls, '+budget.tokens+' measured or reserved tokens, '+budget.runs+' pipeline runs.',
+      'Reason ' + budget.reason + '. Cycle ' + budget.cycle + '.',
+      budget.calls +
+        ' model calls, ' +
+        budget.tokens +
+        ' measured or reserved tokens, ' +
+        budget.runs +
+        ' pipeline runs.',
       ...budget.history,
-      'https://dev.azure.com/onehookclub/OneHook/_workitems/edit/'+s.board,
+      'https://dev.azure.com/onehookclub/OneHook/_workitems/edit/' + s.board,
       'https://admin.onehook.club/onehook/gamma/_feedback',
-      budget.canResume?'Review the evidence and submit guidance in OneHook Admin.':'Automatic attempts are exhausted. Review the case manually.',
+      budget.canResume
+        ? 'Review the evidence and submit guidance in OneHook Admin.'
+        : 'Automatic attempts are exhausted. Review the case manually.',
     ].join('\n');
-    await send(base+'/emails:send?api-version=2023-03-31',scope,'POST',{
-      senderAddress:cfg.sender,recipients:{to:[{address:cfg.recipient}]},
-      content:{subject:'OneHook gamma · developer review needed · #'+s.board,plainText},
-    },{'Operation-Id':a.operation});
-    op=await status();
+    await send(
+      base + '/emails:send?api-version=2023-03-31',
+      scope,
+      'POST',
+      {
+        senderAddress: cfg.sender,
+        recipients: { to: [{ address: cfg.recipient }] },
+        content: { subject: 'OneHook gamma · developer review needed · #' + s.board, plainText },
+      },
+      { 'Operation-Id': a.operation },
+    );
+    op = await status();
   }
-  if(op.status==='Succeeded') a.sent=true;
-  if(['Failed','Canceled'].includes(op.status)) a.failed=true;
+  if (op.status === 'Succeeded') a.sent = true;
+  if (['Failed', 'Canceled'].includes(op.status)) a.failed = true;
   await save();
 }
 
 export function replayIO(save, s) {
-  const meter=s && controls(s,save,azure);
+  const meter = s && controls(s, save, azure);
   return {
     pins,
     save,
@@ -290,7 +306,7 @@ export function replayIO(save, s) {
         throw Error('Gamma not ready');
       return sha;
     },
-    launch: (params) => meter.run(()=>trigger(3, pins.branch, pins.replay, params)),
+    launch: (params) => meter.run(() => trigger(3, pins.branch, pins.replay, params)),
     get: (id) => ado('build/builds/' + id),
     async confirmed(build, name, digest) {
       const path = 'build/builds/' + build.id;
@@ -328,10 +344,10 @@ export async function inspectReplay(id) {
   decode(params);
   return reader.confirmed(b, replayTask, params.digest);
 }
-export const replayDuplicate = (s, parent, save) => linked(s, parent, replayIO(save,s));
+export const replayDuplicate = (s, parent, save) => linked(s, parent, replayIO(save, s));
 
 export async function adapters(cfg, s, save) {
-  const meter=controls(s,save,azure);
+  const meter = controls(s, save, azure);
   const binding = s.binding;
   const c = s.report;
   const gh = await github({ ...cfg, binding }, cfg.enable);
@@ -341,14 +357,17 @@ export async function adapters(cfg, s, save) {
     const list = await runs(4, pins.proof);
     const run = list.find(
       (x) =>
-        !s.investigation.retryProof && (!s.proofRun || s.proving!==sha || x.id===s.proofRun) &&
+        !s.investigation.retryProof &&
+        (!s.proofRun || s.proving !== sha || x.id === s.proofRun) &&
         x.sourceBranch === pins.branch &&
         x.templateParameters?.before === binding.base &&
         x.templateParameters?.after === sha,
     );
     if (!run) {
       if (s.proving !== sha) {
-        const next = await meter.run(()=>trigger(4, pins.branch, pins.proof, { before: binding.base, after: sha }));
+        const next = await meter.run(() =>
+          trigger(4, pins.branch, pins.proof, { before: binding.base, after: sha }),
+        );
         delete s.investigation.retryProof;
         s.proving = sha;
         s.proofRun = next.id;
@@ -375,24 +394,32 @@ export async function adapters(cfg, s, save) {
       const log = await ado(path + '/logs/' + step.log.id);
       // Only the fixed runner's checkpoint matters. Build text never enters the model.
       return (
-        log.value?.some((line) => line.endsWith('Confirmed the failing assertion on the base commit')) ===
-        true
+        log.value?.some((line) => line.endsWith('Confirmed the failing assertion on the base commit')) === true
       );
     },
-    classify: reason=>classify(s,reason,meter.azure),
+    classify: (reason) => classify(s, reason, meter.azure),
     async failureKind(failed) {
-      const id=failed==='baseline' ? s.baselineJob?.run : failed==='verification' ? s.replayJob?.run
-        : failed==='validation' ? s.validationRun : failed==='reproduction'||failed==='candidate' ? s.proofRun : undefined;
-      if(!id) return failed;
-      const path='build/builds/'+id;
-      const records=(await ado(path+'/timeline')).records;
-      const task=records.find(r=>r.type==='Task' && r.result==='failed');
-      if(!task) return failed;
-      if(/^(Checkout |Initialize job|Use Node)/.test(task.name)) return 'infrastructure';
-      if(!Number.isSafeInteger(task.log?.id)) return failed;
-      const log=await ado(path+'/logs/'+task.log.id);
-      const transient=/Unexpected gamma HTTP status (?:408|429|5\d\d)$|Unhealthy gamma$|Synthetic sign-in failed$|Unable to complete authenticated gamma API replay$|npm error code (?:ECONNRESET|ETIMEDOUT|EAI_AGAIN)$/;
-      return log.value?.some(line=>transient.test(line))?'infrastructure':failed;
+      const id =
+        failed === 'baseline'
+          ? s.baselineJob?.run
+          : failed === 'verification'
+            ? s.replayJob?.run
+            : failed === 'validation'
+              ? s.validationRun
+              : failed === 'reproduction' || failed === 'candidate'
+                ? s.proofRun
+                : undefined;
+      if (!id) return failed;
+      const path = 'build/builds/' + id;
+      const records = (await ado(path + '/timeline')).records;
+      const task = records.find((r) => r.type === 'Task' && r.result === 'failed');
+      if (!task) return failed;
+      if (/^(Checkout |Initialize job|Use Node)/.test(task.name)) return 'infrastructure';
+      if (!Number.isSafeInteger(task.log?.id)) return failed;
+      const log = await ado(path + '/logs/' + task.log.id);
+      const transient =
+        /Unexpected gamma HTTP status (?:408|429|5\d\d)$|Unhealthy gamma$|Synthetic sign-in failed$|Unable to complete authenticated gamma API replay$|npm error code (?:ECONNRESET|ETIMEDOUT|EAI_AGAIN)$/;
+      return log.value?.some((line) => transient.test(line)) ? 'infrastructure' : failed;
     },
     ...repository(gh, meter.azure, s, save, live),
     async validated(sha) {
@@ -406,13 +433,17 @@ export async function adapters(cfg, s, save) {
       const candidates = await runs(pipeline, sha);
       const build = candidates.find(
         (x) =>
-          !s.investigation.revalidate && (!s.validationRun || s.validating!==sha || x.id===s.validationRun) &&
-          x.sourceBranch === 'refs/heads/' + binding.branch && x.templateParameters?.release === 'validate',
+          !s.investigation.revalidate &&
+          (!s.validationRun || s.validating !== sha || x.id === s.validationRun) &&
+          x.sourceBranch === 'refs/heads/' + binding.branch &&
+          x.templateParameters?.release === 'validate',
       );
       if (!build) {
         if (s.validating !== sha) {
           s.validationRun = (
-            await meter.run(()=>trigger(pipeline, 'refs/heads/' + binding.branch, sha, { release: 'validate' }))
+            await meter.run(() =>
+              trigger(pipeline, 'refs/heads/' + binding.branch, sha, { release: 'validate' }),
+            )
           ).id;
           delete s.investigation.revalidate;
           s.validating = sha;
@@ -451,7 +482,7 @@ export async function adapters(cfg, s, save) {
       if (!result.merged) throw Error('Merge refused');
       return result.sha;
     },
-    revise: (sha, reviews) => revise({ gh, azure:meter.azure, binding, sha, reviews, save, s }),
+    revise: (sha, reviews) => revise({ gh, azure: meter.azure, binding, sha, reviews, save, s }),
     async released(sha) {
       const run = (await runs(pipeline, sha)).find(
         (x) => x.sourceBranch === 'refs/heads/main' && (x.templateParameters?.release ?? 'gamma') === 'gamma',
@@ -466,8 +497,8 @@ export async function adapters(cfg, s, save) {
         return false;
       return (await current(sha)) && run.id;
     },
-    baseline: () => before(s, replayIO(save,s)),
-    replay: (sha) => verify(s, sha, replayIO(save,s)),
+    baseline: () => before(s, replayIO(save, s)),
+    replay: (sha) => verify(s, sha, replayIO(save, s)),
     resolve: (proof) => update(c, s, proof),
     notify: () => notify({ ...cfg, binding }, s, save),
   };

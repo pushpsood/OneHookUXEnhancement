@@ -1,7 +1,21 @@
 import { app } from '@azure/functions';
 import { timingSafeEqual, createHash } from 'node:crypto';
 import { controls, classify } from './investigation.mjs';
-import { modelRequest, sendIntervention, config, queue, state, adapters, board, readCase, update, ado, current, replayDuplicate, inspectReplay } from './services.mjs';
+import {
+  modelRequest,
+  sendIntervention,
+  config,
+  queue,
+  state,
+  adapters,
+  board,
+  readCase,
+  update,
+  ado,
+  current,
+  replayDuplicate,
+  inspectReplay,
+} from './services.mjs';
 import { validSignature } from './policy.mjs';
 import { isRef } from './cases.mjs';
 import { initial, links, advance } from './engine.mjs';
@@ -78,10 +92,7 @@ app.http('azureBuild', {
     if (!req.headers.has('authorization')) return response(403);
     const cfg = await config();
     if (
-      !same(
-        req.headers.get('authorization'),
-        'Basic ' + Buffer.from('onehook:' + cfg.azure).toString('base64'),
-      )
+      !same(req.headers.get('authorization'), 'Basic ' + Buffer.from('onehook:' + cfg.azure).toString('base64'))
     )
       return response(403);
     const event = await req.json();
@@ -108,7 +119,7 @@ app.http('inspectReview', {
       if (req.method === 'GET' && req.query.get('probe') === 'replay') {
         const id = Number(req.query.get('run'));
         if (!Number.isSafeInteger(id) || id <= 0) return response(400);
-        return { jsonBody: { replay:await inspectReplay(id) ? 'validated' : 'rejected' } };
+        return { jsonBody: { replay: (await inspectReplay(id)) ? 'validated' : 'rejected' } };
       }
       if (req.method === 'GET' && req.query.get('probe') === 'board') {
         // Check the isolated identity on the actual private area, without creating a work item.
@@ -156,8 +167,16 @@ app.http('inspectReview', {
           head: s.head,
           merge: s.merge,
           event: s.event,
-          cycle: s.investigation?.cycle, attempts: s.investigation?.calls, tokens:s.investigation?.tokens,
-          interventionEmail: s.alert?.sent?'sent':s.alert?.failed?'failed':s.alert?'pending':undefined,
+          cycle: s.investigation?.cycle,
+          attempts: s.investigation?.calls,
+          tokens: s.investigation?.tokens,
+          interventionEmail: s.alert?.sent
+            ? 'sent'
+            : s.alert?.failed
+              ? 'failed'
+              : s.alert
+                ? 'pending'
+                : undefined,
           failure: s.failure,
           denied: s.denied,
         });
@@ -249,7 +268,13 @@ app.storageQueue('processReview', {
       const keep = setInterval(() => lease.renewLease().catch(() => {}), 20000);
       try {
         const s = await read(client);
-        if (!s || (s.finished && !s.paused && !['unconfirmed','gamma replay failed','manual revision needed'].includes(s.last))) return;
+        if (
+          !s ||
+          (s.finished &&
+            !s.paused &&
+            !['unconfirmed', 'gamma replay failed', 'manual revision needed'].includes(s.last))
+        )
+          return;
         const receipt = event.digest ?? (event.build && 'build-' + event.build);
         if (receipt && s.received?.includes(receipt)) return;
         const save = async () => {
@@ -280,23 +305,37 @@ app.storageQueue('processReview', {
           await advance(s, {
             save,
             valid,
-            guidance:async()=> (await readCase(c.ref))?.data?.guidance,
-            classify: reason=>classify(s,reason,controls(s,save,modelRequest).azure),
+            guidance: async () => (await readCase(c.ref))?.data?.guidance,
+            classify: (reason) => classify(s, reason, controls(s, save, modelRequest).azure),
             board: () => board(c, s, save),
             reflect: () => update(c, s),
             related: () => related(s),
             adapters: () => adapters(cfg, s, save),
-            replayDuplicate: parent => replayDuplicate(s,parent,save),
+            replayDuplicate: (parent) => replayDuplicate(s, parent, save),
             resolveDuplicate: async (proof) => (await current(proof.revision)) && (await update(c, s, proof)),
           });
-          if(s.last==='paused' && s.alert && !s.alert.sent && !s.alert.failed && s.alert.tries<8 && await valid()) {
-            try {await sendIntervention(cfg,s,save);}
-            catch {context.warn('Intervention email pending');}
-            if(!s.alert.sent && !s.alert.failed && s.alert.tries<8)
-              await enqueue({kind:'intervention',key}, Math.min(600,15*2**s.alert.tries));
-            else if(!s.alert.sent) context.error('Intervention notification failed');
+          if (
+            s.last === 'paused' &&
+            s.alert &&
+            !s.alert.sent &&
+            !s.alert.failed &&
+            s.alert.tries < 8 &&
+            (await valid())
+          ) {
+            try {
+              await sendIntervention(cfg, s, save);
+            } catch {
+              context.warn('Intervention email pending');
+            }
+            if (!s.alert.sent && !s.alert.failed && s.alert.tries < 8)
+              await enqueue({ kind: 'intervention', key }, Math.min(600, 15 * 2 ** s.alert.tries));
+            else if (!s.alert.sent) context.error('Intervention notification failed');
           }
-          if(s.last==='retrying') await enqueue({kind:'retry',key},s.investigation.reason==='infrastructure'?15*2**s.investigation.infra:5);
+          if (s.last === 'retrying')
+            await enqueue(
+              { kind: 'retry', key },
+              s.investigation.reason === 'infrastructure' ? 15 * 2 ** s.investigation.infra : 5,
+            );
           if (['PR opened', 'revision posted'].includes(s.last)) await enqueue({ kind: 'validate', key }, 5);
           if (s.last === 'email pending' && (event.retry ?? 0) < 12)
             await enqueue({ kind: 'mail', key, retry: (event.retry ?? 0) + 1 }, 20);

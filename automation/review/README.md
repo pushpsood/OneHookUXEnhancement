@@ -13,9 +13,18 @@ flowchart TD
   Board -->|Unclear, unsafe or access sensitive| Human[Developer investigation]
   Board -->|Mr. OneHook| Baseline[Replay synthetic turns on current gamma]
   Baseline -->|Defect observed| Repro[Prepare scoped patch and regression]
-  Baseline -->|Inconclusive| Human
+  Baseline -->|Inconclusive| Classify[Luna classifies the failure]
   Repro --> Proof[Azure runs the regression on both commits]
-  Proof -->|Unconfirmed| Human
+  Proof -->|Unconfirmed| Classify
+  Classify -->|Transient infrastructure error| Retry[Bounded retry of affected job]
+  Retry --> Verify
+  Classify -->|Unproven reproduction| Plan[Sol revisits synthetic inputs]
+  Plan --> Baseline
+  Classify -->|Candidate failed| Fix[Sol then Astra within budget]
+  Fix --> Repro
+  Classify -->|No safe next step| Paused[Email and pause for developer guidance]
+  Paused -->|Authorized guidance and budget left| Verify
+  Paused -->|Lifetime limit| Human
   Proof -->|Fails before and passes after| PR[Bot pull request]
   PR -->|Requested changes| Revision[Revise under the same restrictions]
   Revision --> Proof
@@ -26,13 +35,21 @@ flowchart TD
   Confirm --> Mail[Resolve board and notify gamma mailbox]
 ```
 
+## Limits and developer intervention
+
+[The investigation ledger](investigation.mjs) is stored with the leased case. Each cycle permits two standard patch drafts, two deep drafts and three infrastructure retries. Complex cases can skip the standard drafts. The worker can try one alternative synthetic setup if no defect was confirmed. Once the failing assertion is proven it is frozen. Neither a generated correction nor guidance may remove an assertion. A retry cannot reuse an earlier code change.
+
+A rating revision has at most three cycles, 18 engineering model requests, 240,000 engineering tokens and 18 requested pipeline runs. Each request is reserved before dispatch. Token reservations use the request size in bytes, a framing allowance and the completion limit. Reported usage replaces the reservation after a successful response. Ambiguous requests keep their reservation. The caps apply to the engineering worker. Initial feedback intake, ordinary chat, automatic deployments and Azure infrastructure have separate consumption. The ledger is a usage guard, not an Azure invoice.
+
+A stopped investigation stays open. The worker updates the existing Azure Boards issue and emails the configured gamma engineering mailbox with the observed symptom, expected behavior, bounded history and links. A stable mail operation identifier is reused for status checks. In the [Admin desk](https://admin.onehook.club/onehook/gamma/_feedback), select an investigation focus and expected behavior and confirm resume. The existing ticket version, confirmed checks, PR approval gates and lifetime limits remain binding. The queue carries only opaque references. A corrected rating or deletion invalidates the old case.
+
 ## Ownership and evidence
 
 - [Intake](../../backend/src/feedback/worker.ts) commits the sanitized report and deletes raw evidence atomically. Praise alone stays in the Admin inbox. A missed dispatch, stalled case or existing open report is discovered by the intake recovery pass. Older tickets without reliable ownership go to developer investigation.
 - [Case routing](cases.mjs) accepts only current Mr OneHook reports from gamma. The worker re-reads authoritative state on every delivery. The record path, timestamp and fingerprint identify a rating version. Matching evidence can share an investigation while it is active. A new report after closure can start a new investigation.
 - [Azure Boards](board.mjs) projects the case into the private Mr OneHook Feedback area. A stable marker repairs a lost create response. The title and Admin review field show the status, affected components and work item reference. No message, member identifier, feedback token or original note goes on the board or GitHub. An external handoff stays open for the owning developers. Editing the board cannot authorize a PR, deployment or resolution.
 - [Proposal generation](proposal.mjs) consumes a typed diagnosis, a synthetic reproduction and relevant public source files. The model receives no secrets or tools. Only the listed behavior modules in this repository can change. Each proposal adds one independent regression. Tests already in the repository, other repositories, authentication, pipelines, infrastructure and deployment configuration are excluded from automated edits.
-- [Proof](reproduce.sh) runs on a disposable hosted agent without a service connection, secure files or member credentials. The original and candidate sources must compile. The original must fail an assertion and the same test must pass on the candidate. Missing evidence leaves the report open. When the base assertion is confirmed and the patch fails, the worker can try two replacement branches. It reuses the original test verbatim and starts each proposal from the same base. A failed proof can leave a candidate branch for investigation.
+- [Proof](reproduce.sh) runs on a disposable hosted agent without a service connection, secure files or member credentials. The original and candidate sources must compile. The original must fail an assertion and the same test must pass on the candidate. Missing evidence leaves the report open. When the base assertion is confirmed and the patch fails, the worker creates a fresh branch for each permitted alternative. It reuses the original test verbatim and starts each proposal from the same base. A failed proof can leave a candidate branch for investigation.
 - Signed GitHub webhooks and authenticated Azure DevOps build completions wake only indexed cases. The worker independently checks bot identity, repository, branch, base, head, reviewer and the Azure result. A formal change request may produce a non-forced commit and requires fresh review. Only the specific SDK billing refusal can be waived after successful equivalent Azure checks. If main changes, a clean refresh reuses the exact patch and test blobs on the new base. Overlapping files require developer intervention. Each new head needs its own proof, validation and approval. The agent also checks that main contains the feedback queue publisher before merging a fix so an old release cannot remove intake.
 - [Replay planning](replay-plan.mjs) receives approved categories, ordered turn outcomes and synthetic replacements for constraints. Unsupported or private cases remain open. The API step runs a fixed interpreter with no code generation, attachments, device, browser or release credentials. The test login belongs to an isolated gamma member with matching disabled.
 - [Pipeline 3](replay.yml) starts a fresh authenticated session. Setup must succeed and a final behavioral expectation must fail before a fix is attempted. A transport error, mixed revision, missing session or failed cleanup invalidates the experiment. Every request checks the pinned release. The runner verifies stored turn count, deletes its session and checks that it is gone. Only counts and a digest are logged.

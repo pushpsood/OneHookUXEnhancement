@@ -94,6 +94,7 @@ test('Azurite: only one admin can reserve a resume, retries recover without expo
     const desk=new TicketDesk(container,db,keys,queue);
     const current=(await desk.review({},'tester')).tickets[0]!;
     assert.equal(current.investigation?.canResume,true);
+    await assert.rejects(desk.review({resolve:current.handle},'tester'));
     const command={resume:current.handle,focus:'concurrency',expectation:'deduplicate'};
     await assert.rejects(desk.review({...command,resolve:current.handle},'tester'));
     await assert.rejects(desk.review({...command,focus:'change auth'},'tester'));

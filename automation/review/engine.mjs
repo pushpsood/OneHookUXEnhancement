@@ -38,7 +38,11 @@ export function links(s) {
 
 export async function advance(s, api) {
   const c = s.report;
-  if (s.finished && !['unconfirmed','paused','gamma replay failed','manual revision needed'].includes(s.last)) return;
+  if (
+    s.finished &&
+    !['unconfirmed', 'paused', 'gamma replay failed', 'manual revision needed'].includes(s.last)
+  )
+    return;
   if (!s.resolved && !(await api.valid())) {
     s.last = 'superseded';
     if (s.board) await api.board();
@@ -46,80 +50,88 @@ export async function advance(s, api) {
     await api.save();
     return;
   }
-  if (s.finished && !s.paused) pause(s,'legacy');
+  if (s.finished && !s.paused) pause(s, 'legacy');
   if (s.paused) {
-    const command=await api.guidance?.();
-    if (resume(s,command)) await api.save();
-    else if(s.finished && !command) return;
+    const command = await api.guidance?.();
+    if (resume(s, command)) await api.save();
+    else if (s.finished && !command) return;
   }
   if (!s.board) await api.board();
-  let outcome = s.paused?'paused':c.action;
+  let outcome = s.paused ? 'paused' : c.action;
   try {
-  if (!s.paused && c.action === 'fix' && !s.needs?.length) {
-    const parent = await api.related();
-    if (parent) {
-      s.related = parent.board;
-      outcome = 'related';
-      if (parent.resolved && parent.merge && parent.release) {
-        const replay = await api.replayDuplicate(parent);
-        outcome = replay === false ? 'gamma replay failed' : 'awaiting gamma replay';
-        const proof = { revision: parent.merge, replay, release: parent.release };
-        s.binding.pr = parent.binding.pr;
-        if (replay && (await api.resolveDuplicate(proof))) {
-          Object.assign(s, {
-            resolved: true,
-            done: true,
-            merge: parent.merge,
-            replay,
-            release: parent.release,
-          });
-          outcome = 'verified duplicate';
+    if (!s.paused && c.action === 'fix' && !s.needs?.length) {
+      const parent = await api.related();
+      if (parent) {
+        s.related = parent.board;
+        outcome = 'related';
+        if (parent.resolved && parent.merge && parent.release) {
+          const replay = await api.replayDuplicate(parent);
+          outcome = replay === false ? 'gamma replay failed' : 'awaiting gamma replay';
+          const proof = { revision: parent.merge, replay, release: parent.release };
+          s.binding.pr = parent.binding.pr;
+          if (replay && (await api.resolveDuplicate(proof))) {
+            Object.assign(s, {
+              resolved: true,
+              done: true,
+              merge: parent.merge,
+              replay,
+              release: parent.release,
+            });
+            outcome = 'verified duplicate';
+          }
+        }
+      } else {
+        // Recovery may promote a report after an earlier investigation ended
+        // without a fix. Its new investigation then owns its own links.
+        delete s.related;
+        const io = await api.adapters();
+        if (s.prepared && s.head === s.prepared.from && (await io.snapshot()).pr.head.sha === s.prepared.to) {
+          s.head = s.prepared.to;
+          if (s.prepared.base) s.binding.base = s.prepared.base;
+          delete s.proof;
+        }
+        const ready = s.resolved ? true : await io.baseline();
+        outcome = ready === null ? 'reproducing in gamma' : ready ? await route(c, s, io) : 'baseline failed';
+        const failed = {
+          'candidate failed': 'candidate',
+          'regression unproven': 'reproduction',
+          unconfirmed: 'draft',
+          'baseline failed': 'baseline',
+          'gamma replay failed': 'verification',
+          'validation failed': 'validation',
+          'regression verification failed': 'validation',
+          'manual revision needed': 'revision',
+        }[outcome];
+        if (failed) {
+          const reason = (await io.failureKind?.(failed)) ?? failed;
+          outcome = await recover(s, reason, io);
         }
       }
-    } else {
-      // Recovery may promote a report after an earlier investigation ended
-      // without a fix. Its new investigation then owns its own links.
-      delete s.related;
-      const io = await api.adapters();
-      if (s.prepared && s.head === s.prepared.from && (await io.snapshot()).pr.head.sha === s.prepared.to) {
-        s.head = s.prepared.to;
-        if (s.prepared.base) s.binding.base = s.prepared.base;
-        delete s.proof;
-      }
-      const ready = s.resolved ? true : await io.baseline();
-      outcome = ready === null ? 'reproducing in gamma' : ready ? await route(c, s, io) : 'baseline failed';
-      const failed = {
-        'candidate failed':'candidate','regression unproven':'reproduction','unconfirmed':'draft',
-        'baseline failed':'baseline','gamma replay failed':'verification','validation failed':'validation',
-        'regression verification failed':'validation','manual revision needed':'revision',
-      }[outcome];
-      if(failed) {
-        const reason=await io.failureKind?.(failed) ?? failed;
-        outcome=await recover(s,reason,io);
-      }
     }
-  }
-  if (s.related && outcome==='gamma replay failed') outcome=pause(s,'verification');
+    if (s.related && outcome === 'gamma replay failed') outcome = pause(s, 'verification');
   } catch (error) {
     if (s.resolved) throw error;
-    if (error instanceof Budget) outcome=pause(s,'budget');
-    else if (/ status (408|429|5\d\d)\b/.test(error.message) || ['TimeoutError','AbortError'].includes(error.name) ||
-        ['ECONNRESET','ETIMEDOUT','EAI_AGAIN'].includes(error.cause?.code)) {
-      outcome=await recover(s,'infrastructure',{save:api.save,classify:api.classify});
+    if (error instanceof Budget) outcome = pause(s, 'budget');
+    else if (
+      / status (408|429|5\d\d)\b/.test(error.message) ||
+      ['TimeoutError', 'AbortError'].includes(error.name) ||
+      ['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN'].includes(error.cause?.code)
+    ) {
+      outcome = await recover(s, 'infrastructure', { save: api.save, classify: api.classify });
     } else throw error;
   }
   if (s.needs?.length) {
     c.scope = s.needs.join(', ');
     outcome = 'handoff';
   }
-  if (s.investigation && outcome!==s.last && !s.paused)
-    note(s,'phase',{code:outcome.replaceAll(' ','_').toLowerCase()});
+  if (s.investigation && outcome !== s.last && !s.paused)
+    note(s, 'phase', { code: outcome.replaceAll(' ', '_').toLowerCase() });
   s.last = outcome;
   await api.save();
   if (!s.resolved && !(await api.reflect())) s.last = 'superseded';
   await api.board();
-  if(s.last==='paused') {
-    s.finished=true;
+  if (s.last === 'paused') {
+    s.finished = true;
     await api.save();
     return;
   }

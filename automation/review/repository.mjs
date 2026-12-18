@@ -6,8 +6,8 @@ import { external } from './revision.mjs';
 
 export async function mainRevision(gh) {
   const ref = await gh('git/ref/heads/main');
-  if (ref?.ref !== 'refs/heads/main' || ref.object?.type !== 'commit' ||
-      !/^[a-f0-9]{40}$/.test(ref.object.sha)) throw Error('Invalid main reference');
+  if (ref?.ref !== 'refs/heads/main' || ref.object?.type !== 'commit' || !/^[a-f0-9]{40}$/.test(ref.object.sha))
+    throw Error('Invalid main reference');
   return ref.object.sha;
 }
 
@@ -16,8 +16,8 @@ export async function reviewSnapshot(gh, binding) {
   const [pr, reviews] = await Promise.all([gh(pull), gh(pull + '/reviews?per_page=100')]);
   // GitHub can keep the PR's opening base long after main advances. Compare
   // the live target with the validated base, keeping the reviewed head intact.
-  if (pr.state !== 'open' || pr.merged || pr.base?.ref !== 'main' ||
-      pr.base.repo?.id !== binding.repo) return { pr, reviews };
+  if (pr.state !== 'open' || pr.merged || pr.base?.ref !== 'main' || pr.base.repo?.id !== binding.repo)
+    return { pr, reviews };
   const sha = await mainRevision(gh);
   return { pr: { ...pr, base: { ...pr.base, sha } }, reviews };
 }
@@ -36,7 +36,7 @@ export function repository(gh, azure, s, save, live) {
     // Reapply only the already-reviewed file delta. Never resolve a conflict or
     // update main here. The resulting branch head requires fresh proof and approval.
     async refresh(head, base) {
-      if (!/^codex\/mr-feedback-[a-f0-9]{20}(-retry-[12])?$/.test(b.branch)) return;
+      if (!/^codex\/mr-feedback-[a-f0-9]{20}(-retry-[1-9][0-9]?)?$/.test(b.branch)) return;
       const trees = await Promise.all(
         [b.base, head, base].map((sha) => gh('git/trees/' + sha + '?recursive=1')),
       );
@@ -51,11 +51,12 @@ export function repository(gh, azure, s, save, live) {
       for (const path of new Set([...old.keys(), ...proposal.keys()])) {
         const file = proposal.get(path);
         if (same(file, old.get(path))) continue;
-        if (file?.mode !== '100644' || file.type !== 'blob' || !same(old.get(path), current.get(path)))
-          return;
+        if (file?.mode !== '100644' || file.type !== 'blob' || !same(old.get(path), current.get(path))) return;
         if (
           path !== test &&
-          (!old.has(path) || !sources(b.scenario, s.report.diagnosis?.focus).includes(path) || !editable.includes(path))
+          (!old.has(path) ||
+            !sources(b.scenario, s.report.diagnosis?.focus).includes(path) ||
+            !editable.includes(path))
         )
           return;
         tree.push({ path, mode: '100644', type: 'blob', sha: file.sha });
@@ -99,14 +100,17 @@ export function repository(gh, azure, s, save, live) {
             .join('\n')
             .slice(0, 800);
         }
-        const deep=beginDraft(s);
-        const j=s.investigation;
+        const deep = beginDraft(s);
+        const j = s.investigation;
         await save();
         // Only this explicit projection is visible to the code model.
         const evidence = {
           scenario: c.scenario,
           guidance: j.guidance,
-          failureHistory: j.history.filter(h=>h.event==='failure').slice(-6).map(({outcome,code})=>({outcome,code})),
+          failureHistory: j.history
+            .filter((h) => h.event === 'failure')
+            .slice(-6)
+            .map(({ outcome, code }) => ({ outcome, code })),
           finding: c.finding,
           symptom: c.symptom,
           reproduce: c.repro,
@@ -116,8 +120,9 @@ export function repository(gh, azure, s, save, live) {
           regression,
           ...(s.failed && {
             failedAttempt: changes,
-            diagnosis: !s.original ? 'The regression failed to demonstrate the defect. Rebuild the assertion using the same verified synthetic replay. Never change its expected behavior.' :
-              'The original fails the immutable regression. The last candidate failed verification. Trace the failing input through each conditional in the ORIGINAL files. Replace the actual failing logic in those files. Do not repeat the failed edit.',
+            diagnosis: !s.original
+              ? 'The regression failed to demonstrate the defect. Rebuild the assertion using the same verified synthetic replay. Never change its expected behavior.'
+              : 'The original fails the immutable regression. The last candidate failed verification. Trace the failing input through each conditional in the ORIGINAL files. Replace the actual failing logic in those files. Do not repeat the failed edit.',
           }),
           ...(c.journey === 'both_please' && {
             constraint:
@@ -128,19 +133,33 @@ export function repository(gh, azure, s, save, live) {
               ? Object.fromEntries(Object.entries(files).filter(([path]) => path.endsWith('/discover.ts')))
               : files,
         };
-        const answer=await suggest(azure,evidence,false,deep);
+        const answer = await suggest(azure, evidence, false, deep);
         if (Array.isArray(answer?.needs) && answer.needs.length) {
-          s.needs=external(answer.needs); return;
+          s.needs = external(answer.needs);
+          return;
         }
         let patch;
         try {
           // A confirmed assertion is immutable even when Sol escalates to Astra.
-          patch=buildCandidate({ ...c,deep: deep && !regression }, evidence.files, { ...answer,test: regression ?? answer.test });
-        } catch { note(s,'rejected',{code:'invalid_patch'}); return; }
-        const edits=Object.keys(patch).sort().filter(p=>!p.includes('/__tests__/')).map(p=>[p,patch[p]]);
-        const signature=createHash('sha256').update(JSON.stringify(edits)).digest('hex');
-        if(j.patches.includes(signature) || (failed && Object.keys(files).every(p=>(patch[p]??files[p])===failed[p]))) {
-          note(s,'rejected',{code:'duplicate_patch'}); return;
+          patch = buildCandidate({ ...c, deep: deep && !regression }, evidence.files, {
+            ...answer,
+            test: regression ?? answer.test,
+          });
+        } catch {
+          note(s, 'rejected', { code: 'invalid_patch' });
+          return;
+        }
+        const edits = Object.keys(patch)
+          .sort()
+          .filter((p) => !p.includes('/__tests__/'))
+          .map((p) => [p, patch[p]]);
+        const signature = createHash('sha256').update(JSON.stringify(edits)).digest('hex');
+        if (
+          j.patches.includes(signature) ||
+          (failed && Object.keys(files).every((p) => (patch[p] ?? files[p]) === failed[p]))
+        ) {
+          note(s, 'rejected', { code: 'duplicate_patch' });
+          return;
         }
         if (!(await live())) return;
         s.proposal = await commit(
@@ -150,7 +169,7 @@ export function repository(gh, azure, s, save, live) {
           'Address Mr OneHook ' + c.scenario + ' regression with synthetic coverage',
         );
         j.patches.push(signature);
-        note(s,'proposed',{head:s.proposal,model:deep?'astra':'sol'});
+        note(s, 'proposed', { head: s.proposal, model: deep ? 'astra' : 'sol' });
         await save();
       }
       const refs = await gh('git/matching-refs/heads/' + b.branch);
