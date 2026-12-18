@@ -5,6 +5,8 @@ import { decide, latestReviews } from './policy.mjs';
 export async function reconcile(io, state) {
   if (state.done) return 'complete';
   const { pr, reviews } = await io.snapshot();
+  // A successful merge can advance main before the pull request read model catches up.
+  if (state.merge && pr.state === 'open' && !pr.merged) return 'waiting for merge event';
   const b = { ...io.binding, head: state.head };
   const decision = decide(b, pr, reviews);
   if (
@@ -47,7 +49,6 @@ export async function reconcile(io, state) {
     const green = await io.validated(state.head);
     if (!green) return state.validationStatus ?? 'validation pending';
     if (decision === 'waiting') return decision;
-    if (state.merge) return 'waiting for merge event';
     if (io.intakeReady && !(await io.intakeReady(b.base))) return 'waiting for feedback intake on main';
     const current = await io.snapshot();
     if (decide(b, current.pr, current.reviews) !== 'approved') return 'review changed';

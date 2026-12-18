@@ -163,3 +163,49 @@ test('refresh reuses identical file blobs only and refuses any overlap or branch
   assert.equal(writes, 3);
   assert.deepEqual(s.prepared, { from: head, to: next, base });
 });
+
+test('stale PR base metadata cannot send an approved head to the wrong intake revision', async () => {
+  const { reviewSnapshot } = await import('../repository.mjs');
+  const latest = 'd'.repeat(40);
+  const reviews = [{ ...correction, state: 'APPROVED' }];
+  const gh = async (path) => {
+    if (path === 'pulls/1') return pr;
+    if (path === 'pulls/1/reviews?per_page=100') return reviews;
+    assert.equal(path, 'git/ref/heads/main');
+    return { ref: 'refs/heads/main', object: { type: 'commit', sha: latest } };
+  };
+  const io = {
+    binding: { ...binding }, snapshot: () => reviewSnapshot(gh, binding),
+    refresh: async (approvedHead, target) => {
+      assert.equal(approvedHead, head);
+      assert.equal(target, latest);
+      return next;
+    },
+    validated: () => assert.fail('the old validation must not authorize a stale merge'),
+    save: async () => {},
+  };
+  const state = { head, proof: 64 };
+  assert.equal(await reconcile(io, state), 'revision posted');
+  assert.equal(state.head, next);
+  assert.equal(state.proof, undefined);
+  assert.equal(io.binding.base, latest);
+  assert.equal(pr.base.sha, binding.base);
+  assert.equal(await reconcile(io, { head, merge: latest }), 'waiting for merge event');
+});
+
+test('live base verification fails closed on an invalid ref and preserves historical merge evidence', async () => {
+  const { reviewSnapshot } = await import('../repository.mjs');
+  const lookup = (pull, ref) => async path => {
+    if (path === 'pulls/1') return pull;
+    if (path.startsWith('pulls/1/reviews')) return [];
+    if (!ref) assert.fail('unexpected branch lookup');
+    return ref;
+  };
+  for (const ref of [
+    { ref: 'refs/heads/other', object: { type: 'commit', sha: next } },
+    { ref: 'refs/heads/main', object: { type: 'blob', sha: next } },
+    { ref: 'refs/heads/main', object: { type: 'commit', sha: 'short' } },
+  ]) await assert.rejects(reviewSnapshot(lookup(pr, ref), binding), /Invalid main reference/);
+  const merged = { ...pr, state: 'closed', merged: true, merge_commit_sha: next };
+  assert.deepEqual((await reviewSnapshot(lookup(merged), binding)).pr, merged);
+});
