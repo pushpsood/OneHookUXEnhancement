@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { acceptDiagnosis, resumeInterrupted } from './diagnosis.mjs';
 import { app } from '@azure/functions';
 import { timingSafeEqual, createHash } from 'node:crypto';
 import { controls, classify } from './investigation.mjs';
@@ -21,6 +23,9 @@ import { validSignature } from './policy.mjs';
 import { isRef } from './cases.mjs';
 import { initial, links, advance, reopenEvidence } from './engine.mjs';
 
+// The optional data file is added only by a gamma deployment operator.
+const instruction = new URL('./operator.json', import.meta.url);
+const permit = existsSync(instruction) ? JSON.parse(readFileSync(instruction, 'utf8')) : undefined;
 const response = (status) => ({ status });
 const same = (a, b) =>
   !!a && Buffer.byteLength(a) === Buffer.byteLength(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b));
@@ -93,7 +98,10 @@ app.http('azureBuild', {
     if (!req.headers.has('authorization')) return response(403);
     const cfg = await config();
     if (
-      !same(req.headers.get('authorization'), 'Basic ' + Buffer.from('onehook:' + cfg.azure).toString('base64'))
+      !same(
+        req.headers.get('authorization'),
+        'Basic ' + Buffer.from('onehook:' + cfg.azure).toString('base64'),
+      )
     )
       return response(403);
     const event = await req.json();
@@ -305,6 +313,16 @@ app.storageQueue('processReview', {
           s.event = event.kind;
           delete s.failure;
           delete s.denied;
+          if (
+            event.kind === 'reconcile' &&
+            permit?.key === key &&
+            (await (s.developerDiagnosis ? resumeInterrupted : acceptDiagnosis)(s, permit, {
+              latest: async (ref) => (await readCase(ref))?.c,
+              confirm: inspectReplay,
+              live: current,
+            }))
+          )
+            await save();
           await advance(s, {
             save,
             valid,

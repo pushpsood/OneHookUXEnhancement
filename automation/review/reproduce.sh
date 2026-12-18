@@ -38,6 +38,16 @@ for sha in "$BEFORE" "$AFTER"; do
   cd "$root/$sha/backend"
   env -i PATH="$PATH" HOME="$root" npm ci --ignore-scripts --no-audit --no-fund >"$root/install.log" 2>&1
   env -i PATH="$PATH" HOME="$root" node node_modules/typescript/bin/tsc >"$root/compile.log" 2>&1 || { echo "Type check failed"; exit 1; }
+  # Date routing and outing tests use the same offline SQLite snapshot as
+  # the service. Build it once from the base, never from the proposed edit.
+  if [[ -f scripts/index-geography.mjs && -f data/geography.tsv.gz ]]; then
+    if [[ $sha == "$BEFORE" ]]; then
+      env -i PATH="$PATH" HOME="$root" timeout 120s node scripts/index-geography.mjs >"$root/index.log" 2>&1 || { echo "Offline geography index failed"; exit 1; }
+    else
+      mkdir -p dist/data
+      cp "$root/$BEFORE/backend/dist/data/geography.db" dist/data/geography.db
+    fi
+  fi
   result=0
   env -i PATH="$PATH" HOME="$root" timeout 40s node --test --test-reporter=tap "dist/__tests__/$testfile" >"$root/result" 2>&1 || result=$?
   grep -qx '# tests 1' "$root/result"

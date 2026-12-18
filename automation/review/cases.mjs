@@ -91,7 +91,12 @@ export function approvedDiagnosis(plan) {
     !plan.checks.every((x) => checks.includes(x))
   )
     return;
-  const safe = { depth: plan.depth, cause: plan.cause, module: plan.module, checks: [...new Set(plan.checks)] };
+  const safe = {
+    depth: plan.depth,
+    cause: plan.cause,
+    module: plan.module,
+    checks: [...new Set(plan.checks)],
+  };
   // Previously issued reports have neither a timeline nor a focus.
   if (plan.timeline === undefined && plan.focus === undefined)
     return Object.values(scopes).flat().includes(plan.module) ? safe : undefined;
@@ -180,7 +185,9 @@ export function readReport(ref, data) {
     ].includes(symptom);
   const action = outside
     ? 'handoff'
-    : owned && planned?.action === 'fix' && (!planned.diagnosis || (diagnosis && diagnosis.cause !== 'unknown'))
+    : owned &&
+        planned?.action === 'fix' &&
+        (!planned.diagnosis || (diagnosis && diagnosis.cause !== 'unknown'))
       ? 'fix'
       : 'investigate';
   const selection = scenario === 'discover' && symptom === 'both_please';
@@ -236,7 +243,8 @@ export function readReport(ref, data) {
   }
   if (parts.includes('admin'))
     checks.push('Verify the gamma Admin view with the intended role and a synthetic ticket.');
-  if (parts.includes('infra')) checks.push('Check gamma service health, release timing and dependency errors.');
+  if (parts.includes('infra'))
+    checks.push('Check gamma service health, release timing and dependency errors.');
   const repro = [flow, ...checks].join(' ');
   const key = hash(JSON.stringify([ref, t.at, data.fingerprint]));
   const group = hash(JSON.stringify([scenario, finding, symptom, scope, t.scope, planned?.signature ?? key]));
@@ -291,6 +299,14 @@ export function ticketUpdate(data, c, s) {
     ...(s.related && { related: s.related }),
     ...(s.binding?.pr && { pr: s.binding.pr }),
   };
+  if (s.developerDiagnosis) {
+    const previous = engineering.diagnosis;
+    const { constraints, ...safe } = c.diagnosis;
+    engineering.action = 'fix';
+    engineering.symptom = c.symptom;
+    engineering.diagnosis = { ...safe, ...(previous?.slots && { slots: previous.slots }) };
+    delete engineering.replayOnly;
+  }
   return {
     ...data,
     ticket: {
@@ -298,6 +314,7 @@ export function ticketUpdate(data, c, s) {
       engineering,
       review,
       reproduce: c.repro,
+      ...(s.developerDiagnosis && { prompt: c.expected }),
       ...(c.replayOnly && {
         prompt:
           'Replay only. The cause is uncertain. Check the expected behavior in gamma. A developer must diagnose any confirmed failure. This investigation cannot create a code change.',
