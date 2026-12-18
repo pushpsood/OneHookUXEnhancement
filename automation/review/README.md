@@ -75,3 +75,35 @@ A stopped investigation stays open. The worker updates the existing Azure Boards
 4. Deploy the intake ZIP from a passing trusted build and the [review package](package.sh) to their respective gamma Functions. Verify `GET /api/review/status?probe=board` with a Function key. It validates without creating an issue. The authenticated status route supports pagination and an optional case key. A POST with a case key requests reconciliation after a failure. It cannot create a ticket or supply instructions. Inspect both poison queues and resolve permission or configuration issues before replay.
 5. Run `npm ci --ignore-scripts && npm test` here. The authenticated read-only status probe `?probe=replay&run=<id>` checks a completed replay through the managed identity. It neither schedules a job nor grants resolution.
 6. The old client template and build caches are retained for separate mobile testing. The Mac is disabled in Azure pool 11 and no feedback job targets that pool. Pipeline 3 is a hosted Linux job. It accepts only data for a specific rating version, phase and revision.
+
+## Review lifecycle in gamma
+
+The GitHub webhook delivers pull requests, reviews, inline comments, conversation comments, check runs, pushes and branch deletions. The signature and repository are checked before enqueueing a case reference. The worker reads GitHub again under the case lease. A five-minute Azure timer pages through due cases to recover missed events. Closed or abandoned PRs are checked hourly and completed cases are checked every six hours for reversions. A push to main also wakes tracked cases. Missing events cannot grant approval.
+
+Only allowlisted humans on the bound bot PR can issue commands. Use a new comment for each command. An edit cannot lift a hold or start a code change. A comment, model classification or build result never counts as a review.
+
+| Comment | Effect |
+| --- | --- |
+| /explain | Explain the synthetic scenario, proof and checks |
+| /pause | Hold the merge until a reviewer resumes it |
+| /resume | Release a reviewer hold and require a fresh approval |
+| /revise followed by a change | Request a scoped edit with the original assertion and new proof |
+| /retest or /retry | Repeat the applicable check within the existing budget |
+| /abandon followed by a reason | Close the PR, link the reason and leave the ticket open |
+| /reopen | Reopen the paired PR if its branch is intact and request a fresh review |
+
+Questions about behavior can use the public implementation diff for the bound head. Replies fall back to the synthetic scenario and build evidence if the model cannot ground its answer in an allowed file. Optional suggestions stay advisory. Ambiguous requests can pause the merge for clarification. Azure OpenAI can classify free text but cannot approve work or lift a hold. Bot replies carry a deduplication marker. Private chat text never belongs in public comments. Report out-of-scope client, data or service work in the developer queue.
+
+The worker rechecks the approved head before waiting for the owner. An owner merge must have a matching human approval submitted before the merge, successful proof and validation and the reviewed change. Source changes outside the proposal, missing evidence, failed deployments and changed branches keep the ticket open. A reviewer can correct the issue and request another check. A missing review or stalled check generates a reminder after 24 hours. Terminal investigation limits still require developer intervention.
+
+A successful ticket-specific replay against the actual deployed gamma revision is mandatory. Once OneHook Admin, Azure Boards and the resolution email are confirmed, cleanup checks the PR, evidence, branch ownership and open dependents again. It deletes only the merged branch using the exact old Git object ID. Changed refs, unmerged attempts and pinned harnesses are preserved. Reconciliation compares the affected source files against their pre-fix blobs. An exact restoration reopens the ticket for developer investigation with the original proof intact. Partial rewrites require human diagnosis.
+
+### Operator verification
+
+The authenticated status endpoint accepts a POST with probe=exercise to enqueue an isolated drill. Fetch the result with a GET using probe=exercise and the returned run. The drill calls the same state machine with simulated effects. It has no credentials or live case access. A GET with probe=audit and a completed case key independently checks real GitHub and Azure evidence without writing to them. The admin-only draft route accepts no caller-supplied source. It can publish only the deployed, successful pipeline 4 package on an automation-only feedback branch for human review.
+
+### Reviewing changes to the worker
+
+A worker release PR has no member ticket. On an open bot-authored PR for the deployed automation package, an authorized reviewer can ask how a change was tested in a conversation or inline comment. The worker checks the current head, branch, repository, changed paths and successful pipeline 4 run. It cites passing tests from the public file and the verified test summary. If an older comment refers to a file that has changed, ask on the current revision. The original GitHub delivery can be redelivered after deployment if it arrived before the handler was available.
+
+These questions use a separate receipt for each comment. They cannot create a ticket, grant approval, change code, merge, deploy or trigger branch cleanup. The worker release still requires human review and a separate merge. A ticket-specific gamma replay belongs to a feedback fix.

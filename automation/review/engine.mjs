@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Budget, pause, recover, resume, note } from './investigation.mjs';
+import { screen } from './workflow.mjs';
+import { watched } from './lifecycle.mjs';
 import { route } from './cases.mjs';
 
 // One case per rating version, independent of PR numbers and branch names.
@@ -27,6 +29,7 @@ export function links(s) {
   if (s.related) return s.replayJob?.run ? ['run-' + s.replayJob.run] : [];
   const values = [
     s.binding.pr && 'pr-' + s.binding.pr,
+    s.binding.pr && s.binding.branch && 'branch-' + s.binding.branch.slice(6),
     s.head && 'sha-' + s.head,
     s.merge && 'sha-' + s.merge,
     ...[s.proofRun, s.validationRun, s.baselineJob?.run, s.replayJob?.run]
@@ -59,6 +62,11 @@ export function reopenEvidence(s, latest) {
 
 export async function advance(s, api) {
   const c = s.report;
+  if (s.reverted || s.done) return;
+  if (watched(s) && s.finished && !s.paused && ['closed', 'blocked'].includes(s.last)) {
+    s.finished = false;
+    s.needsReview = true;
+  }
   if (
     s.finished &&
     !['unconfirmed', 'paused', 'gamma replay failed', 'manual revision needed'].includes(s.last)
@@ -75,7 +83,13 @@ export async function advance(s, api) {
   if (s.paused) {
     const command = await api.guidance?.();
     if (resume(s, command)) await api.save();
-    else if (s.finished && !command) return;
+    else if (s.finished && !command) {
+      if (!watched(s)) return;
+      const io = await api.adapters();
+      await screen(io, s, await io.snapshot(), true);
+      await api.save();
+      if (s.paused) return;
+    }
   }
   if (!s.board) await api.board();
   let outcome = s.paused ? 'paused' : c.action;
@@ -96,6 +110,7 @@ export async function advance(s, api) {
           outcome = replay === false ? 'gamma replay failed' : 'awaiting gamma replay';
           const proof = { revision: parent.merge, replay, release: parent.release };
           s.binding.pr = parent.binding.pr;
+          s.binding.base = parent.binding.base;
           if (replay && (await api.resolveDuplicate(proof))) {
             Object.assign(s, {
               resolved: true,
@@ -112,7 +127,13 @@ export async function advance(s, api) {
         // without a fix. Its new investigation then owns its own links.
         delete s.related;
         const io = await api.adapters();
-        if (s.prepared && s.head === s.prepared.from && (await io.snapshot()).pr.head.sha === s.prepared.to) {
+        if (
+          !s.resolved &&
+          s.prepared &&
+          s.head === s.prepared.from &&
+          (await io.snapshot()).pr.head.sha === s.prepared.to
+        ) {
+          delete s.pendingComments;
           s.head = s.prepared.to;
           if (s.prepared.base) s.binding.base = s.prepared.base;
           delete s.proof;
@@ -153,6 +174,35 @@ export async function advance(s, api) {
   }
   if (s.investigation && outcome !== s.last && !s.paused)
     note(s, 'phase', { code: outcome.replaceAll(' ', '_').toLowerCase() });
+  if (watched(s) && !s.resolved) {
+    if (s.last !== outcome || !s.phaseSince || s.phaseHead !== s.head) {
+      s.phaseSince = Date.now();
+      s.phaseHead = s.head;
+      delete s.reminder;
+    }
+    const urgent = [
+      'manual merge needs investigation',
+      'merge evidence missing',
+      'branch changed',
+      'branch deleted',
+      'merge conflict',
+      'gamma deployment failed',
+      'gamma revision changed',
+      'merge changed',
+      'PR identity changed',
+    ].includes(outcome);
+    const stale =
+      [
+        'waiting',
+        'waiting for review',
+        'validation pending',
+        'awaiting gamma replay',
+        'awaiting gamma verification',
+        'repository checks blocked',
+        'draft',
+      ].includes(outcome) && Date.now() - s.phaseSince >= 86400000;
+    if (urgent || stale) s.reminder ??= { operation: randomUUID(), tries: 0 };
+  }
   s.last = outcome;
   await api.save();
   if (!s.resolved && !(await api.reflect())) s.last = 'superseded';
