@@ -12,6 +12,15 @@ parameters:
   - name: after
     type: string
     default: none
+  - name: ticket
+    type: string
+    default: none
+  - name: script
+    type: string
+    default: none
+  - name: digest
+    type: string
+    default: none
 pool:
   vmImage: ubuntu-24.04
 steps:
@@ -32,6 +41,17 @@ steps:
       env:
         BEFORE: ${{ parameters.before }}
         AFTER: ${{ parameters.after }}
+        TICKET: ${{ parameters.ticket }}
       displayName: Prove regression before and after the proposed edit
+    - bash: |
+        set -euo pipefail
+        cd "$(Agent.TempDirectory)/feedback-proof/$AFTER/backend"
+        node "$(Build.SourcesDirectory)/automation/review/candidate-replay.mjs"
+      env:
+        TICKET: ${{ parameters.ticket }}
+        SCRIPT: ${{ parameters.script }}
+        DIGEST: ${{ parameters.digest }}
+        AFTER: ${{ parameters.after }}
+      displayName: Replay ticket conversation against candidate API
   - publish: $(Build.ArtifactStagingDirectory)
     artifact: gamma-review
