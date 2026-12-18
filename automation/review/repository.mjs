@@ -2,6 +2,24 @@ import { buildCandidate, commit, inspectSource, politeTest, sources, suggest } f
 import { editable } from './policy.mjs';
 import { external } from './revision.mjs';
 
+export async function mainRevision(gh) {
+  const ref = await gh('git/ref/heads/main');
+  if (ref?.ref !== 'refs/heads/main' || ref.object?.type !== 'commit' ||
+      !/^[a-f0-9]{40}$/.test(ref.object.sha)) throw Error('Invalid main reference');
+  return ref.object.sha;
+}
+
+export async function reviewSnapshot(gh, binding) {
+  const pull = 'pulls/' + binding.pr;
+  const [pr, reviews] = await Promise.all([gh(pull), gh(pull + '/reviews?per_page=100')]);
+  // GitHub can keep the PR's opening base long after main advances. Compare
+  // the live target with the validated base, keeping the reviewed head intact.
+  if (pr.state !== 'open' || pr.merged || pr.base?.ref !== 'main' ||
+      pr.base.repo?.id !== binding.repo) return { pr, reviews };
+  const sha = await mainRevision(gh);
+  return { pr: { ...pr, base: { ...pr.base, sha } }, reviews };
+}
+
 export function repository(gh, azure, s, save, live) {
   const b = s.binding;
   return {

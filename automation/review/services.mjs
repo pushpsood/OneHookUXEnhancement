@@ -4,7 +4,7 @@ import { BlockBlobClient, ContainerClient } from '@azure/storage-blob';
 import { QueueClient } from '@azure/storage-queue';
 import { checksOK, deniedOperation } from './policy.mjs';
 import { boards } from './board.mjs';
-import { repository } from './repository.mjs';
+import { mainRevision, repository, reviewSnapshot } from './repository.mjs';
 import { readReport, ticketUpdate, isRef } from './cases.mjs';
 import { revise } from './revision.mjs';
 import { decode } from './api-replay.mjs';
@@ -289,11 +289,7 @@ export async function adapters(cfg, s, save) {
   const c = s.report;
   const gh = await github({ ...cfg, binding }, cfg.enable);
   const live = async () => (await readCase(c.ref))?.c?.key === c.key;
-  const snapshot = async () => {
-    const pull = 'pulls/' + binding.pr;
-    const [pr, reviews] = await Promise.all([gh(pull), gh(pull + '/reviews?per_page=100')]);
-    return { pr, reviews };
-  };
+  const snapshot = () => reviewSnapshot(gh, binding);
   const prove = async (sha) => {
     const list = await runs(4, pins.proof);
     const run = list.find(
@@ -384,7 +380,7 @@ export async function adapters(cfg, s, save) {
       return ok;
     },
     async merge(sha) {
-      if (!(await live()) || (await gh('commits/main')).sha !== binding.base) throw Error('Stale merge');
+      if (!(await live()) || (await mainRevision(gh)) !== binding.base) throw Error('Stale merge');
       const result = await gh('pulls/' + binding.pr + '/merge', 'PUT', { sha, merge_method: 'merge' });
       if (!result.merged) throw Error('Merge refused');
       return result.sha;
