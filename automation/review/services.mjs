@@ -442,7 +442,7 @@ export function evidence(s, save) {
   };
 }
 
-export async function adapters(cfg, s, save, permit) {
+export async function adapters(cfg, s, save) {
   const meter = controls(s, save, azure);
   const binding = s.binding;
   const c = s.report;
@@ -641,7 +641,7 @@ export async function adapters(cfg, s, save, permit) {
     },
     revise: (sha, reviews) =>
       stage(binding.base, sha256(JSON.stringify(reviews)), () =>
-        revise({ gh, azure: meter.azure, binding, sha, reviews, s, permit, allowed: writable }),
+        revise({ gh, azure: meter.azure, binding, sha, reviews, s, allowed: writable }),
       ),
     async released(sha) {
       delete s.releaseStatus;

@@ -359,7 +359,9 @@ export function boardFields(c, s) {
         s.abandoned.comment.slice(6) +
         '">Reviewer reason</a>. '
       : '') +
-    build('Regression', s.proof ?? s.proofRun) +
+    (s.candidateJob?.run === s.proofRun && s.proofRun
+      ? build('Regression and candidate API replay', s.proofRun)
+      : build('Regression', s.proof ?? s.proofRun)) +
     build('Validation', s.validationRun) +
     build('Gamma', s.release) +
     build('API reproduction', s.baseline?.run ?? s.baselineJob?.run) +

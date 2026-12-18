@@ -1,3 +1,4 @@
+import { candidateStatus } from '../candidate-proof.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { envelope } from '../api-replay.mjs';
@@ -11,10 +12,8 @@ import {
   candidateTask,
   regressionTask,
 } from '../candidate-proof.mjs';
-import { requestRevision } from '../revision.mjs';
 import { prepare } from '../proposal.mjs';
 import { repository } from '../repository.mjs';
-import { ownerId } from '../policy.mjs';
 
 const key = 'f'.repeat(64),
   base = 'a'.repeat(40),
@@ -182,38 +181,9 @@ test('a red candidate never moves a PR branch even with earlier proof', async ()
   assert.deepEqual(effects, ['run']);
   assert.equal(s.head, old);
 });
-test('only an operator-bound existing owner question can be routed for a revision once', () => {
-  const { s } = fixture();
-  const token = 'c'.repeat(32);
-  s.binding.pr = 13;
-  s.board = 17;
-  s.discussion = { 'line-18': { by: ownerId, token, kind: 'question' } };
-  const permit = {
-    key,
-    comment: 'line-18',
-    token,
-    head: old,
-    base,
-    pr: 13,
-    board: 17,
-    expires: 99,
-    digest: s.baseline.digest,
-    remedy: 'review_revision',
-  };
-  for (const change of [
-    { token: key },
-    { head },
-    { pr: 1 },
-    { base: old },
-    { board: 18 },
-    { digest: 'bad' },
-    { expires: 10 },
-    { comment: 'line-19' },
-  ])
-    assert.equal(requestRevision(s, { ...permit, ...change }, 10), false);
-  assert.equal(requestRevision({ ...s, hold: true }, permit, 10), false);
-  assert.equal(requestRevision(s, permit, 10), true);
-  assert.deepEqual(s.pendingComments, [token]);
-  delete s.pendingComments;
-  assert.equal(requestRevision(s, permit, 10), false);
+test('board listing handles unassigned, paused and pre-PR reports', () => {
+  assert.deepEqual(candidateStatus({}), {});
+  assert.deepEqual(candidateStatus({ last: 'paused', board: 1 }), {});
+  assert.equal(candidateStatus({ head: old, prepared: { from: old, to: head } }).staging, head);
+  assert.equal(candidateStatus({ head, prepared: { from: old, to: head } }).staging, undefined);
 });

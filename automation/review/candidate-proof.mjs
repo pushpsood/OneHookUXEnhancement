@@ -136,3 +136,11 @@ export async function publishRevision(s, base, request, create, io) {
   await io.publish(staged.to);
   return staged.to;
 }
+
+export function candidateStatus(s) {
+  if (!commit(s.head)) return {};
+  return {
+    apiProof: s.candidateProof?.run,
+    staging: s.prepared?.from === s.head ? s.prepared.to : undefined,
+  };
+}
