@@ -1201,7 +1201,7 @@
         },
         "/api/member/product-connection-chat/feedback": {
             "post": {
-                "description": "Rate once. Exact retries are idempotent. There are five minutes for one explanation, plus two minutes once for active typing.\nA rated excerpt can survive chat deletion until review. Never send files or message certificates.",
+                "description": "Rate once. Repeat writes are rejected. There are five minutes for one explanation, plus two minutes once for active typing.\nA rated excerpt can survive chat deletion until review. Never send files or message certificates.",
                 "operationId": "SubmitChatFeedback",
                 "requestBody": {
                     "content": {
@@ -1255,11 +1255,11 @@
                         }
                     },
                     "409": {
-                        "description": "ConflictError 409 response",
+                        "description": "FeedbackConflictError 409 response",
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "$ref": "#/components/schemas/ConflictErrorResponseContent"
+                                    "$ref": "#/components/schemas/FeedbackConflictErrorResponseContent"
                                 }
                             }
                         }
@@ -2271,6 +2271,25 @@
                     "match"
                 ]
             },
+            "FeedbackConflictErrorResponseContent": {
+                "type": "object",
+                "description": "The code distinguishes an immutable vote or note, a closed window, and a refused extension.\nWhen available, render the member's saved selection and deadline without retrying the write.",
+                "properties": {
+                    "error": {
+                        "type": "string"
+                    },
+                    "requestId": {
+                        "type": "string",
+                        "description": "The turn's id, on `ProductConnectionChat` errors."
+                    },
+                    "rating": {
+                        "$ref": "#/components/schemas/ReplyRating"
+                    }
+                },
+                "required": [
+                    "error"
+                ]
+            },
             "FeedbackInvestigation": {
                 "type": "object",
                 "properties": {
@@ -3236,6 +3255,10 @@
                     "extend": {
                         "type": "boolean",
                         "description": "Send true without detail only while editing near expiry. Never transmit a draft."
+                    },
+                    "statusOnly": {
+                        "type": "boolean",
+                        "description": "Read the matching vote without submitting feedback. Omit detail and extend. Returns accepted=false."
                     }
                 },
                 "required": [

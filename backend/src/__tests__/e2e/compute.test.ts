@@ -50,7 +50,9 @@ test('Azurite: extension survives restarts, old delivery cannot claim it and con
     await first.record(user,vote);
     now+=295000;
     const replicas=await Promise.all([create(),create(),create()]);
-    await Promise.all(replicas.map(r=>r.record(user,{...vote,extend:true})));
+    const extensions=await Promise.allSettled(replicas.map(r=>r.record(user,{...vote,extend:true})));
+    assert.equal(extensions.filter(r=>r.status==='fulfilled').length,1);
+    for(const result of extensions) if(result.status==='rejected') assert.equal(result.reason.code,'FEEDBACK_EXTENSION_USED');
     assert.equal(events.length,2);
     let count=0;
     const worker=new FeedbackWorker(new BlobInbox(container), await receiptKey(container,false),

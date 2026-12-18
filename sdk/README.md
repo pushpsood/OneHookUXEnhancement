@@ -445,6 +445,7 @@ When an HTTP proxy or test harness includes `x-amzn-errortype`, Smithy instantia
 | `PaymentDeclinedError` | `402` | `client` | `error`, `requestId` (optional) | Payment provider declined Pro purchase |
 | `ForbiddenError` | `403` | `client` | `error`, `requestId` (optional) | Tier/policy refusal (`PRO_REQUIRED`, `MESSAGE_CONTEXT_NOT_ALLOWED`, etc.) or public `honeypot` |
 | `NotFoundError` | `404` | `client` | `error`, `requestId` (optional) | Missing resource, hidden match, or disabled feature (`ENDPOINT_NOT_FOUND`) |
+| `FeedbackConflictError` | `409` | `client` | `error`, optional `requestId` and `rating` | Immutable feedback or closed window |
 | `ConflictError` | `409` | `client` | `error`, `requestId` (optional) | Pro state conflict or `ATTACHMENT_NOT_READY` |
 | `ChatSessionLimitReachedError` | `409` | `client` | `error`, `maxSessions` (optional), `sessions` (optional), `requestId` (optional) | Concurrent session cap race on `ProductConnectionChat` |
 | `PayloadTooLargeError` | `413` | `client` | `error`, `requestId` (optional) | JSON body over 32 KB or file upload over 5 MiB |
@@ -615,14 +616,14 @@ List open gamma tickets. Supply an opaque revision handle to resolve one. Config
 
 ### `SubmitChatFeedback`
 
-The first choice is final. A member may add one explanation to that choice before the server deadline, five minutes after the first vote. When the editor is active with a recent nonblank edit in the final ten seconds, send the same vote with `extend: true` and omit `detail`. The server accepts this only in the last 30 seconds and adds exactly two minutes to the original deadline once. Use the returned `explainUntil` and `extensionUsed` across devices. Never send drafts. Review waits for the explanation or deadline. A conflicting vote or late explanation returns HTTP 409. An identical retry returns the original acknowledgement. Restore the saved selection from `rating` on the assistant turn. Show the retention notice before rating. A rated excerpt survives chat deletion until review. Never log the token or note.
+The first choice is final. A member may add one explanation to that choice before the server deadline, five minutes after the first vote. When the editor is active with a recent nonblank edit in the final ten seconds, send the same vote with `extend: true` and omit `detail`. The server accepts this only in the last 30 seconds and adds exactly two minutes to the original deadline once. Use the returned `explainUntil` and `extensionUsed` across devices. Never send drafts. Review waits for the explanation or deadline. HTTP 409 returns `FEEDBACK_VOTE_LOCKED` for any second vote, `FEEDBACK_DETAIL_LOCKED` for an existing note, `FEEDBACK_WINDOW_EXPIRED` at or beyond the deadline, `FEEDBACK_EXTENSION_TOO_EARLY` or `FEEDBACK_EXTENSION_USED` for a refused extension, and `FEEDBACK_VOTE_REQUIRED` for a missing vote. Read the current rating from this error or request it with the original choice and `statusOnly: true` without sending a note or extension. Hide editing at expiry even if a request is pending. Restore the saved selection from `rating` on the assistant turn. Show the retention notice before rating. A rated excerpt survives chat deletion until review. Never log the token or note.
 
 - **HTTP:** `POST /api/member/product-connection-chat/feedback` · **Auth:** `cognito` · **Success:** `200`
 - **Command:** `SubmitChatFeedbackCommand`
 - **Aggregated method:** `client.submitChatFeedback(args, options?)`
-- **Input:** `SubmitChatFeedbackCommandInput` (`SubmitChatFeedbackRequest`) — `feedbackToken`, `helpful`, optional `detail`
-- **Output:** `SubmitChatFeedbackCommandOutput` (`SubmitChatFeedbackResponse` & `__MetadataBearer`) — `accepted`
-- **Errors:** `BadRequestError` (`400`), `UnauthorizedError` (`401`), `NotFoundError` (`404`), `PayloadTooLargeError` (`413`), `TooManyRequestsError` (`429`), `InternalServerError` (`500`), `ServiceUnavailableError` (`503`)
+- **Input:** `SubmitChatFeedbackCommandInput` (`SubmitChatFeedbackRequest`) — `feedbackToken`, `helpful`, optional `detail`, `extend`, `statusOnly`
+- **Output:** `SubmitChatFeedbackCommandOutput` (`SubmitChatFeedbackResponse` & `__MetadataBearer`) — `accepted`, `reviewed`, `rating`
+- **Errors:** `FeedbackConflictError` (`409`), `BadRequestError` (`400`), `UnauthorizedError` (`401`), `NotFoundError` (`404`), `PayloadTooLargeError` (`413`), `TooManyRequestsError` (`429`), `InternalServerError` (`500`), `ServiceUnavailableError` (`503`)
 
 ---
 
@@ -1059,6 +1060,7 @@ Empty response object `{}` returned on `204 No Content`.
 | `feedbackToken` | `string` | Yes | Opaque proof from this assistant reply. |
 | `helpful` | `boolean` | Yes | True for thumbs up. |
 | `detail` | `string` | No | Optional note up to 1000 characters. |
+| `statusOnly` | `boolean` | No | Read the vote without writing or scheduling work. |
 | `extend` | `boolean` | No | Request one typing extension without a note. |
 
 #### `ReplyRating`
@@ -1075,9 +1077,9 @@ The optional boolean `extensionUsed` indicates that the original deadline was ex
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `accepted` | `boolean` | Yes | Vote stored. |
+| `accepted` | `boolean` | Yes | Feedback accepted. False for status reads. |
 | `rating` | `ReplyRating` | No | The saved selection and explanation status. |
-| `reviewed` | `boolean` | No | Repeat of an already reviewed vote. |
+| `reviewed` | `boolean` | No | Whether the vote has been reviewed. |
 
 #### `ListChatSessionsResponse`
 

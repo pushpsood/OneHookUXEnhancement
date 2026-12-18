@@ -59,7 +59,7 @@ test('one immutable vote and its optional explanation produce one ticket even on
   assert.match(row().ticket.reproduce, /Hiking.*Don’t save.*Both/);
   assert.match(row().ticket.prompt, /failing regression test.*pull request.*human review.*conversation replay.*gamma/);
   assert.doesNotMatch(JSON.stringify(row()), /private test|forgot hiking|sealed|pending/);
-  await inbox.submit('a', vote);
+  await assert.rejects(inbox.submit('a', vote), {code:'FEEDBACK_VOTE_LOCKED'});
   assert.ok(row().ticket);
   await assert.rejects(inbox.submit('a', { ...vote, helpful: true }), VoteLocked);
   await assert.rejects(inbox.submit('a', { ...vote, detail: 'another note' }), VoteLocked);
@@ -221,16 +221,21 @@ test('restored ratings are private and the original deadline cannot move on a re
   assert.equal((await inbox.ratings('b',['a'])).size,0);
   assert.deepEqual((await inbox.ratings('a',['a'])).get('a'),initial.rating);
   tick(299999);
-  assert.deepEqual(await inbox.record('a',vote),initial);
+  await assert.rejects(inbox.record('a',vote),{code:'FEEDBACK_VOTE_LOCKED',rating:initial.rating});
+  assert.deepEqual(await inbox.record('a',{...vote,statusOnly:true}),initial);
   await assert.rejects(inbox.record('a',{...vote,helpful:true}),VoteLocked);
   tick(1);
-  await assert.rejects(inbox.record('a',{...vote,detail:'expired'}),VoteLocked);
+  for (const request of [{...vote,detail:'expired'}, {...vote,extend:true}]) {
+    await assert.rejects(inbox.record('a',request), {code:'FEEDBACK_WINDOW_EXPIRED',rating:{helpful:false,hasDetail:false}});
+  }
   await inbox.drain();
+  await assert.rejects(inbox.record('a',{...vote,detail:'late'}),{code:'FEEDBACK_WINDOW_EXPIRED'});
+  await assert.rejects(inbox.record('a',vote),{code:'FEEDBACK_VOTE_LOCKED'});
   assert.equal(row().ticket.helpful,false);
   assert.deepEqual((await inbox.ratings('a',['a'])).get('a'),{helpful:false,hasDetail:false});
 });
 
-test('concurrent explanations select one winner and an identical retry is harmless',async()=>{
+test('concurrent explanations select one winner and even an identical note is rejected',async()=>{
   const seen:Evidence[]=[];
   const {inbox,vote,tick}=fixture({review:async event=>{seen.push(event);return 'confusing'}});
   await inbox.submit('a',vote);
@@ -240,7 +245,7 @@ test('concurrent explanations select one winner and an identical retry is harmle
   await inbox.drain();
   assert.equal(seen.length,1);
   assert.equal(seen[0]?.helpful,false);
-  await inbox.submit('a',{...vote,detail:seen[0]?.detail});
+  await assert.rejects(inbox.submit('a',{...vote,detail:seen[0]?.detail}),{code:'FEEDBACK_DETAIL_LOCKED'});
   assert.deepEqual((await inbox.ratings('a',['a'])).get('a'),{helpful:false,hasDetail:true});
   await inbox.drain();
   assert.equal(seen.length,1);

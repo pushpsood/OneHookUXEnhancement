@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { workerRole, httpMode, drainBatches, workers } from '../computeMode';
+import { workerRole, httpMode, externalWorkers, drainBatches, workers } from '../computeMode';
 import { receiveMedia } from '../mediaQueue';
 
 const gamma = {
@@ -21,6 +21,19 @@ test('legacy runs unchanged and isolated workers cannot run HTTP or touch anothe
   }
   assert.throws(()=>workerRole({...gamma, ONEHOOK_COMPUTE_ROLE:'api'}));
   assert.throws(()=>workerRole({...gamma, ONEHOOK_COMPUTE_ROLE:'erasure', ONEHOOK_DATA_API_AWS_ROLE_ARN:''}));
+});
+test('independent gamma cutovers never disable an unrelated embedded consumer',()=>{
+  assert.deepEqual([...externalWorkers({})],[]);
+  assert.deepEqual([...externalWorkers({...gamma,ONEHOOK_COMPUTE_ROLE:'api'})],workers);
+  for (let mask=0;mask<16;mask++) {
+    const selected=workers.filter((_,i)=>mask & (1 << i));
+    assert.deepEqual([...externalWorkers({...gamma,ONEHOOK_EXTERNAL_WORKERS:selected.join(',')})],selected);
+  }
+  for (const value of ['media,', 'api','renewals,renewals','erasure,typo']) {
+    assert.throws(()=>externalWorkers({...gamma,ONEHOOK_EXTERNAL_WORKERS:value}));
+  }
+  assert.throws(()=>externalWorkers({...gamma,ONEHOOK_STAGE:'prod',ONEHOOK_EXTERNAL_WORKERS:'media'}));
+  assert.throws(()=>externalWorkers({...gamma,ONEHOOK_COMPUTE_ROLE:'api',ONEHOOK_EXTERNAL_WORKERS:'media'}));
 });
 test('SQS drains stop on empty, shutdown, failure and the batch ceiling',async()=>{
   let n=0;

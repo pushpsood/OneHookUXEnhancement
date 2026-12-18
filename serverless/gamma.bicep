@@ -7,7 +7,17 @@ param registryName string
 @minLength(64)
 @maxLength(64)
 param imageSha256 string
-param activateConsumers bool = false
+// A job stays manual until that specific consumer is ready for the handoff.
+param activateMedia bool = false
+param activateErasure bool = false
+param activateHandover bool = false
+param activateRenewals bool = false
+@allowed([1, 2, 3, 5, 10])
+param erasureMinutes int = 1
+@allowed([1, 2, 3, 5, 10])
+param handoverMinutes int = 1
+@allowed([5, 10, 15, 30])
+param renewalMinutes int = 5
 @minValue(1)
 @maxValue(8)
 param apiLimit int = 4
@@ -104,6 +114,14 @@ var keys = {
   renewals: concat(common, federation, billing)
 }
 
+var triggers = {
+  api: false
+  media: activateMedia
+  erasure: activateErasure
+  handover: activateHandover
+  renewals: activateRenewals
+}
+
 module compute 'role.bicep' = [for (role,i) in roles: if (gamma) {
   name: 'mr-gamma-${role}'
   params: {
@@ -112,7 +130,8 @@ module compute 'role.bicep' = [for (role,i) in roles: if (gamma) {
     registryHost: registry.properties.loginServer
     imageSha256: imageSha256
     settings: toObject(keys[role], key => key, key => settings[key])
-    active: activateConsumers
+    active: triggers[role]
+    intervalMinutes: role == 'erasure' ? erasureMinutes : role == 'handover' ? handoverMinutes : renewalMinutes
     maxReplicas: i == 0 ? apiLimit : mediaLimit
     parallelism: role == 'erasure' ? erasureParallelism : role == 'handover' ? handoverParallelism : 1
   }

@@ -1,5 +1,5 @@
 import { mediaProcessor, stateDependencies } from './computeDependencies';
-import { httpMode } from './computeMode';
+import { externalWorkers } from './computeMode';
 import { mediaPublisher } from './mediaQueue';
 import { monitor } from './telemetry';
 import { memberOutput } from './agent/memberOutput';
@@ -38,7 +38,7 @@ import { AttachmentUsageLedger } from './attachmentUsage';
 import { createMessageCertificateVerifier } from './messageCertificates';
 
 dotenv.config();
-const isolated = httpMode(process.env) === 'api';
+const external = externalWorkers(process.env);
 const credential = new DefaultAzureCredential();
 const revisionFile = join(__dirname, 'revision');
 const revision = existsSync(revisionFile) ? readFileSync(revisionFile, 'utf8').trim() : '';
@@ -164,7 +164,7 @@ if (contextualConfig.ready && blobServiceClient) {
   if (attachmentConfig.ready && proStore) {
     const processor = mediaProcessor(attachmentConfig, credential);
     const usage = new AttachmentUsageLedger(proStore, attachmentConfig);
-    attachments = { store: attachmentStore, processor, usage, queue: isolated
+    attachments = { store: attachmentStore, processor, usage, queue: external.has('media')
       ? mediaPublisher(storageAccountName!, sessionContainer, credential)
       : new AttachmentProcessingQueue(attachmentStore, processor, usage) };
   }
@@ -218,7 +218,7 @@ const erasureConfig = loadUxErasureConfig();
 let erasureWorker: UxErasureWorker | undefined;
 if (erasureConfig.problems.length > 0) {
   console.warn('[WARN] Account erasure worker is off:', erasureConfig.problems.join(', '));
-} else if (!isolated && erasureConfig.configured) {
+} else if (!external.has('erasure') && erasureConfig.configured) {
   if (!blobServiceClient || !contextualConfig.sessionContainerName) {
     console.warn('[WARN] Account erasure worker is off: needs AZURE_STORAGE_ACCOUNT and AZURE_SESSION_CONTAINER');
   } else {
@@ -246,9 +246,11 @@ if (erasureConfig.problems.length > 0) {
 // membership's Pro handover events. Both need State (fail closed until its operations exist).
 let renewalScheduler: ProRenewalScheduler | undefined;
 let handoverWorker: ProHandoverWorker | undefined;
-if (!isolated && proService && contextualConfig.ready) {
+if (!external.has('renewals') && proService && contextualConfig.ready) {
   renewalScheduler = new ProRenewalScheduler(proService, contextualConfig.pro.renewalIntervalMs);
   renewalScheduler.start();
+}
+if (!external.has('handover') && proService && contextualConfig.ready) {
   const handoverQueue = loadUxErasureConfig({ UX_ERASURE_QUEUE_URL: contextualConfig.pro.entitlementQueueUrl });
   if (handoverQueue.problems.length > 0) {
     console.warn('[WARN] Mr OneHook Pro handover worker is off: MR_ONEHOOK_ENTITLEMENT_QUEUE_URL is not an SQS queue URL');

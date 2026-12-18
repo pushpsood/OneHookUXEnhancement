@@ -239,11 +239,19 @@ test('live release verification', { timeout: 300_000 }, async t => {
       const saved = await request(memberPath + '/feedback', 200, choice, owner);
       const ttl = Date.parse(saved.rating?.explainUntil) - Date.now();
       assert.ok(saved.rating?.helpful && !saved.rating.hasDetail && ttl > 270000 && ttl <= 310000);
-      await request(memberPath + '/feedback', 409, { ...choice, extend:true }, owner);
-      await request(memberPath + '/feedback', 409, { ...choice, helpful:false }, owner);
+      const reject = async (body, code, rating) => {
+        const conflict = await request(memberPath + '/feedback', 409, body, owner);
+        assert.equal(conflict.error,code);
+        assert.deepEqual(conflict.rating,rating);
+        assert.ok(!conflict.accepted);
+      };
+      await reject({ ...choice, extend:true }, 'FEEDBACK_EXTENSION_TOO_EARLY', saved.rating);
+      await reject({ ...choice, helpful:false }, 'FEEDBACK_VOTE_LOCKED', saved.rating);
+      await reject(choice, 'FEEDBACK_VOTE_LOCKED', saved.rating);
       const submitted = await request(memberPath + '/feedback', 200, vote, owner);
       assert.deepEqual(submitted.rating, { helpful:true, hasDetail:true });
-      await request(memberPath + '/feedback', 409, { ...vote, detail:'Second explanation' }, owner);
+      await reject(vote, 'FEEDBACK_DETAIL_LOCKED', submitted.rating);
+      await reject({ ...vote, detail:'Second explanation' }, 'FEEDBACK_DETAIL_LOCKED', submitted.rating);
       assert.ok(submitted.accepted && !submitted.reviewed);
       const replay = await post();
       assert.equal(replay.reply, first.reply);
@@ -264,10 +272,12 @@ test('live release verification', { timeout: 300_000 }, async t => {
       await request(path, 204, undefined, owner, { method: 'DELETE' });
     }
     await request(path, 404, undefined, owner);
-    // Replays read the same ticket. Never print the token or the vote.
+    // Only read the original ticket. Never resend the explanation.
     for (let check = 0; check < 18; check++) {
-      const result = await request(memberPath + '/feedback', 200, vote, owner);
-      if (result.reviewed && result.accepted) return;
+      const result = await request(memberPath + '/feedback', 200,
+        {feedbackToken:vote.feedbackToken,helpful:vote.helpful,statusOnly:true}, owner);
+      assert.equal(result.accepted,false);
+      if (result.reviewed) return;
       await delay(6000);
     }
     assert.fail('Feedback did not reach a ticket after chat deletion');

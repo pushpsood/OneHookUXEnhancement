@@ -33,7 +33,9 @@ test('Azurite: a vote survives deletion and a fresh chat, two restarted workers 
   const inbox = new FeedbackInbox(new BlobInbox(container), await receiptKey(container), queue);
   const token = restoredFeedback(inbox, subject, false, session.messages, 1);
   const vote = { ...token, helpful: false, detail: 'synthetic review' };
-  await Promise.all(Array.from({ length: 12 }, () => inbox.submit(subject, vote)));
+  const writes = await Promise.allSettled(Array.from({ length: 12 }, () => inbox.submit(subject, vote)));
+  assert.equal(writes.filter(result => result.status === 'fulfilled').length, 1);
+  for (const result of writes) if (result.status === 'rejected') assert.equal(result.reason.code,'FEEDBACK_DETAIL_LOCKED');
   await sessionStore.delete(subject, exchangeId);
   assert.ok(!await sessionStore.get(subject, exchangeId));
   // Start another conversation before either worker runs. Never re-submit
@@ -58,7 +60,7 @@ test('Azurite: a vote survives deletion and a fresh chat, two restarted workers 
   assert.ok(!await sessionStore.get(subject, exchangeId));
   assert.deepEqual(await sessionStore.get(subject, next), fresh);
   assert.doesNotMatch(JSON.stringify(rows), /synthetic review|Find me a match|sealed/);
-  assert.equal(await inbox.submit(subject, vote), true);
+  assert.equal((await inbox.record(subject,{feedbackToken:vote.feedbackToken,helpful:vote.helpful,statusOnly:true})).reviewed, true);
   const desk = new TicketDesk(container, new BlobInbox(container), await receiptKey(container));
   const open = await desk.review({}, 'test-admin');
   assert.equal(open.tickets.length, 1);
@@ -101,7 +103,7 @@ for (const action of ['fix','investigate']) test(`Azurite: only one admin can re
     const results=await Promise.allSettled(Array.from({length:8},()=>desk.review(command,'tester')));
     assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
     assert.equal(jobs.length,2);
-    assert.equal((await db.read(path))!.data.fingerprint,row.data.fingerprint);
+    assert.equal((await db.read(path))!.data.helpful,row.data.helpful);
     await assert.rejects(desk.review(command,'tester'));
     const status=await desk.review({},'tester');
     assert.equal(status.tickets[0]?.investigation?.canResume,false);

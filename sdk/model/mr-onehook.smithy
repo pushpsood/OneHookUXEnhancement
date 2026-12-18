@@ -169,14 +169,21 @@ structure FeedbackTicket {
     hasDetail: Boolean
 }
 
-/// Rate once. Exact retries are idempotent. There are five minutes for one explanation, plus two minutes once for active typing.
+/// Rate once. Repeat writes are rejected. There are five minutes for one explanation, plus two minutes once for active typing.
 /// A rated excerpt can survive chat deletion until review. Never send files or message certificates.
-@idempotent
 @http(method: "POST", uri: "/api/member/product-connection-chat/feedback")
 operation SubmitChatFeedback {
     input: SubmitChatFeedbackRequest,
     output: SubmitChatFeedbackResponse,
-    errors: [BadRequestError, UnauthorizedError, NotFoundError, ConflictError, TooManyRequestsError, ServiceUnavailableError]
+    errors: [BadRequestError, UnauthorizedError, NotFoundError, FeedbackConflictError, TooManyRequestsError, ServiceUnavailableError]
+}
+
+/// The code distinguishes an immutable vote or note, a closed window, and a refused extension.
+/// When available, render the member's saved selection and deadline without retrying the write.
+@error("client")
+@httpError(409)
+structure FeedbackConflictError with [MrOneHookErrorBody] {
+    rating: ReplyRating
 }
 
 @sensitive
@@ -193,7 +200,9 @@ structure SubmitChatFeedbackRequest {
     helpful: Boolean,
     detail: FeedbackDetail,
     /// Send true without detail only while editing near expiry. Never transmit a draft.
-    extend: Boolean
+    extend: Boolean,
+    /// Read the matching vote without submitting feedback. Omit detail and extend. Returns accepted=false.
+    statusOnly: Boolean
 }
 
 /// Visible only to the member who rated this reply. Explanation text is never returned.

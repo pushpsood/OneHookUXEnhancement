@@ -16,6 +16,23 @@ export function httpMode(env: NodeJS.ProcessEnv) {
   return 'api';
 }
 
+// A staged App Service migration can hand off a single job at a time.
+// The isolated API always hands off all four roles. Never silently ignore a typo.
+export function externalWorkers(env: NodeJS.ProcessEnv): ReadonlySet<WorkerRole> {
+  const mode = httpMode(env);
+  const selected = env.ONEHOOK_EXTERNAL_WORKERS?.trim();
+  if (!selected) return new Set(mode === 'api' ? workers : []);
+  requireGamma(env);
+  if (mode === 'api') throw Error('Cannot override isolated API workers');
+  const result = new Set<WorkerRole>();
+  for (const value of selected.split(',')) {
+    const role = workers.find(name => name === value.trim());
+    if (!role || result.has(role)) throw Error('Invalid external worker selection');
+    result.add(role);
+  }
+  return result;
+}
+
 export function workerRole(env: NodeJS.ProcessEnv): WorkerRole {
   requireGamma(env);
   const role = workers.find(name => name === env.ONEHOOK_COMPUTE_ROLE);

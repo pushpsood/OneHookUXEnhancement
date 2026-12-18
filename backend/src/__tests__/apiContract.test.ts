@@ -560,10 +560,13 @@ test('(c) every route answers bodies that match its declared responses in mr-one
     await call('feedback not configured', 503, { method: 'POST', path: route, app: 'notConfigured', body: vote });
     const acknowledgement = await call('immutable vote',200,{method:'POST',path:route,as:['rater','SUPER'],body:vote});
     assert.equal(acknowledgement.rating.helpful,false);
-    await call('cannot change vote',409,{method:'POST',path:route,as:['rater','SUPER'],body:{...vote,helpful:true}});
+    const conflict = await call('cannot change vote',409,{method:'POST',path:route,as:['rater','SUPER'],body:{...vote,helpful:true}});
     const restored = await call('restore vote',200,{method:'GET',path:chat+'/sessions/'+rated.session.sessionId,as:['rater','SUPER']});
     assert.deepEqual(restored.session.messages.at(-1).rating,acknowledgement.rating);
-    for (let i = 0; i < 18; i++) await call('idempotent vote', 200, { method: 'POST', path: route, as: ['rater','SUPER'], body: vote });
+    assert.deepEqual(conflict, {error:'FEEDBACK_VOTE_LOCKED',rating:acknowledgement.rating});
+    const read = await call('read-only rating',200,{method:'POST',path:route,as:['rater','SUPER'],body:{...vote,statusOnly:true}});
+    assert.deepEqual(read, {...acknowledgement, accepted:false});
+    for (let i = 0; i < 17; i++) await call('duplicate vote', 409, { method: 'POST', path: route, as: ['rater','SUPER'], body: vote });
     await call('feedback limit', 429, { method: 'POST', path: route, as: ['rater','SUPER'], body: vote });
 
     // ListChatSessions

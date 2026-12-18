@@ -6,6 +6,9 @@ param imageSha256 string
 @secure()
 param settings object
 param active bool
+@minValue(1)
+@maxValue(30)
+param intervalMinutes int
 param maxReplicas int
 param parallelism int
 
@@ -90,7 +93,7 @@ var manual = {
 var scheduled = {
   triggerType: 'Schedule'
   scheduleTriggerConfig: {
-    cronExpression: role == 'renewals' ? '*/5 * * * *' : '* * * * *'
+    cronExpression: intervalMinutes == 1 ? '* * * * *' : '*/${intervalMinutes} * * * *'
     parallelism: parallelism
     replicaCompletionCount: parallelism
   }

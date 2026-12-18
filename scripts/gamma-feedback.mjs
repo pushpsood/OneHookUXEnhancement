@@ -119,7 +119,8 @@ try {
 async function confirmReview() {
   for (let attempt = 0; attempt < 15; attempt++) {
     await sleep(attempt < 3 ? 10000 : 25000);
-    const receipt = await request(feedback, 200, vote);
+    const receipt = await request(feedback, 200, {feedbackToken:vote.feedbackToken,helpful:vote.helpful,statusOnly:true});
+    assert.equal(receipt.accepted,false);
     if (receipt.reviewed === true) return;
   }
   throw new Error('Review did not reach a durable ticket within the test window');

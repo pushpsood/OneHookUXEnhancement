@@ -247,6 +247,17 @@ export interface EphemeralMessageContext {
 /** Who sent a match-chat message or file, relative to the signed-in member. Taken from the Chat certificate. */
 export type ExcerptSpeaker = "self" | "match";
 
+/**
+ * The code distinguishes an immutable vote or note, a closed window, and a refused extension.
+ * When available, render the member's saved selection and deadline without retrying the write.
+ */
+export interface FeedbackConflictErrorResponseContent {
+  error: string;
+  /** The turn's id, on `ProductConnectionChat` errors. */
+  requestId?: string;
+  rating?: ReplyRating;
+}
+
 export interface FeedbackInvestigation {
   phase: string;
   reason: string;
@@ -602,6 +613,8 @@ export interface SubmitChatFeedbackRequestContent {
   detail?: string;
   /** Send true without detail only while editing near expiry. Never transmit a draft. */
   extend?: boolean;
+  /** Read the matching vote without submitting feedback. Omit detail and extend. Returns accepted=false. */
+  statusOnly?: boolean;
 }
 
 export interface SubmitChatFeedbackResponseContent {

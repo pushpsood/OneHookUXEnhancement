@@ -1,4 +1,4 @@
-import { recordError, span } from './telemetry';
+import { recordError, recordStatus, span } from './telemetry';
 import { portalAdmin, ReviewProblem, type AdminInbox } from './feedback/admin';
 import { restoredPlans } from './agent/restoredPlans';
 import { unsafeAssistant, withheld } from './agent/guardrails';
@@ -96,18 +96,24 @@ export function createContextualRouter(
   router.post('/api/member/product-connection-chat/feedback', authenticateUser,
     createPrincipalRateLimiter(req => req.auth?.subject, 20), async (req, res): Promise<void> => {
       if (!services.feedback) { res.status(404).json({ error: 'ENDPOINT_NOT_FOUND' }); return; }
-      try {
-        const status = await span('feedback.submit', () => services.feedback!.record(req.auth!.subject, req.body));
-        res.set('Cache-Control','no-store').json({ accepted: true, ...status });
-      } catch (error) {
-        if (error instanceof VoteLocked) {
-          res.status(409).json({error:'FEEDBACK_LOCKED'});
-          return;
+      res.set('Cache-Control','no-store');
+      await span('feedback.submit', async () => {
+        try {
+          const status = await services.feedback!.record(req.auth!.subject, req.body);
+          res.json({ accepted: req.body.statusOnly !== true, ...status });
+        } catch (error) {
+          if (error instanceof VoteLocked || error instanceof InvalidVote) {
+            const locked = error instanceof VoteLocked;
+            recordStatus(locked ? 409 : 400);
+            res.status(locked ? 409 : 400).json(locked
+              ? { error: error.code, rating: error.rating }
+              : { error: 'INVALID_FEEDBACK' });
+            return;
+          }
+          recordError(error);
+          res.status(503).json({ error: 'FEEDBACK_UNAVAILABLE' });
         }
-        recordError(error);
-        if (error instanceof InvalidVote) res.status(400).json({ error: 'INVALID_FEEDBACK' });
-        else res.status(503).json({ error: 'FEEDBACK_UNAVAILABLE' });
-      }
+      });
     });
 
   const turnServices = config.stage === 'gamma' && config.authIssuer.includes('cognito-idp.')

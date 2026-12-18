@@ -51,12 +51,13 @@ async function run() {
   const read = async () => JSON.parse((await blob.downloadToBuffer()).toString('utf8'));
   let event;
   try {
-    const receipts = await Promise.all([1, 2, 3].map(() => request('/feedback', 200, vote)));
-    assert.ok(receipts.every(r => r.accepted && !r.reviewed));
+    const receipt = await request('/feedback', 200, vote);
+    assert.ok(receipt.accepted && !receipt.reviewed);
+    await Promise.all([1, 2].map(() => request('/feedback', 409, vote)));
     const { etag } = await blob.getProperties();
     const record = await read();
     assert.ok(record.pending?.sealed && record.pending.attempts === 0 && record.helpful === recover);
-    const deadline = Date.parse(receipts[0].rating.explainUntil);
+    const deadline = Date.parse(receipt.rating.explainUntil);
     assert.equal(deadline, record.pending.at + 300000);
     // Acquire the synthetic lease shortly before the first scheduled delivery.
     await wait(Math.max(0, deadline - Date.now() - 10000));
@@ -101,7 +102,7 @@ async function run() {
     const { etag } = await blob.getProperties();
     await Promise.all([1, 2, 3].map(() => queue.sendMessage(event)));
     await wait(20000);
-    assert.ok((await request('/feedback', 200, vote)).reviewed);
+    assert.ok((await request('/feedback', 200, {...vote,statusOnly:true})).reviewed);
     assert.equal((await blob.getProperties()).etag, etag);
     await request(chat, 404);
     console.log('Three duplicate queue deliveries submitted. One unchanged ticket. Deleted chat still absent.');

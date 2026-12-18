@@ -1,5 +1,4 @@
 import { recordError } from '../telemetry';
-import { createHash } from 'node:crypto';
 import type { ContainerClient } from '@azure/storage-blob';
 import { stableReference } from '../plaintextChatSessionStore';
 import { clean, type Exchange, type Receipt, type Receipts } from './receipt';
@@ -14,7 +13,6 @@ const extensionThresholdMs = 30_000;
 interface Pending { sealed: string; due: number; attempts: number; at: number; explainUntil?: number; extensionUsed?: boolean; hasDetail?: boolean }
 interface Record {
   version: 1;
-  fingerprint: string;
   helpful: boolean;
   pending?: Pending;
   ticket?: Ticket;
@@ -80,7 +78,16 @@ export class BlobInbox implements InboxStore {
 }
 
 export class InvalidVote extends Error {}
-export class VoteLocked extends Error {}
+type FeedbackConflict =
+  | 'FEEDBACK_VOTE_REQUIRED' | 'FEEDBACK_VOTE_LOCKED' | 'FEEDBACK_DETAIL_LOCKED'
+  | 'FEEDBACK_WINDOW_EXPIRED' | 'FEEDBACK_EXTENSION_TOO_EARLY' | 'FEEDBACK_EXTENSION_USED';
+
+export class VoteLocked extends Error {
+  constructor(readonly code: FeedbackConflict, readonly rating?: ReplyRating) {
+    super(code);
+    this.name = 'VoteLocked';
+  }
+}
 function project(data: Record, now: number): ReplyRating {
   const p = data.pending;
   const hasDetail = data.ticket?.hasDetail ?? p?.hasDetail ?? false;
@@ -125,10 +132,11 @@ export class FeedbackInbox implements FeedbackPort {
   }
 
   async record(subject: string, input: unknown) {
-    if (!input || typeof input !== 'object' || Object.keys(input).some(k => !['helpful','feedbackToken','detail','extend'].includes(k))) throw new InvalidVote();
-    const { helpful, feedbackToken, detail, extend } = input as {
-      helpful?: unknown; feedbackToken?: unknown; detail?: unknown; extend?: unknown;
+    if (!input || typeof input !== 'object' || Object.keys(input).some(k => !['helpful','feedbackToken','detail','extend','statusOnly'].includes(k))) throw new InvalidVote();
+    const { helpful, feedbackToken, detail, extend, statusOnly } = input as {
+      helpful?: unknown; feedbackToken?: unknown; detail?: unknown; extend?: unknown; statusOnly?: unknown;
     };
+    if (statusOnly !== undefined && (statusOnly !== true || extend !== undefined || detail !== undefined)) throw new InvalidVote();
     if (extend !== undefined && (extend !== true || detail !== undefined)) throw new InvalidVote();
     if (typeof helpful !== 'boolean' || typeof feedbackToken !== 'string' || feedbackToken.length > 12000 ||
       (detail !== undefined && (typeof detail !== 'string' || detail.length > 1000 || !detail.trim()))) throw new InvalidVote();
@@ -139,47 +147,46 @@ export class FeedbackInbox implements FeedbackPort {
     if (!id || !(expires > at)) throw new InvalidVote();
     const path = 'feedback/' + stableReference(subject) + '/' + id + '.json';
     const event: Evidence = { ...content, helpful, ...(detail && { detail: clean(detail.trim(), 1000) }) };
-    const fingerprint = createHash('sha256').update(JSON.stringify([id, helpful, event.detail])).digest('hex');
     for (let attempt = 0; attempt < 4; attempt++) {
       try {
         const existing = await this.store.read(path);
         const now = this.now();
-        if (extend) {
-          // Only a signal reaches the service. Never store a draft or track keystrokes.
-          const p = existing?.data.pending;
-          if (!existing || existing.data.helpful !== helpful || existing.data.ticket || !p ||
-              p.attempts || p.hasDetail || !p.explainUntil || now >= p.explainUntil) throw new VoteLocked();
-          if (p.extensionUsed) return { reviewed:false, rating:project(existing.data, now) };
-          if (p.explainUntil !== p.at + explanationWindowMs || now < p.explainUntil - extensionThresholdMs)
-            throw new VoteLocked();
-          const due = p.explainUntil + typingExtensionMs;
-          const data = { ...existing.data, pending: { ...p, due, explainUntil:due, extensionUsed:true } };
-          // The worker compares the same ETag before claiming. The original wakeup reads the
-          // new due time. The timer sweep recovers a failed publication of the second wakeup.
-          if (!await this.store.write(path, data, existing.etag)) continue;
-          try { await this.queue.send(eventFor(path, p.sealed), due); }
-          catch (error) { recordError(error, undefined, 'degraded'); }
-          return { reviewed:false, rating:project(data, this.now()) };
-        }
         let evidence = event;
-        if (existing) {
+        if (!existing) {
+          if (extend || statusOnly) throw new VoteLocked('FEEDBACK_VOTE_REQUIRED');
+        } else {
+          // Every failed conditional write rechecks the winner and the clock. A status
+          // read can never create a vote, change a deadline or publish a queue event.
           const previous = existing.data;
-          if (previous.helpful !== helpful) throw new VoteLocked();
-          // A retry acknowledges the same record and never extends the window.
-          if (!detail || previous.fingerprint === fingerprint)
-            return { reviewed: !!previous.ticket, rating: project(previous, now) };
+          const rating = project(previous, now);
+          if (previous.helpful !== helpful) throw new VoteLocked('FEEDBACK_VOTE_LOCKED', rating);
+          if (statusOnly) return { reviewed: !!previous.ticket, rating };
+          if (!extend && !detail) throw new VoteLocked('FEEDBACK_VOTE_LOCKED', rating);
+          if (rating.hasDetail) throw new VoteLocked('FEEDBACK_DETAIL_LOCKED', rating);
           const first = previous.pending;
-          if (previous.ticket || !first || first.attempts || first.hasDetail ||
-              !first.explainUntil || now >= first.explainUntil) throw new VoteLocked();
+          if (previous.ticket || !first || first.attempts || !first.explainUntil || now >= first.explainUntil)
+            throw new VoteLocked('FEEDBACK_WINDOW_EXPIRED', rating);
+          if (extend) {
+            // Only an activity signal reaches the service. Never store a draft or track keystrokes.
+            if (first.extensionUsed) throw new VoteLocked('FEEDBACK_EXTENSION_USED', rating);
+            if (first.explainUntil !== first.at + explanationWindowMs || now < first.explainUntil - extensionThresholdMs)
+              throw new VoteLocked('FEEDBACK_EXTENSION_TOO_EARLY', rating);
+            const due = first.explainUntil + typingExtensionMs;
+            const data = { ...previous, pending: { ...first, due, explainUntil: due, extensionUsed: true } };
+            if (!await this.store.write(path, data, existing.etag)) continue;
+            try { await this.queue.send(eventFor(path, first.sealed), due); }
+            catch (error) { recordError(error, undefined, 'degraded'); }
+            return { reviewed:false, rating:project(data, this.now()) };
+          }
           // A restored receipt cannot replace the evidence attached to the first vote.
           const original: Evidence = this.receipts.open(path, first.sealed);
           evidence = { ...original, detail: event.detail! };
         }
-        const start = existing?.data.pending?.at ?? at;
+        const start = existing?.data.pending?.at ?? now;
         const pending = { sealed: this.receipts.seal(path, evidence), at:start, attempts:0,
           due: detail ? now : start + explanationWindowMs, hasDetail:!!detail,
           ...(!detail && { explainUntil:start + explanationWindowMs }) };
-        const data: Record = { version:1, fingerprint, helpful, pending };
+        const data: Record = { version:1, helpful, pending };
         if (await this.store.write(path, data, existing?.etag)) {
           // The conditional write is the commit point. Failed or interrupted
           // sends leave a durable, independently recoverable pending record.

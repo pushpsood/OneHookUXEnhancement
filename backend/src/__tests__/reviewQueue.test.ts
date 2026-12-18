@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { MemoryContainer } from './helpers/memoryContainer';
-import { BlobInbox, FeedbackInbox } from '../feedback/inbox';
+import { BlobInbox, FeedbackInbox, InvalidVote } from '../feedback/inbox';
 import { Receipts } from '../feedback/receipt';
 import { FeedbackWorker } from '../feedback/worker';
 import { parseReview, type ReviewEvent, type ReviewQueue } from '../feedback/queue';
@@ -32,8 +32,12 @@ test('events contain references only, respect note grace, reject malformed jobs 
     notes.push(input.detail);
     return 'other';
   } });
+  await assert.rejects(inbox.record('member',{...vote,statusOnly:true}),{code:'FEEDBACK_VOTE_REQUIRED'});
   await inbox.submit('member', vote);
-  await inbox.submit('member', vote);
+  await assert.rejects(inbox.submit('member',vote),{code:'FEEDBACK_VOTE_LOCKED'});
+  for (const extra of [{detail:'test'}, {extend:true}, {statusOnly:false}]) {
+    await assert.rejects(inbox.record('member',{...vote,statusOnly:true,...extra}), InvalidVote);
+  }
   assert.equal(events.length, 1);
   const old = events[0]!;
   assert.equal(old.due - time(), 300000);
@@ -98,15 +102,22 @@ test('only active editing near the deadline can add two minutes once, even acros
   const start = time();
   await inbox.record('member', vote);
   tick(269999);
-  await assert.rejects(inbox.record('member', extension));
+  await assert.rejects(inbox.record('member', extension),{code:'FEEDBACK_EXTENSION_TOO_EARLY'});
   tick(1);
   await assert.rejects(inbox.record('member', { ...extension, detail:'draft' }));
   await assert.rejects(inbox.record('member', { ...extension, helpful:true }));
   await assert.rejects(inbox.record('member', { ...extension, extend:'true' }));
   await assert.rejects(inbox.record('other', extension));
   const expected = { helpful:false, hasDetail:false, extensionUsed:true, explainUntil:new Date(start+420000).toISOString() };
-  const attempts = await Promise.all(Array.from({ length:12 }, () => inbox.record('member', extension)));
-  for (const attempt of attempts) assert.deepEqual(attempt.rating, expected);
+  const attempts = await Promise.allSettled(Array.from({ length:12 }, () => inbox.record('member', extension)));
+  assert.equal(attempts.filter(a => a.status === 'fulfilled').length,1);
+  for (const attempt of attempts) {
+    if (attempt.status === 'fulfilled') assert.deepEqual(attempt.value.rating,expected);
+    else {
+      assert.equal(attempt.reason.code,'FEEDBACK_EXTENSION_USED');
+      assert.deepEqual(attempt.reason.rating,expected);
+    }
+  }
   assert.equal(events.length, 2);
   assert.equal(events[1]?.due, start + 420000);
   assert.deepEqual((await inbox.ratings('member',['turn'])).get('turn'), expected);
@@ -114,11 +125,11 @@ test('only active editing near the deadline can add two minutes once, even acros
   await worker.deliver(events[0]!.job);
   assert.equal(reviews, 0);
   tick(119999);
-  assert.deepEqual((await inbox.record('member', extension)).rating, expected);
+  await assert.rejects(inbox.record('member', extension),{code:'FEEDBACK_EXTENSION_USED'});
   assert.equal(events.length, 2);
   tick(1);
   await assert.rejects(inbox.record('member', extension));
-  await assert.rejects(inbox.record('member', {...vote,detail:'late'}));
+  await assert.rejects(inbox.record('member', {...vote,detail:'late'}),{code:'FEEDBACK_WINDOW_EXPIRED'});
   await Promise.all(events.map(({job}) => worker.deliver(job)));
   assert.equal(reviews, 1);
   await assert.rejects(inbox.record('member', extension));
