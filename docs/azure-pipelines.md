@@ -6,9 +6,9 @@
 | --- | --- |
 | CodePipeline source action with CodeConnections | Azure Pipelines GitHub App subscribed to this repository |
 | CodeBuild buildspec | [azure-pipelines.yml](../azure-pipelines.yml) and [build.sh](../pipelines/build.sh) on a Microsoft-hosted Linux agent |
-| Pipeline artifact | One `release` artifact containing `app.zip` and its SHA-256 digest |
+| Pipeline artifact | One `release` artifact containing ZIPs, the tested Linux image and SHA-256 digests |
 | Stage IAM role | An Azure Resource Manager service connection with its own Entra workload identity |
-| Deployment stage | [stage.yml](../pipelines/stage.yml) runs Terraform followed by App Service ZIP deployment |
+| Deployment stage | [stage.yml](../pipelines/stage.yml) runs Terraform and deploys gamma to [Container Apps and Functions](../serverless/README.md) |
 | Manual approval action | An Azure DevOps approval check on the production service connection |
 | Terraform state in S3 | An Azure Blob per stage with lease-based locking |
 
@@ -17,7 +17,7 @@
 A push to `main` that changes the backend, SDK, infrastructure or pipeline starts CI. GitHub PR triggers are disabled for this deployment pipeline. Both Azure connections have a branch check for `refs/heads/main`. The build uses no Azure deployment credentials.
 
 1. The build generates and tests the Smithy client, checks the generated contract copies, runs backend tests and an HTTP test against Azurite. It builds a Linux x86-64 distribution on Node 24 with the ffmpeg executable and production dependencies. It checks Terraform's binary digest, formatting, provider lock and configuration.
-2. Gamma downloads the package, verifies its digest and initializes only the gamma state. The release script checks the planned stage and app and refuses deletions, replacements and forgotten resources. It applies the saved plan, deploys the ZIP and probes `/health`. Plans and state files stay off published artifacts.
+2. Gamma downloads the package, verifies its digest and initializes only the gamma state. The release script checks the planned stage and app and refuses deletions, replacements and forgotten resources. It applies the saved plan, deploys the feedback ZIP and publishes the tested image to the gamma registry. It verifies the four independent job digests and the revision at `/health`. Plans and state files stay off published artifacts.
 3. Automated runs stop at gamma. For a manually queued `production` release, the **prod** stage waits for the designated approver after gamma succeeds. Open the run, select **Review**, compare the commit, package digest, gamma behavior and infrastructure changes, then approve or reject. A newer run can reach gamma while an older one waits. Reject obsolete promotions. Each environment has an exclusive lock. GitHub CI batching is off.
 4. Manual **Run pipeline** offers `validate` for tests only, `gamma` to stop after the test deployment, and `production` for the complete gated sequence. The web app ZIP is shared. The feedback Function ZIP deploys only to gamma. Per-stage Terraform plans use different state files and variables.
 
@@ -40,7 +40,7 @@ For isolated feedback changes, validation and gamma skip the standalone Chrome g
 
 The gamma-only [trace check](../pipelines/verify-traces.mjs) requires ingestion of this release's public, member and feedback worker traces in Azure Monitor. See the [monitoring runbook](gamma-monitoring.md) for setup and failure investigation.
 
-The [live tests](../pipelines/live.test.mjs) require `X-OneHook-Revision` to equal the GitHub source SHA baked into the package. They wait for App Service to finish switching versions. The stress guard fails above a two-second local HTTP p95. The [Chrome suite](../backend/scripts/guide.test.mjs) fails if the quick reply takes five seconds or longer. These are regression limits. They do not describe typical production latency.
+The [live tests](../pipelines/live.test.mjs) require `X-OneHook-Revision` to equal the GitHub source SHA baked into the package. They wait for public ingress to serve the new revision. The trace gate also requires successful poll spans from the three scheduled jobs on this revision. The stress guard fails above a two-second local HTTP p95. The [Chrome suite](../backend/scripts/guide.test.mjs) fails if the quick reply takes five seconds or longer. These are regression limits. They do not describe typical production latency.
 
 ### Gamma test accounts
 
@@ -66,7 +66,7 @@ Sign-in happens on each run using the gamma application client. The pipeline sto
 
 ## Directory resources
 
-[infra/identity](../infra/identity/main.tf) owns the existing Entra application registration and its identifier URI. AWS uses this URI as the audience of the App Service managed identity token. The directory root has a separate `identity.gamma.tfstate` blob and deletion protection on both objects. The gamma deployment identity has no permissions on this state. CI validates the configuration offline. Directory changes require an authorized directory operator.
+[infra/identity](../infra/identity/main.tf) owns the existing Entra application registration and its identifier URI. AWS uses this URI as the audience of the relevant managed identity token. The directory root has a separate `identity.gamma.tfstate` blob and deletion protection on both objects. The gamma deployment identity has no permissions on this state. CI validates the configuration offline. Directory changes require an authorized directory operator.
 
 The application root receives the public `identifier_uri` through `aws_web_identity_audience`. This avoids granting the pipeline Microsoft Graph access. To inspect gamma from an authorized shell, run the following commands.
 
@@ -98,6 +98,6 @@ If a stage fails, inspect the first failed task in the Azure timeline. Check the
 
 ### Gamma feedback infrastructure
 
-An authorized operator applies [feedback-gamma.bicep](../infra/feedback-gamma.bicep) in incremental mode to `onehook-chatbot-rg` before the first deployment. This creates the keyless host account, package container, work and poison queues, managed identity and scoped data permissions. The API can send to the work queue. The reviewer can read the receipt key and read and update feedback, with no grant on chat transcripts. Keep the operator role separate from the release identity.
+An authorized operator applies [feedback-gamma.bicep](../infra/feedback-gamma.bicep) in incremental mode to `onehook-chatbot-rg` before the first deployment. This creates the keyless host account, package container, work and poison queues, managed identity and scoped data permissions. Grant the isolated API send rights to the work queue through the [gamma operator bootstrap](../serverless/README.md#rebuilding-the-gamma-infrastructure). The reviewer can read the receipt key and read and update feedback, with no grant on chat transcripts. Keep the operator role separate from the release identity.
 
 [Terraform](../infra/feedback.tf) creates a Linux Flex Consumption plan and Function only in gamma. The build packages the same tested modules with an independent dependency lock. Release checks both archive digests, publishes the worker first, checks queue and timer registration and deploys the API. The test job compares deployed worker modules to tested copies. Gamma requires an authenticated synthetic vote to reach a ticket after session deletion. See [feedback recovery](feedback-and-guardrails.md#gamma-review-worker).

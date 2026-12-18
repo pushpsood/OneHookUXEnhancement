@@ -31,10 +31,10 @@ A model call followed by `output.json` or `output.reply` points to decoding or a
 
 | Signal | When it fires | First check |
 |---|---|---|
-| App Service HTTP 5xx | At least one in five minutes, checked every minute | Health probe, restart history, and recent releases. This metric also works independently of application trace ingestion. |
+| Container Apps ingress HTTP 5xx | At least one in five minutes, checked every minute | Health probe, restart history, and recent releases. This metric also works independently of application trace ingestion. |
 | Failed operations | A failed request, job, queue delivery, file task or dropped telemetry batch within 15 minutes | Trace tree and failing operation |
 | Degradation | Three distinct traces per operation in 15 minutes with a recovery, selected dependency failure, provider throttling, or chat duration over 10 seconds | Provider status, errors and retry or fallback spans |
-| Missing heartbeat | No API heartbeat or no feedback recovery timer event in 15 minutes, even when there is no chat traffic | App Service, Functions timer, ingestion limits, identity grants and data collection rule |
+| Missing heartbeat | A missing API heartbeat, feedback recovery timer or successful erasure, handover or renewal poll over 15 minutes | Container Apps replica and job execution status, Functions timer, ingestion limits, identity grants and data collection rule |
 
 The three log rules evaluate every five minutes and automatically resolve after Azure observes sustained recovery. A single incident can trigger both platform and application alerts. Repeated hits on the same active rule can belong to one incident. Check Azure Monitor even if an email does not arrive.
 

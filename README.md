@@ -1,13 +1,11 @@
 # OneHook UX Enhancement: Mr OneHook backend and infrastructure
 
 This repository is the backend of **Mr OneHook**, the OneHook chat assistant. It is a Node.js/Express
-service (`backend/`) on **Azure App Service**. In gamma the [task router](backend/src/agent/chatRouting.ts)
+service (`backend/`). Gamma uses [Azure Container Apps and Functions](serverless/README.md). In gamma the [task router](backend/src/agent/chatRouting.ts)
 uses **GPT-6.2 Sol** for relationship advice and matchmaking and **GPT-6 Luna** for quick replies,
 openers and homepage chat. Model calls use the Azure OpenAI v1 API. Member completions use a strict
 schema. The [feedback workers](docs/feedback-and-guardrails.md) also use **GPT-6.3 Astra** for complex bugs.
-Infrastructure is
-**Terraform** (`infra/`), deployed per
-stage by **[Azure Pipelines](docs/azure-pipelines.md)** using workload identity federation.
+Infrastructure uses **Terraform** and **Bicep**, deployed per stage by **[Azure Pipelines](docs/azure-pipelines.md)** using workload identity federation.
 GitHub hosts the source. CI tests the release before and after deploying to gamma. Production access remains disabled.
 
 [Investigating gamma failures](docs/gamma-monitoring.md) explains how to follow a request across the API and feedback worker, interpret Azure alerts and check email delivery.
@@ -52,7 +50,7 @@ flowchart LR
   end
 
   subgraph Azure["Microsoft Azure"]
-    subgraph UX["OneHook UX Enhancement package · Azure App Service"]
+    subgraph UX["Mr OneHook · Azure Container Apps in gamma"]
       PublicRoute["POST /api/public/product-chat"]
       MemberRoute["POST /api/member/product-connection-chat"]
       UserAuth["Verify Cognito ID token<br/>issuer · audience · JWKS<br/>20 requests/min per member"]
@@ -69,7 +67,7 @@ flowchart LR
       PublicResult["Product reply + mood"]
       MemberResult["Member reply + mood<br/>contextUsed + optional session metadata"]
       SuggestionGate{"Confirmed personal preview<br/>and current matching generation?"}
-      ErasureWorker["Account erasure worker<br/>long-polls UserDeleted"]
+      ErasureWorker["Isolated erasure job<br/>reads UserDeleted from SQS"]
     end
 
     subgraph AzureServices["Azure managed services"]
@@ -253,12 +251,12 @@ Match-to-match messages never enter this lifecycle. They stay in the app's end-t
 
 ### What Terraform Provisions
 
-The app stack lives in `infra/main.tf`, one copy per stage (region `southindia` by default). The Entra audience has its own Terraform root in `infra/identity`.
+Gamma compute, workloads, scaling, estimated costs and deployment steps are in the [gamma runbook](serverless/README.md). The App Service rows below apply to the legacy deployment path. The app stack lives in `infra/main.tf`, one copy per stage (region `southindia` by default). The Entra audience has its own Terraform root in `infra/identity`.
 
 | Resource | Purpose |
 |---|---|
 | Resource group | `onehook-chatbot-rg` (gamma) or `onehook-chatbot-prod-rg` (prod) |
-| App Service plan, Linux (`app_service_sku_name`, default `B1`) | Hosts the backend; also runs ffmpeg for video keyframes |
+| App Service plan, Linux (`app_service_sku_name`, default `B1`) | Legacy combined hosting and temporary gamma fallback |
 | Linux web app, Node `24-lts`, system-assigned identity | Runs `npm start`; HTTPS only, TLS 1.2 minimum, health check `/health` (eviction after 5 minutes); app settings listed under [Environment variables](#environment-variables) |
 | Azure OpenAI account (`S0`, local key auth disabled) | Only Entra ID tokens can call it |
 | [Gamma text deployments](infra/chat-models.tf) with Global Standard capacity 50 each | Luna for fast chat and triage, Sol for advice and standard fixes, Astra for escalations. Global processing can take place outside India. |
@@ -289,9 +287,7 @@ Terraform outputs: `app_service_default_hostname`, `app_service_name`, `storage_
   (in memory, per instance); Free plan members get 10 messages per UTC day; Pro file processing has a monthly
   allowance (default Rs 400 of Azure cost) and a burst limit; JSON bodies are capped at 32 KB (256 KB for the
   chat turn, which carries message certificates), uploads at 5 MiB;
-  `CRUX.md` is cached for 10 minutes; the App Service plan is `B1` (`app_service_sku_name`; raise it only if CPU or memory alarms show video processing needs it). There is no Application Insights or
-  budget alert in Terraform.
-
+  `CRUX.md` is cached for 10 minutes. Gamma video processing uses a separate job with a three-execution limit.
 ---
 
 ## Who can chat: Free plan quota
@@ -331,11 +327,7 @@ The server consumes the code once and verifies that matching is still on with th
 Only after confirmation does the backend call
 `POST {ONEHOOK_MATCHING_API_URL}/matching/internal/suggestions` with two proofs.
 
-- **Service:** SigV4 with this service's federated AWS role, `OneHook-MrOneHook-<stage>-Role`. OneHookBackend
-  CDK creates the role (Matching stack); the IAM OIDC provider for the Entra tenant comes from the
-  OneHook-Pipeline stack. The role trusts only this App Service's managed identity for the audience app
-  registration below. It may invoke only the AI-context, matching-status and suggestion routes, and consume
-  the account-erasure queue (see [AWS federation](#aws-federation-and-outbound-calls)).
+- **Service** uses SigV4 with the gamma API's federated role. The Matching stack supplies the approved route policy. [Scoped federation](serverless/federation.py) binds separate AWS roles to the API and three scheduled job identities.
 - **Member:** the member's own Cognito ID token in `X-OneHook-Member-Token`, inside the signed headers.
   Matching verifies it and takes the member id and tier only from it, so this service can only act for a
   member who is in a live session with it.
@@ -378,9 +370,7 @@ queue `OneHook-Matching-<stage>-UxErasure` (SSE-SQS, visibility timeout 5 minute
 `OneHook-Matching-<stage>-UxErasureDLQ` after 5 receives, with an alarm on the DLQ). The message body is the
 EventBridge event JSON.
 
-A background worker in this App Service (`backend/src/uxErasureWorker.ts`) long-polls the queue (20 s
-waits, AWS SDK v3 `@aws-sdk/client-sqs`) with the same federated role credentials as the SigV4 routes. For
-each message it:
+In gamma, a [scheduled erasure job](backend/src/computeJob.ts) uses a dedicated federated role and bounded short polls every two minutes. The legacy embedded worker uses 20-second long polling. Both use [the same handler](backend/src/uxErasureWorker.ts) for each message. It performs these steps.
 
 1. deletes every `aisessions` blob of the member: all of `sessions/<sha256(userId)>/`,
    `session-quotas/<sha256(userId)>.json`, `memory/<sha256(userId)>/`, `turns/<sha256(userId)>/` and `attachments/{pending,ephemeral,saved}/<sha256(userId)>/`
@@ -471,8 +461,7 @@ The role may do exactly this:
 | `execute-api:Invoke` | State `GET /state/internal/users/*/membership`, `POST /state/internal/users/*/mr-onehook-pro-handovers/*/confirmation` | Mr OneHook Pro (see [Mr OneHook Pro](docs/mr-onehook-pro.md)) |
 | `sqs:ReceiveMessage`, `sqs:DeleteMessage`, `sqs:ChangeMessageVisibility`, `sqs:GetQueueAttributes` | `OneHook-Matching-<stage>-MrOneHookEntitlements` | The membership's Pro handover |
 
-In Azure, the App Service identity has Blob Data Contributor on the `aisessions` container and Table Data
-Contributor on the `chatquota` table, which is what erasure needs; no new Azure role is required.
+Gamma uses [separate Azure identities](serverless/access.py) for the API and jobs. Erasure can clean up sessions, quota and Pro data. The API cannot consume the erasure queue.
 
 **Per stage:** only gamma is configured. `infra/stages/gamma.tfvars` sets the role ARN
 (`arn:aws:iam::627367419734:role/OneHook-MrOneHook-gamma-Role`), `aws_federation_enabled = true` (adopting
@@ -958,7 +947,7 @@ It uses the `onehook-client-crux-gamma` federated service connection to publish 
 `onehookstorageag8rob/codecontext/CRUX.md`. Its storage permissions cover only that blob.
 The pipeline has no production target and requires no GitHub Actions secrets.
 
-The chatbot reads the guide with its own App Service managed identity. It refreshes the index
+The chatbot reads the guide with its own managed identity. It refreshes the index
 after ten minutes and uses a warm copy during brief outages. After 24 hours without a successful
 refresh it supplies an explicit guide-unavailable instruction.
 
@@ -989,29 +978,13 @@ path reruns the member request, tool reads, preference writes or quota accountin
 or a rejected action never triggers regeneration. The live gamma check sends three independent
 draft requests and fails if any one fails.
 
-### App Service Logs
+### Gamma monitoring
 
-The backend logs to stdout/stderr. Logs carry error types, HTTP statuses, `requestId`, suggestion status
-and `ux_erasure.*` JSON events; they do not log questions, replies, excerpts, member ids or tokens. The
-commands below use the gamma names; prod is `onehook-chatbot-prod-rg` / `onehook-chatbot-api-prod`.
-
-```bash
-# Stream live logs
-az webapp log tail \
-  --resource-group onehook-chatbot-rg \
-  --name onehook-chatbot-api
-
-# Download log files
-az webapp log download \
-  --resource-group onehook-chatbot-rg \
-  --name onehook-chatbot-api \
-  --log-file logs.zip
-```
+Follow [the monitoring runbook](docs/gamma-monitoring.md) for redacted traces, individual job executions, Container Apps metrics, and email alerts. Use [the compute runbook](serverless/README.md) to check replica scale and retire the fallback site.
 
 ### Health Check
 
-The App Service health check probes `/health` (`health_check_path`, eviction time 5 minutes), and each
-deploy probes `<chatbot_url>/health`. Additional [release checks](docs/azure-pipelines.md#test-coverage)
+The gamma readiness probe and deployment probe call `/health`. Additional [release checks](docs/azure-pipelines.md#test-coverage)
 verify the revision header, AWS, storage and Azure OpenAI in gamma.
 
 ### Not provisioned: Application Insights
@@ -1128,7 +1101,7 @@ The Terraform in `infra/` deploys two fully isolated stages, each with its own s
 
 | Stage | URL | Azure app | State key |
 |-------|-----|-----------|-----------|
-| gamma | `https://chatbot.gamma.onehook.club` | `onehook-chatbot-api` (rg `onehook-chatbot-rg`) | `terraform.tfstate` |
+| gamma | `https://chatbot.gamma.onehook.club` | `mr-gamma-api` (rg `onehook-chatbot-rg`) | `terraform.tfstate` |
 | prod  | `https://chatbot.onehook.club` | `onehook-chatbot-api-prod` (rg `onehook-chatbot-prod-rg`) | `prod.terraform.tfstate` |
 
 ```sh

@@ -3,7 +3,7 @@
 targetScope = 'resourceGroup'
 var gammaOnly = resourceGroup().name == 'onehook-chatbot-rg'
 
-resource api 'Microsoft.Web/sites@2024-04-01' existing = { name: 'onehook-chatbot-api' }
+// The five Container Apps identities get ingestion rights via serverless/access.py.
 resource worker 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' existing = {
   name: 'mr-onehook-feedback-gamma'
 }
@@ -80,15 +80,15 @@ resource rule 'Microsoft.Insights/dataCollectionRules@2023-03-11' = if (gammaOnl
 }
 
 var publish = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '3913510d-42f4-4e42-8a64-420c390055eb')
-resource ingestion 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for id in [api.id, worker.id]: if (gammaOnly) {
+resource ingestion 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (gammaOnly) {
   scope: rule
-  name: guid(rule.id, id, publish)
+  name: guid(rule.id, worker.id, publish)
   properties: {
     roleDefinitionId: publish
     principalType: 'ServicePrincipal'
-    principalId: id == api.id ? api.identity.principalId : worker.properties.principalId
+    principalId: worker.properties.principalId
   }
-}]
+}
 
 // Azure control-plane ingestion failures only, scoped to this redacted stream.
 resource ingestionErrors 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = if (gammaOnly) {

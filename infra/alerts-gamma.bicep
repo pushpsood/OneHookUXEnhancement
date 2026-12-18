@@ -68,10 +68,13 @@ var signals = [
   {
     name: 'heartbeat'
     severity: 1
-    description: 'API heartbeat or feedback recovery timer missing for 15 minutes. Check both processes, Monitor ingestion quota and identity permissions.'
+    description: 'API, feedback recovery or scheduled job missing for 15 minutes. Check Container Apps executions, Functions, ingestion quota and identity permissions.'
     query: '''MrOneHookTrace_CL
-| summarize Api=countif(Operation == "api.heartbeat"), Worker=countif(Operation == "feedback.recover")
-| where Api == 0 or Worker == 0'''
+| summarize Api=countif(Operation == "api.heartbeat"), Worker=countif(Operation == "feedback.recover"),
+    Erasure=countif(Service == "erasure" and Operation == "erasure.poll" and Outcome == "ok"),
+    Handover=countif(Service == "handover" and Operation == "pro.poll" and Outcome == "ok"),
+    Renewals=countif(Service == "renewals" and Operation == "pro.renew" and Outcome == "ok")
+| where Api == 0 or Worker == 0 or Erasure == 0 or Handover == 0 or Renewals == 0'''
   }
 ]
 resource alerts 'Microsoft.Insights/scheduledQueryRules@2023-12-01' = [for signal in signals: if (gammaOnly) {

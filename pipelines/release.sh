@@ -33,13 +33,7 @@ if [[ "$stage" == gamma ]]; then
   args+=("-var=retain_gamma_app_service=$([[ "$legacy" == 1 ]] && echo true || echo false)")
 fi
 terraform plan -input=false -lock-timeout=5m -var-file="stages/$stage.tfvars" "${args[@]}" -out="$plan"
-terraform show -json "$plan" | jq -e --arg app "$expected" --arg stage "$stage" '
-  (.planned_values.outputs.app_service_name.value == $app or
-    ($stage == "gamma" and .planned_values.outputs.app_service_name.value == null and
-      .planned_values.outputs.chatbot_url.value == "https://chatbot.gamma.onehook.club")) and
-  .planned_values.outputs.stage.value == $stage and
-  all(.resource_changes[]?.change.actions[]; . != "delete" and . != "forget")
-' >/dev/null || { echo "Wrong stage or destructive plan. Aborting."; exit 1; }
+terraform show -json "$plan" | jq -e --arg app "$expected" --arg stage "$stage" -f ../pipelines/safe-release.jq >/dev/null || { echo "Wrong stage or destructive plan. Aborting."; exit 1; }
 terraform apply -input=false -lock-timeout=5m "$plan"
 url=$(terraform output -raw chatbot_url)
 if [[ "$stage" == gamma ]]; then
