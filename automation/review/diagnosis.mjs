@@ -195,7 +195,7 @@ import { outing } from '../knowledge/outings';
 
 test('date planning keeps dietary and spending constraints when phrasing or the plan changes', () => {
   const original = 'Plan a date in Pune under 2000 with vegetarian food';
-  function suggest(question: string, previous?: string) {
+  const suggest = (question: string, previous?: string) => {
     const request = planningRequest(question, previous ? [{
       role: 'user', content: previous, createdAt: '2026-01-05T11:00:00Z', exchangeId: 'synthetic',
     }] : []);
@@ -204,7 +204,7 @@ test('date planning keeps dietary and spending constraints when phrasing or the 
     const city = request.city.city;
     const reply = outing(city, request.details, { question, shared: undefined }, false, false);
     return { city: city.name, reply };
-  }
+  };
   for (const question of [
     original,
     'Plan a vegetarian date in Pune with a total budget of 2000. Just suggest a plan; keep matching off.',

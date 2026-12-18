@@ -172,3 +172,15 @@ test('a fresh deployment permit can resume only two interrupted calls within the
   assert.deepEqual([j.cycle, j.tokens, j.calls, j.astra], [3, 56000, 5, 0]);
   assert.equal(await resumeInterrupted(s, permit, io, 11), false);
 });
+
+test('the frozen date regression passes the same import and source checks as an agent test', async () => {
+  const { constraintTest } = await import('../diagnosis.mjs');
+  const { buildCandidate } = await import('../proposal.mjs');
+  const path = 'backend/src/knowledge/dateIntent.ts';
+  const files = { [path]: 'cheap|free|quiet', 'backend/src/knowledge/outings.ts': 'fixture' };
+  const patch = buildCandidate({ scenario: 'datePlan', deep: true, key: 'a'.repeat(64) }, files, {
+    edits: [{ path, before: files[path], after: 'cheap|free|quiet|vegetarian' }],
+    test: constraintTest,
+  });
+  assert.equal(patch['backend/src/__tests__/feedback_' + 'a'.repeat(20) + '.test.ts'], constraintTest);
+});
