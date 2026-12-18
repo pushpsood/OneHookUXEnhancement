@@ -5,14 +5,19 @@ import { receiveMedia } from '../mediaQueue';
 
 const gamma = {
   ONEHOOK_STAGE:'gamma', AZURE_STORAGE_ACCOUNT:'onehookstorageag8rob', AZURE_SESSION_CONTAINER:'aisessions',
-  ONEHOOK_DATA_API_AWS_ROLE_ARN:'arn:aws:iam::123456789012:role/OneHook-MrOneHook-gamma-Role',
+  ONEHOOK_DATA_API_AWS_ROLE_ARN:'arn:aws:iam::627367419734:role/OneHook-MrOneHook-gamma-Role',
   ONEHOOK_DATA_API_AWS_WEB_IDENTITY_AUDIENCE:'api://test',
 };
 test('legacy runs unchanged and isolated workers cannot run HTTP or touch another environment', () => {
   assert.equal(httpMode({}),'combined');
   assert.equal(httpMode({...gamma, ONEHOOK_COMPUTE_ROLE:'api'}),'api');
   for (const role of workers) {
-    const env={...gamma, ONEHOOK_COMPUTE_ROLE:role};
+    const env={...gamma, ONEHOOK_COMPUTE_ROLE:role,
+      ONEHOOK_DATA_API_AWS_ROLE_ARN: gamma.ONEHOOK_DATA_API_AWS_ROLE_ARN.replace('gamma-Role','gamma-'+role)};
+    if (role !== 'media') {
+      assert.throws(()=>workerRole({...gamma, ONEHOOK_COMPUTE_ROLE:role}));
+      assert.throws(()=>workerRole({...env, ONEHOOK_DATA_API_AWS_ROLE_ARN:env.ONEHOOK_DATA_API_AWS_ROLE_ARN.replace(role,'api')}));
+    }
     assert.equal(workerRole(env),role);
     assert.throws(()=>httpMode(env));
     assert.throws(()=>workerRole({...env, ONEHOOK_STAGE:'prod'}));
@@ -41,6 +46,18 @@ test('SQS drains stop on empty, shutdown, failure and the batch ceiling',async()
   assert.equal(await drainBatches(async()=>['erased'],()=>false),8);
   assert.equal(await drainBatches(async()=>assert.fail(),()=>true),0);
   await assert.rejects(drainBatches(async()=>['failed'],()=>false));
+});
+test('each SQS job fans out only on work, waits for pending batches and stops at eight reads', async()=>{
+  for (const cap of [2,4]) {
+    let active=0, peak=0, calls=0;
+    const poll=async()=>{ calls++; peak=Math.max(peak,++active); await Promise.resolve(); active--; return ['settled']; };
+    assert.equal(await drainBatches(poll,()=>false,cap),8);
+    assert.equal(peak,cap);
+    assert.equal(calls,8);
+    await drainBatches(async()=>{ calls++;return []; },()=>false,cap);
+    assert.equal(calls,9);
+  }
+  await assert.rejects(drainBatches(async()=>[],()=>false,5));
 });
 test('retry interrupted media work and confirm a poison copy before deleting a failed job',async()=>{
   const actions:string[]=[];

@@ -6,6 +6,10 @@ param imageSha256 string
 @secure()
 param settings object
 param active bool
+param publicIngress bool
+param domainCertificateId string
+param pendingDomain bool
+param apiFloor int
 @minValue(1)
 @maxValue(30)
 param intervalMinutes int
@@ -53,7 +57,19 @@ resource app 'Microsoft.App/containerApps@2025-01-01' = if (gamma && role == 'ap
       registries: registries
       activeRevisionsMode: 'Single'
       ingress: {
-        external: false
+        external: publicIngress
+        customDomains: pendingDomain ? [
+          {
+            name: 'chatbot.gamma.onehook.club'
+            bindingType: 'Disabled'
+          }
+        ] : empty(domainCertificateId) ? [] : [
+          {
+            name: 'chatbot.gamma.onehook.club'
+            bindingType: 'SniEnabled'
+            certificateId: domainCertificateId
+          }
+        ]
         allowInsecure: false
         targetPort: 8080
         transport: 'http'
@@ -73,7 +89,7 @@ resource app 'Microsoft.App/containerApps@2025-01-01' = if (gamma && role == 'ap
         })
       ]
       scale: {
-        minReplicas: 0
+        minReplicas: apiFloor
         maxReplicas: maxReplicas
         rules: [
           {

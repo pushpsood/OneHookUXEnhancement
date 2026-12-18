@@ -60,7 +60,7 @@ async function main() {
     process.once('SIGTERM', cancel);
     try {
       await job(role === 'erasure' ? 'erasure.poll' : 'pro.poll',
-        () => drainBatches(() => worker.pollOnce(), () => stop.signal.aborted));
+        () => drainBatches(() => worker.pollOnce(), () => stop.signal.aborted, role === 'erasure' ? 2 : 4));
     } finally { process.off('SIGTERM', cancel); }
   } finally { await telemetry?.flush(); }
 }

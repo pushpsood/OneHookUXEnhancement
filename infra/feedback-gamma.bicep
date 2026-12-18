@@ -2,7 +2,7 @@ targetScope = 'resourceGroup'
 
 // Operator bootstrap, gamma only. The release identity cannot grant permissions.
 // Existing resources are references only. The worker has its own keyless host account.
-resource api 'Microsoft.Web/sites@2024-04-01' existing = { name: 'onehook-chatbot-api' }
+// The isolated API's send-only grant is in serverless/access.py.
 resource openai 'Microsoft.CognitiveServices/accounts@2024-10-01' existing = { name: 'onehook-openai-svc' }
 resource sessions 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-05-01' existing = {
   name: 'onehookstorageag8rob/default/aisessions'
@@ -41,7 +41,6 @@ resource poison 'Microsoft.Storage/storageAccounts/queueServices/queues@2023-05-
 var blobOwner = subscriptionResourceId('Microsoft.Authorization/roleDefinitions','b7e6dc6d-f1e8-4753-8033-0f276bb0955b')
 var blobWriter = subscriptionResourceId('Microsoft.Authorization/roleDefinitions','ba92f5b4-2d11-453d-a403-e96b0029c9fe')
 var queueWriter = subscriptionResourceId('Microsoft.Authorization/roleDefinitions','974c5e8b-45b9-4653-ba55-5f855dd0fb88')
-var sender = subscriptionResourceId('Microsoft.Authorization/roleDefinitions','c6a89b2d-59bc-44d0-9896-0f6e12d7b80a')
 var modelUser = subscriptionResourceId('Microsoft.Authorization/roleDefinitions','5e0bd9bd-7b93-4f28-af87-19fc36ad61bd')
 
 resource hostAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for role in [blobOwner, queueWriter]: {
@@ -59,15 +58,6 @@ resource invokeModel 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   properties: {
     roleDefinitionId: modelUser
     principalId: worker.properties.principalId
-    principalType: 'ServicePrincipal'
-  }
-}
-resource enqueue 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  scope: jobs
-  name: guid(jobs.id, api.id, sender)
-  properties: {
-    roleDefinitionId: sender
-    principalId: api.identity.principalId
     principalType: 'ServicePrincipal'
   }
 }

@@ -6,14 +6,14 @@ resource workspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' existin
   name: 'mr-onehook-traces-gamma-ag8rob'
 }
 resource notify 'Microsoft.Insights/actionGroups@2023-01-01' existing = { name: 'mr-onehook-gamma-email' }
-resource api 'Microsoft.Web/sites@2024-04-01' existing = { name: 'onehook-chatbot-api' }
+resource api 'Microsoft.App/containerApps@2025-01-01' existing = { name: 'mr-gamma-api' }
 
 // Independent of the application process, credentials, ingestion and daily log quota.
 resource errors 'Microsoft.Insights/metricAlerts@2018-03-01' = if (gammaOnly) {
-  name: 'mr-onehook-gamma-http-5xx'
+  name: 'mr-onehook-gamma-compute-5xx'
   location: 'global'
   properties: {
-    description: 'Gamma App Service returned a server error. Check service health and trace failures in MrOneHookTrace_CL.'
+    description: 'Gamma Container Apps ingress returned a server error. Check service health and trace failures in MrOneHookTrace_CL.'
     severity: 1
     enabled: true
     scopes: [api.id]
@@ -26,8 +26,15 @@ resource errors 'Microsoft.Insights/metricAlerts@2018-03-01' = if (gammaOnly) {
         {
           name: 'ServerErrors'
           criterionType: 'StaticThresholdCriterion'
-          metricNamespace: 'Microsoft.Web/sites'
-          metricName: 'Http5xx'
+          metricNamespace: 'Microsoft.App/containerApps'
+          metricName: 'Requests'
+          dimensions: [
+            {
+              name: 'statusCodeCategory'
+              operator: 'Include'
+              values: ['5xx']
+            }
+          ]
           operator: 'GreaterThan'
           threshold: 0
           timeAggregation: 'Total'
@@ -61,10 +68,13 @@ var signals = [
   {
     name: 'heartbeat'
     severity: 1
-    description: 'API heartbeat or feedback recovery timer missing for 15 minutes. Check both processes, Monitor ingestion quota and identity permissions.'
+    description: 'API, feedback recovery or scheduled job missing for 15 minutes. Check Container Apps executions, Functions, ingestion quota and identity permissions.'
     query: '''MrOneHookTrace_CL
-| summarize Api=countif(Operation == "api.heartbeat"), Worker=countif(Operation == "feedback.recover")
-| where Api == 0 or Worker == 0'''
+| summarize Api=countif(Operation == "api.heartbeat"), Worker=countif(Operation == "feedback.recover"),
+    Erasure=countif(Service == "erasure" and Operation == "erasure.poll" and Outcome == "ok"),
+    Handover=countif(Service == "handover" and Operation == "pro.poll" and Outcome == "ok"),
+    Renewals=countif(Service == "renewals" and Operation == "pro.renew" and Outcome == "ok")
+| where Api == 0 or Worker == 0 or Erasure == 0 or Handover == 0 or Renewals == 0'''
   }
 ]
 resource alerts 'Microsoft.Insights/scheduledQueryRules@2023-12-01' = [for signal in signals: if (gammaOnly) {

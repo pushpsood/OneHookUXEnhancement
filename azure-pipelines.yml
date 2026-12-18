@@ -54,6 +54,7 @@ stages:
               phase: Before deployment
           - bash: |
               set -euo pipefail
+              python3 pipelines/safe-release.test.py
               bash pipelines/terraform.sh
               terraform -chdir=infra fmt -recursive -check
               terraform -chdir=infra init -backend=false -input=false -lockfile=readonly
@@ -63,8 +64,14 @@ stages:
             displayName: Validate infrastructure without Azure credentials
           - bash: |
               set -euo pipefail
-              az bicep build --file serverless/gamma.bicep --stdout > "$(Agent.TempDirectory)/gamma-compute.json"
+              for template in serverless/{bootstrap,gamma} infra/{feedback,monitor,alerts}-gamma; do
+                az bicep build --file "$template.bicep" --stdout > /dev/null
+              done
+              python3 -m py_compile serverless/access.py serverless/federation.py
               bash serverless/image.sh "$(Build.ArtifactStagingDirectory)"
+              cd "$(Build.ArtifactStagingDirectory)"
+              docker save "mr-onehook-gamma:$BUILD_SOURCEVERSION" | gzip -1 > compute.tar.gz
+              sha256sum compute.tar.gz > compute.sha256
             displayName: Validate gamma Container Apps and smoke test the isolated Linux package
           - publish: $(Build.ArtifactStagingDirectory)
             artifact: release
