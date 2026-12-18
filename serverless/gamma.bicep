@@ -1,9 +1,15 @@
-// Shadow gamma environment. Never creates a public endpoint or edits the serving App Service.
+// Gamma only. Configuration comes from the gamma Terraform outputs, independent of App Service.
 // Supply an immutable image and pre-authorized role identities. Start with manual jobs.
 targetScope = 'resourceGroup'
 
 @description('Private Azure Container Registry in this resource group, without the DNS suffix.')
-param registryName string
+param registryName string = 'ohgcomputeag8rob'
+@secure()
+param settings object
+param publicIngress bool = false
+param domainCertificateId string = ''
+@allowed([0,1])
+param apiFloor int = 0
 @minLength(64)
 @maxLength(64)
 param imageSha256 string
@@ -35,7 +41,6 @@ var gamma = resourceGroup().name == 'onehook-chatbot-rg'
 var region = 'southindia'
 var roles = ['api', 'media', 'erasure', 'handover', 'renewals']
 resource registry 'Microsoft.ContainerRegistry/registries@2023-07-01' existing = { name: registryName }
-resource source 'Microsoft.Web/sites@2023-12-01' existing = { name: 'onehook-chatbot-api' }
 resource storage 'Microsoft.Storage/storageAccounts@2023-05-01' existing = { name: 'onehookstorageag8rob' }
 resource queues 'Microsoft.Storage/storageAccounts/queueServices/queues@2023-05-01' = [for name in ['mr-media-gamma', 'mr-media-gamma-poison']: if (gamma) {
   name: '${storage.name}/default/${name}'
@@ -56,7 +61,6 @@ resource environment 'Microsoft.App/managedEnvironments@2025-01-01' = if (gamma)
 }
 
 // Copy only named non-secret configuration. Never expose list results in parameters or outputs.
-var settings = gamma ? list('${source.id}/config/appsettings', '2023-12-01').properties : {}
 var common = [
   'ONEHOOK_STAGE'
   'AZURE_STORAGE_ACCOUNT'
@@ -129,7 +133,10 @@ module compute 'role.bicep' = [for (role,i) in roles: if (gamma) {
     environmentId: environment.id
     registryHost: registry.properties.loginServer
     imageSha256: imageSha256
-    settings: toObject(keys[role], key => key, key => settings[key])
+    settings: toObject(keys[role], key => key, key => key == 'ONEHOOK_DATA_API_AWS_ROLE_ARN' ? replace(settings[key], 'gamma-Role', 'gamma-${role}') : settings[key])
+    publicIngress: publicIngress
+    domainCertificateId: domainCertificateId
+    apiFloor: apiFloor
     active: triggers[role]
     intervalMinutes: role == 'erasure' ? erasureMinutes : role == 'handover' ? handoverMinutes : renewalMinutes
     maxReplicas: i == 0 ? apiLimit : mediaLimit

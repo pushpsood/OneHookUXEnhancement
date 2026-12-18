@@ -37,17 +37,29 @@ export function workerRole(env: NodeJS.ProcessEnv): WorkerRole {
   requireGamma(env);
   const role = workers.find(name => name === env.ONEHOOK_COMPUTE_ROLE);
   if (!role) throw Error('Expected an isolated job');
-  if (role !== 'media' && (!env.ONEHOOK_DATA_API_AWS_ROLE_ARN?.match(/^arn:aws:iam::\d{12}:role\/OneHook-MrOneHook-gamma-Role$/) ||
+  if (role !== 'media' && (env.ONEHOOK_DATA_API_AWS_ROLE_ARN !==
+      'arn:aws:iam::627367419734:role/OneHook-MrOneHook-gamma-' + role ||
       !env.ONEHOOK_DATA_API_AWS_WEB_IDENTITY_AUDIENCE)) throw Error('Gamma federation required');
   return role;
 }
 
 // Each scheduled execution drains a bounded number of batches then exits. SQS owns retries and DLQ.
-export async function drainBatches(poll: () => Promise<readonly string[]>, stopped: () => boolean) {
+export async function drainBatches(poll: () => Promise<readonly string[]>, stopped: () => boolean, maxReaders = 1) {
+  // A single empty read ends an idle execution. Increase fan-out only for a busy queue.
+  // Each scheduled replica has its own ceiling and budget, and SQS owns visibility/redelivery.
+  if (!Number.isInteger(maxReaders) || maxReaders < 1 || maxReaders > 4) throw Error('Invalid reader limit');
+  let readers = 1;
   let handled = 0;
-  for (let i = 0; i < 8 && !stopped(); i++) {
-    const results = await poll();
+  for (let left = 8; left > 0 && !stopped();) {
+    const count = Math.min(readers, left);
+    left -= count;
+    const batches = await Promise.allSettled(Array.from({ length: count }, () => poll()));
+    const results = batches.flatMap(batch => {
+      if (batch.status === 'rejected') throw batch.reason;
+      return batch.value;
+    });
     if (!results.length) break;
+    readers = results.length >= count ? Math.min(readers * 2, maxReaders) : 1;
     if (results.includes('failed') || results.includes('malformed')) throw Error('Unsettled queue delivery');
     handled += results.length;
   }
