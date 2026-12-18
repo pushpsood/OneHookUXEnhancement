@@ -29,8 +29,10 @@ def paths(tree):
     return result
 a,b = paths(base),paths(tip)
 test, = b.keys()-a.keys()
-assert re.fullmatch('backend/src/__tests__/feedback_[a-f0-9]{20}[.]test[.]ts',test)
-assert test == 'backend/src/__tests__/feedback_'+os.environ['TICKET'][:20]+'.test.ts'
+stem = 'backend/src/__tests__/feedback_' + os.environ['TICKET'][:20]
+prior = stem + '.test.ts'
+# Preserve the first regression when a merged fix fails live release checks.
+assert test == (stem + '_followup.test.ts' if prior in a else prior)
 assert not a.keys()-b.keys()
 changed = {k for k,v in a.items() if v.read_bytes()!=b[k].read_bytes()}
 assert changed and all(re.fullmatch('backend/src/(agent|knowledge)/[a-zA-Z]+[.]ts',k) for k in changed)
