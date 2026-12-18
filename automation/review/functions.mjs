@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { acceptDiagnosis, resumeInterrupted } from './diagnosis.mjs';
 import { app } from '@azure/functions';
 import { timingSafeEqual, createHash } from 'node:crypto';
 import { controls, classify } from './investigation.mjs';
@@ -17,10 +19,17 @@ import {
   replayDuplicate,
   inspectReplay,
 } from './services.mjs';
+import { eventLink, reviewDue, schedule, watched } from './lifecycle.mjs';
+import { exercise } from './exercise.mjs';
+import { workerQuestion } from './worker-review.mjs';
+import { audit, publishReview, maintain, answerWorkerReview } from './services.mjs';
 import { validSignature } from './policy.mjs';
 import { isRef } from './cases.mjs';
 import { initial, links, advance, reopenEvidence } from './engine.mjs';
 
+// The optional data file is added only by a gamma deployment operator.
+const instruction = new URL('./operator.json', import.meta.url);
+const permit = existsSync(instruction) ? JSON.parse(readFileSync(instruction, 'utf8')) : undefined;
 const response = (status) => ({ status });
 const same = (a, b) =>
   !!a && Buffer.byteLength(a) === Buffer.byteLength(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b));
@@ -29,8 +38,8 @@ const enqueue = (event, visibilityTimeout = 0) =>
 const digest = (raw) => createHash('sha256').update(raw).digest('hex');
 const keyOk = (k) => typeof k === 'string' && /^[a-f0-9]{64}$/.test(k);
 const blob = (name) => state.getBlockBlobClient(name + '.json');
-const put = (client, value, conditions) =>
-  client.uploadData(Buffer.from(JSON.stringify(value)), { conditions });
+const put = (client, value, conditions, metadata) =>
+  client.uploadData(Buffer.from(JSON.stringify(value)), { conditions, metadata });
 async function read(client) {
   try {
     return JSON.parse((await client.downloadToBuffer()).toString());
@@ -65,22 +74,19 @@ app.http('githubReview', {
     if (payload.repository?.id !== cfg.binding.repo) return response(403);
     const kind = req.headers.get('x-github-event');
     if (kind === 'ping') return response(200);
-    let link;
-    if (
-      ['pull_request_review', 'pull_request_review_comment', 'pull_request'].includes(kind) &&
-      Number.isSafeInteger(payload.pull_request?.number)
-    )
-      link = 'pr-' + payload.pull_request.number;
-    if (
-      kind === 'check_run' &&
-      payload.action === 'completed' &&
-      [15368, 9426].includes(payload.check_run?.app?.id) &&
-      /^[a-f0-9]{40}$/.test(payload.check_run?.head_sha)
-    )
-      link = 'sha-' + payload.check_run.head_sha;
+    if (kind === 'push' && payload.ref === 'refs/heads/main' && /^[a-f0-9]{40}$/.test(payload.after)) {
+      await enqueue({ kind: 'main', digest: digest(raw) });
+      return response(202);
+    }
+    const link = eventLink(kind, payload);
     if (!link) return response(204);
     const pointer = await read(blob('links/' + link));
-    if (!keyOk(pointer?.key)) return response(204);
+    if (!keyOk(pointer?.key)) {
+      const question = existsSync(manifest) && workerQuestion(kind, payload, cfg.binding);
+      if (!question || !cfg.enable) return response(204);
+      await enqueue({ kind: 'workerQuestion', ...question });
+      return response(202);
+    }
     await enqueue({ kind, key: pointer.key, digest: digest(raw) });
     return response(202);
   },
@@ -93,7 +99,10 @@ app.http('azureBuild', {
     if (!req.headers.has('authorization')) return response(403);
     const cfg = await config();
     if (
-      !same(req.headers.get('authorization'), 'Basic ' + Buffer.from('onehook:' + cfg.azure).toString('base64'))
+      !same(
+        req.headers.get('authorization'),
+        'Basic ' + Buffer.from('onehook:' + cfg.azure).toString('base64'),
+      )
     )
       return response(403);
     const event = await req.json();
@@ -110,6 +119,19 @@ app.http('azureBuild', {
 });
 
 // Internal operator diagnostics only. No member, transcript, ticket contents or credentials.
+const manifest = new URL('./BUILD', import.meta.url);
+if (existsSync(manifest))
+  app.http('publishReviewDraft', {
+    route: 'review/draft',
+    authLevel: 'admin',
+    methods: ['POST'],
+    handler: async () => {
+      const cfg = await config();
+      if (!cfg.enable) return response(403);
+      const pr = await publishReview(cfg, JSON.parse(readFileSync(manifest, 'utf8')));
+      return pr ? { jsonBody: { pr } } : response(409);
+    },
+  });
 app.http('inspectReview', {
   route: 'review/status',
   methods: ['GET', 'POST'],
@@ -117,6 +139,23 @@ app.http('inspectReview', {
   handler: async (req) => {
     try {
       const cases = [];
+      if (req.query.get('probe') === 'exercise') {
+        if (req.method === 'POST') {
+          const run = digest(String(Date.now()));
+          await enqueue({ kind: 'exercise', run });
+          return { status: 202, jsonBody: { run } };
+        }
+        const run = req.query.get('run');
+        if (!keyOk(run)) return response(400);
+        const result = await read(blob('drills/latest'));
+        return result?.run === run ? { jsonBody: result } : response(404);
+      }
+      if (req.method === 'GET' && req.query.get('probe') === 'audit') {
+        const key = req.query.get('key');
+        if (!keyOk(key)) return response(400);
+        const result = await audit(await config(), await read(blob('cases/' + key)));
+        return result ? { jsonBody: result } : response(404);
+      }
       if (req.method === 'GET' && req.query.get('probe') === 'replay') {
         const id = Number(req.query.get('run'));
         if (!Number.isSafeInteger(id) || id <= 0) return response(400);
@@ -143,6 +182,10 @@ app.http('inspectReview', {
         );
         return { jsonBody: { board: 'validated' } };
       }
+      if (req.method === 'GET' && req.query.get('probe') === 'sweep') {
+        const cursor = await read(blob('maintenance/cursor'));
+        return { jsonBody: { at: cursor?.at, more: !!cursor?.next } };
+      }
       const key = req.query.get('key');
       if (key && !keyOk(key)) return response(400);
       const add = async (token) => {
@@ -168,6 +211,13 @@ app.http('inspectReview', {
           head: s.head,
           merge: s.merge,
           event: s.event,
+          cleanup: s.cleanup,
+          mergeKind: s.mergeKind,
+          reverted: s.reverted,
+          checkedMain: s.checkedMain,
+          nextReview: s.nextReview,
+          reminder: s.reminder?.sent ? 'sent' : s.reminder?.failed ? 'failed' : undefined,
+          comments: Object.keys(s.discussion ?? {}).length,
           cycle: s.investigation?.cycle,
           attempts: s.investigation?.calls,
           tokens: s.investigation?.tokens,
@@ -248,6 +298,84 @@ async function related(s) {
   await put(link, { key }, { ifMatch: response.etag });
 }
 
+// A bounded metadata scan repairs missed hooks, including closed PRs. Older
+// case blobs have no metadata. Read those once and migrate under the case lease.
+app.timer('reviewSweep', {
+  schedule: '0 */5 * * * *',
+  useMonitor: true,
+  handler: async () => {
+    if (!(await config()).enable) return;
+    const checkpoint = blob('maintenance/cursor');
+    const cursor = await read(checkpoint);
+    const pages = state
+      .listBlobsFlat({ prefix: 'cases/', includeMetadata: true })
+      .byPage({ maxPageSize: 500, continuationToken: cursor?.next || undefined });
+    const { value } = await pages.next();
+    const items = value?.segment?.blobItems ?? [];
+    const now = Date.now();
+    for (let i = 0; i < items.length; i += 8)
+      await Promise.all(
+        items.slice(i, i + 8).map(async (item) => {
+          const key = item.name.slice(6, -5);
+          if (!keyOk(key) || item.metadata?.watch === 'off' || Number(item.metadata?.due) > now) return;
+          if (!item.metadata?.watch) {
+            const client = blob('cases/' + key);
+            const legacy = await read(client);
+            if (!watched(legacy)) {
+              try {
+                await client.setMetadata(
+                  { ...item.metadata, watch: 'off' },
+                  { conditions: { ifMatch: item.properties.etag } },
+                );
+              } catch (e) {
+                if (![409, 412].includes(e.statusCode)) throw e;
+              }
+              return;
+            }
+          }
+          await enqueue({ kind: 'sweep', key });
+        }),
+      );
+    await put(checkpoint, { next: value?.continuationToken ?? null, at: now });
+  },
+});
+
+// One lease per comment. The bot marker repairs a lost reply acknowledgement.
+// No comment text, case keys or credentials are stored in the receipt.
+async function processWorkerQuestion(cfg, event) {
+  if (
+    !existsSync(manifest) ||
+    !['issue', 'line'].includes(event.origin) ||
+    ![event.pr, event.id].every((n) => Number.isSafeInteger(n) && n > 0)
+  )
+    return;
+  const receipt = blob('worker-discussions/' + event.pr + '-' + event.origin + '-' + event.id);
+  try {
+    await put(receipt, {}, { ifNoneMatch: '*' });
+  } catch (e) {
+    if (![409, 412].includes(e.statusCode)) throw e;
+  }
+  const lease = receipt.getBlobLeaseClient();
+  try {
+    await lease.acquireLease(60);
+  } catch (e) {
+    if (e.statusCode !== 409) throw e;
+    await enqueue(event, 20);
+    return;
+  }
+  const keep = setInterval(() => lease.renewLease().catch(() => {}), 20000);
+  try {
+    if ((await read(receipt))?.answered) return;
+    const deployed = JSON.parse(readFileSync(manifest, 'utf8'));
+    if (await answerWorkerReview(cfg, deployed, event)) {
+      await put(receipt, { answered: true, build: deployed.build }, { leaseId: lease.leaseId });
+    }
+  } finally {
+    clearInterval(keep);
+    await lease.releaseLease();
+  }
+}
+
 app.storageQueue('processReview', {
   queueName: 'review-events',
   connection: 'Events',
@@ -255,6 +383,30 @@ app.storageQueue('processReview', {
     try {
       const cfg = await config();
       if (!cfg.enable) throw Error('Disabled');
+      if (event.kind === 'workerQuestion') {
+        await processWorkerQuestion(cfg, event);
+        return;
+      }
+      if (event.kind === 'exercise') {
+        if (keyOk(event.run)) await put(blob('drills/latest'), { run: event.run, ...(await exercise()) });
+        return;
+      }
+      if (event.kind === 'main') {
+        const page = state
+          .listBlobsFlat({ prefix: 'cases/', includeMetadata: true })
+          .byPage({ maxPageSize: 500, continuationToken: event.cursor });
+        const { value } = await page.next();
+        const keys = (value?.segment?.blobItems ?? [])
+          .filter((x) => x.metadata?.watch === 'on')
+          .map((x) => x.name.slice(6, -5))
+          .filter(keyOk);
+        for (let i = 0; i < keys.length; i += 8)
+          await Promise.all(
+            keys.slice(i, i + 8).map((key) => enqueue({ kind: 'mainChanged', key, digest: event.digest })),
+          );
+        if (value?.continuationToken) await enqueue({ ...event, cursor: value.continuationToken });
+        return;
+      }
       const key = await locate(event, cfg);
       if (!keyOk(key)) return;
       const client = blob('cases/' + key);
@@ -269,11 +421,13 @@ app.storageQueue('processReview', {
       const keep = setInterval(() => lease.renewLease().catch(() => {}), 20000);
       try {
         const s = await read(client);
+        if (event.kind === 'sweep' && !reviewDue(s)) return;
         if (event.kind === 'reconcile' && s?.last === 'investigate')
           reopenEvidence(s, (await readCase(s.report.ref))?.c);
         if (
           !s ||
           (s.finished &&
+            !watched(s) &&
             !s.paused &&
             !['unconfirmed', 'gamma replay failed', 'manual revision needed'].includes(s.last))
         )
@@ -282,7 +436,12 @@ app.storageQueue('processReview', {
         if (receipt && s.received?.includes(receipt)) return;
         const save = async () => {
           s.at = new Date().toISOString();
-          await put(client, s, { leaseId: lease.leaseId });
+          await put(
+            client,
+            s,
+            { leaseId: lease.leaseId },
+            { watch: watched(s) ? 'on' : 'off', due: String(s.nextReview ?? 0) },
+          );
           for (const link of links(s)) {
             if (!s.indexed?.includes(link)) {
               await put(blob('links/' + link), { key });
@@ -305,19 +464,35 @@ app.storageQueue('processReview', {
           s.event = event.kind;
           delete s.failure;
           delete s.denied;
-          await advance(s, {
-            save,
-            valid,
-            evidence: () => evidence(s, save),
-            guidance: async () => (await readCase(c.ref))?.data?.guidance,
-            classify: (reason) => classify(s, reason, controls(s, save, modelRequest).azure),
-            board: () => board(c, s, save),
-            reflect: () => update(c, s),
-            related: () => related(s),
-            adapters: () => adapters(cfg, s, save),
-            replayDuplicate: (parent) => replayDuplicate(s, parent, save),
-            resolveDuplicate: async (proof) => (await current(proof.revision)) && (await update(c, s, proof)),
-          });
+          if (
+            event.kind === 'reconcile' &&
+            permit?.key === key &&
+            (await (s.developerDiagnosis ? resumeInterrupted : acceptDiagnosis)(s, permit, {
+              latest: async (ref) => (await readCase(ref))?.c,
+              confirm: inspectReplay,
+              live: current,
+            }))
+          )
+            await save();
+          const previouslyDone = s.done;
+          if (s.done && watched(s)) {
+            await board(c, s, save);
+            await maintain(cfg, s, save);
+          } else
+            await advance(s, {
+              save,
+              valid,
+              evidence: () => evidence(s, save),
+              guidance: async () => (await readCase(c.ref))?.data?.guidance,
+              classify: (reason) => classify(s, reason, controls(s, save, modelRequest).azure),
+              board: () => board(c, s, save),
+              reflect: () => update(c, s),
+              related: () => related(s),
+              adapters: () => adapters(cfg, s, save),
+              replayDuplicate: (parent) => replayDuplicate(s, parent, save),
+              resolveDuplicate: async (proof) =>
+                (await current(proof.revision)) && (await update(c, s, proof)),
+            });
           if (
             s.last === 'paused' &&
             s.alert &&
@@ -335,6 +510,12 @@ app.storageQueue('processReview', {
               await enqueue({ kind: 'intervention', key }, Math.min(600, 15 * 2 ** s.alert.tries));
             else if (!s.alert.sent) context.error('Intervention notification failed');
           }
+          if (s.reminder && !s.reminder.sent && !s.reminder.failed && !s.done && (await valid())) {
+            const notice = { ...s, alert: s.reminder, paused: true };
+            await sendIntervention(cfg, notice, save);
+          }
+          if (!previouslyDone && s.done && watched(s) && !s.related)
+            await enqueue({ kind: 'cleanup', key }, 5);
           if (s.last === 'retrying')
             await enqueue(
               { kind: 'retry', key },
@@ -343,12 +524,14 @@ app.storageQueue('processReview', {
           if (['PR opened', 'revision posted'].includes(s.last)) await enqueue({ kind: 'validate', key }, 5);
           if (s.last === 'email pending' && (event.retry ?? 0) < 12)
             await enqueue({ kind: 'mail', key, retry: (event.retry ?? 0) + 1 }, 20);
+          schedule(s);
           if (receipt) s.received = [...(s.received ?? []), receipt].slice(-64);
           await save();
           context.log('Gamma review', s.last);
         } catch (error) {
           s.failure = diagnostic(error);
           s.denied = error.operation;
+          schedule(s);
           await save();
           if (s.failure.endsWith(' status 429') && (event.throttles ?? 0) < 5) {
             const throttles = (event.throttles ?? 0) + 1;

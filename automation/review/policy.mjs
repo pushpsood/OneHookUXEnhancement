@@ -55,7 +55,16 @@ export function decide(b, pr, reviews) {
   if (pr.state === 'closed' && !pr.merged) return 'closed';
   const latest = latestReviews(b, reviews);
   if (latest.some((r) => r.state === 'CHANGES_REQUESTED')) return 'changes';
-  if (!latest.some((r) => r.state === 'APPROVED' && r.commit_id === b.head)) return 'waiting';
+  if (
+    !latest.some(
+      (r) =>
+        r.state === 'APPROVED' &&
+        r.commit_id === b.head &&
+        (!b.reviewAfter || Date.parse(r.submitted_at) > b.reviewAfter) &&
+        (!pr.merged || !pr.merged_at || Date.parse(r.submitted_at) <= Date.parse(pr.merged_at)),
+    )
+  )
+    return 'waiting';
   return pr.merged ? 'merged' : 'approved';
 }
 
