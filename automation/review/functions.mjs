@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { acceptDiagnosis } from './diagnosis.mjs';
+import { acceptDiagnosis, resumeInterrupted } from './diagnosis.mjs';
 import { app } from '@azure/functions';
 import { timingSafeEqual, createHash } from 'node:crypto';
 import { controls, classify } from './investigation.mjs';
@@ -316,7 +316,7 @@ app.storageQueue('processReview', {
           if (
             event.kind === 'reconcile' &&
             permit?.key === key &&
-            (await acceptDiagnosis(s, permit, {
+            (await (s.developerDiagnosis ? resumeInterrupted : acceptDiagnosis)(s, permit, {
               latest: async (ref) => (await readCase(ref))?.c,
               confirm: inspectReplay,
               live: current,

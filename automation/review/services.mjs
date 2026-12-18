@@ -36,7 +36,11 @@ async function request(url, token, method = 'GET', body, headers = {}) {
   const res = await fetch(url, {
     method,
     redirect: 'error',
-    signal: AbortSignal.timeout(45000),
+    // A deep code proposal can spend more than 45 seconds reasoning. Only
+    // this offline task gets the longer deadline within the four minute function timeout.
+    signal: AbortSignal.timeout(
+      body?.model === 'gpt-6.3-astra' && body?.max_completion_tokens === 7200 ? 150000 : 45000,
+    ),
     headers: {
       Authorization: 'Bearer ' + token,
       Accept: 'application/json',

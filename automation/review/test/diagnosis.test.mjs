@@ -139,3 +139,36 @@ test('unauthorized, changed, mixed, stale, exhausted and unproven cases retain e
     assert.equal(f.s.report.action, 'investigate');
   }
 });
+
+test('a fresh deployment permit can resume only two interrupted calls within the original limits', async () => {
+  const { resumeInterrupted } = await import('../diagnosis.mjs');
+  const { s, permit, io, data, report } = fixture();
+  assert.ok(await acceptDiagnosis(s, permit, io, 10));
+  const saved = readReport(report.ref, ticketUpdate(data, s.report, s));
+  io.latest = async () => saved;
+  const j = s.investigation;
+  j.infra = j.astra = 2;
+  j.tokens = 56000;
+  j.calls = 5;
+  for (let i = 0; i < 2; i++)
+    j.history.push({ event: 'inference', cycle: 2, model: 'astra', outcome: 'reserved' });
+  s.last = pause(s, 'budget');
+  s.finished = true;
+  assert.equal(await resumeInterrupted(s, permit, io, 11), false);
+  permit.cycle = 2;
+  for (const change of [
+    (a) => (a.investigation.tokens = 240000),
+    (a) => (a.investigation.calls = 18),
+    (a) => (a.investigation.runs = 18),
+    (a) => (a.investigation.history.at(-2).outcome = 'measured'),
+    (a) => a.investigation.patches.push('already returned'),
+    (a) => (a.binding.pr = 17),
+  ]) {
+    const copy = structuredClone(s);
+    change(copy);
+    assert.equal(await resumeInterrupted(copy, permit, io, 11), false);
+  }
+  assert.ok(await resumeInterrupted(s, permit, io, 11));
+  assert.deepEqual([j.cycle, j.tokens, j.calls, j.astra], [3, 56000, 5, 0]);
+  assert.equal(await resumeInterrupted(s, permit, io, 11), false);
+});
