@@ -56,10 +56,15 @@ async function run() {
     const { etag } = await blob.getProperties();
     const record = await read();
     assert.ok(record.pending?.sealed && record.pending.attempts === 0 && record.helpful === recover);
+    const deadline = Date.parse(receipts[0].rating.explainUntil);
+    assert.equal(deadline, record.pending.at + 300000);
+    // Acquire the synthetic lease shortly before the first scheduled delivery.
+    await wait(Math.max(0, deadline - Date.now() - 10000));
+    assert.equal((await read()).pending?.attempts, 0);
     if (recover) {
       // Simulate a worker that claimed a record, then died before writing the
       // ticket. The normal event arrives during this lease and cannot claim it.
-      const due = Date.now() + 65000;
+      const due = deadline + 65000;
       const abandoned = { ...record, pending: { ...record.pending, attempts: 1, due } };
       await blob.uploadData(Buffer.from(JSON.stringify(abandoned)), {
         conditions: { ifMatch: etag }, metadata: { due: String(due), status: 'pending' },
@@ -68,7 +73,7 @@ async function run() {
       event = JSON.stringify({ v: 1, ref, rev: hash(record.pending.sealed) });
       // A finite lease blocks this case's claim across the first host delivery.
       // It expires even if the runner is killed.
-      await blob.getBlobLeaseClient().acquireLease(38);
+      await blob.getBlobLeaseClient().acquireLease(52);
     }
   } finally {
     await request(chat, 204, undefined, undefined, 'DELETE');
@@ -86,7 +91,7 @@ async function run() {
     console.log('Host dequeues', delivery.dequeueCount, 'review attempts', delivery.attempts);
     if (recover) {
       assert.equal(delivery.attempts, 2);
-      assert.ok(Date.now() - Date.parse(ticket.at) >= 125000, 'Review completed before reconciliation was due');
+      assert.ok(Date.now() - Date.parse(ticket.at) >= 425000, 'Review completed before reconciliation was due');
       await request(chat, 404);
       console.log('Recovery republished the abandoned review after lease expiry.');
       return;

@@ -169,7 +169,7 @@ structure FeedbackTicket {
     hasDetail: Boolean
 }
 
-/// Rate once. Exact retries are idempotent. The original choice accepts one optional explanation for 60 seconds.
+/// Rate once. Exact retries are idempotent. There are five minutes for one explanation, plus two minutes once for active typing.
 /// A rated excerpt can survive chat deletion until review. Never send files or message certificates.
 @idempotent
 @http(method: "POST", uri: "/api/member/product-connection-chat/feedback")
@@ -191,7 +191,9 @@ structure SubmitChatFeedbackRequest {
     feedbackToken: FeedbackToken,
     @required
     helpful: Boolean,
-    detail: FeedbackDetail
+    detail: FeedbackDetail,
+    /// Send true without detail only while editing near expiry. Never transmit a draft.
+    extend: Boolean
 }
 
 /// Visible only to the member who rated this reply. Explanation text is never returned.
@@ -201,7 +203,9 @@ structure ReplyRating {
     @required
     hasDetail: Boolean,
     /// UTC deadline for the one optional explanation. Absent when the rating is final.
-    explainUntil: String
+    explainUntil: String,
+    /// True if the one-time typing extension was already granted.
+    extensionUsed: Boolean
 }
 
 structure SubmitChatFeedbackResponse {

@@ -615,7 +615,7 @@ List open gamma tickets. Supply an opaque revision handle to resolve one. Config
 
 ### `SubmitChatFeedback`
 
-The first choice is final. A member may add one explanation to that choice before the server deadline, 60 seconds after the first vote. Review waits for the explanation or deadline. A conflicting vote or late explanation returns HTTP 409. An identical retry returns the original acknowledgement. Restore the saved selection from `rating` on the assistant turn. Show the retention notice before rating. A rated excerpt survives chat deletion until review. Never log the token or note.
+The first choice is final. A member may add one explanation to that choice before the server deadline, five minutes after the first vote. When the editor is active with a recent nonblank edit in the final ten seconds, send the same vote with `extend: true` and omit `detail`. The server accepts this only in the last 30 seconds and adds exactly two minutes to the original deadline once. Use the returned `explainUntil` and `extensionUsed` across devices. Never send drafts. Review waits for the explanation or deadline. A conflicting vote or late explanation returns HTTP 409. An identical retry returns the original acknowledgement. Restore the saved selection from `rating` on the assistant turn. Show the retention notice before rating. A rated excerpt survives chat deletion until review. Never log the token or note.
 
 - **HTTP:** `POST /api/member/product-connection-chat/feedback` · **Auth:** `cognito` · **Success:** `200`
 - **Command:** `SubmitChatFeedbackCommand`
@@ -1059,8 +1059,11 @@ Empty response object `{}` returned on `204 No Content`.
 | `feedbackToken` | `string` | Yes | Opaque proof from this assistant reply. |
 | `helpful` | `boolean` | Yes | True for thumbs up. |
 | `detail` | `string` | No | Optional note up to 1000 characters. |
+| `extend` | `boolean` | No | Request one typing extension without a note. |
 
 #### `ReplyRating`
+
+The optional boolean `extensionUsed` indicates that the original deadline was extended.
 
 | Field | Type | Required | Description |
 |---|---|---|---|

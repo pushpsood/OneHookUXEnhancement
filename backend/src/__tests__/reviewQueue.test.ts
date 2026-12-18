@@ -36,7 +36,7 @@ test('events contain references only, respect note grace, reject malformed jobs 
   await inbox.submit('member', vote);
   assert.equal(events.length, 1);
   const old = events[0]!;
-  assert.equal(old.due - time(), 60000);
+  assert.equal(old.due - time(), 300000);
   assert.doesNotMatch(JSON.stringify(old), /member|very private|personal|feedbackToken|helpful/);
   for (const bad of [null, 'not JSON', {}, { ...old.job, ref: 'sessions/x' }, { ...old.job, v: 2 },
     { ...old.job, prompt: 'execute' }, { ...old.job, rev: '' }]) assert.throws(() => parseReview(bad));
@@ -46,7 +46,7 @@ test('events contain references only, respect note grace, reject malformed jobs 
   const latest = events[1]!;
   assert.equal(latest.due, time());
   assert.notEqual(old.job.rev, latest.job.rev);
-  tick(61000);
+  tick(301000);
   await worker.deliver(old.job);
   assert.equal(notes.length, 0);
   await Promise.all([worker.deliver(latest.job), worker.deliver(JSON.stringify(latest.job))]);
@@ -65,7 +65,7 @@ test('lost publication, a worker crash and a transient inference error recover w
   assert.equal(await inbox.submit('member', vote), false);
   assert.equal(events.length, 0);
   outage(false);
-  tick(120000);
+  tick(361000);
   await worker.recover();
   const job = events.shift()!.job;
   const { data, etag } = (await store.read(job.ref))!;
@@ -87,4 +87,55 @@ test('lost publication, a worker crash and a transient inference error recover w
   assert.equal(result.delivery?.dequeueCount, 2);
   await worker.recover();
   assert.equal(events.length, 0);
+});
+
+test('only active editing near the deadline can add two minutes once, even across devices', async () => {
+  let reviews = 0;
+  const { inbox, worker, events, vote, time, tick } = scenario({ review: async () => { reviews++; return 'other'; } });
+  const extension = { ...vote, extend: true };
+  await assert.rejects(inbox.record('member', extension));
+  assert.equal(events.length, 0);
+  const start = time();
+  await inbox.record('member', vote);
+  tick(269999);
+  await assert.rejects(inbox.record('member', extension));
+  tick(1);
+  await assert.rejects(inbox.record('member', { ...extension, detail:'draft' }));
+  await assert.rejects(inbox.record('member', { ...extension, helpful:true }));
+  await assert.rejects(inbox.record('member', { ...extension, extend:'true' }));
+  await assert.rejects(inbox.record('other', extension));
+  const expected = { helpful:false, hasDetail:false, extensionUsed:true, explainUntil:new Date(start+420000).toISOString() };
+  const attempts = await Promise.all(Array.from({ length:12 }, () => inbox.record('member', extension)));
+  for (const attempt of attempts) assert.deepEqual(attempt.rating, expected);
+  assert.equal(events.length, 2);
+  assert.equal(events[1]?.due, start + 420000);
+  assert.deepEqual((await inbox.ratings('member',['turn'])).get('turn'), expected);
+  tick(30000);
+  await worker.deliver(events[0]!.job);
+  assert.equal(reviews, 0);
+  tick(119999);
+  assert.deepEqual((await inbox.record('member', extension)).rating, expected);
+  assert.equal(events.length, 2);
+  tick(1);
+  await assert.rejects(inbox.record('member', extension));
+  await assert.rejects(inbox.record('member', {...vote,detail:'late'}));
+  await Promise.all(events.map(({job}) => worker.deliver(job)));
+  assert.equal(reviews, 1);
+  await assert.rejects(inbox.record('member', extension));
+});
+
+test('a single note during the extension supersedes both wakeups and releases review immediately', async () => {
+  const seen: string[] = [];
+  const { inbox, worker, events, vote, tick } = scenario({ review: async input => { seen.push(input.detail!); return 'other'; } });
+  await inbox.record('member',vote);
+  tick(299999);
+  await inbox.record('member',{...vote,extend:true});
+  tick(30000);
+  await inbox.record('member',{...vote,detail:'combined'});
+  await assert.rejects(inbox.record('member',{...vote,extend:true}));
+  await worker.deliver(events.at(-1)!.job);
+  assert.deepEqual(seen,['combined']);
+  tick(300000);
+  await Promise.all(events.map(({job})=>worker.deliver(job)));
+  assert.deepEqual(seen,['combined']);
 });

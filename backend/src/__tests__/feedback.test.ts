@@ -76,7 +76,7 @@ test('untrusted analysis cannot write a prompt and outages escalate after bounde
   await inbox.submit('a', vote);
   for (let i = 0; i < 4; i++) {
     assert.ok(row().pending);
-    tick(180000);
+    tick(300000);
     await inbox.drain();
   }
   assert.equal(row().ticket.review, 'needs human review');
@@ -91,7 +91,7 @@ test('private content is excluded, and account erasure during analysis cannot re
     return 'other';
   } });
   await inbox.submit('a', { feedbackToken: inbox.issue('a', { ...exchange, connected: true }), helpful: false });
-  tick(60000);
+  tick(300000);
   await inbox.drain();
   assert.ok(captured);
   assert.equal(captured.prompt, undefined);
@@ -220,7 +220,7 @@ test('restored ratings are private and the original deadline cannot move on a re
   assert.ok(initial.rating.explainUntil);
   assert.equal((await inbox.ratings('b',['a'])).size,0);
   assert.deepEqual((await inbox.ratings('a',['a'])).get('a'),initial.rating);
-  tick(59999);
+  tick(299999);
   assert.deepEqual(await inbox.record('a',vote),initial);
   await assert.rejects(inbox.record('a',{...vote,helpful:true}),VoteLocked);
   tick(1);

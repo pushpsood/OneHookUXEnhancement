@@ -1201,7 +1201,7 @@
         },
         "/api/member/product-connection-chat/feedback": {
             "post": {
-                "description": "Rate once. Exact retries are idempotent. The original choice accepts one optional explanation for 60 seconds.\nA rated excerpt can survive chat deletion until review. Never send files or message certificates.",
+                "description": "Rate once. Exact retries are idempotent. There are five minutes for one explanation, plus two minutes once for active typing.\nA rated excerpt can survive chat deletion until review. Never send files or message certificates.",
                 "operationId": "SubmitChatFeedback",
                 "requestBody": {
                     "content": {
@@ -3109,6 +3109,10 @@
                     "explainUntil": {
                         "type": "string",
                         "description": "UTC deadline for the one optional explanation. Absent when the rating is final."
+                    },
+                    "extensionUsed": {
+                        "type": "boolean",
+                        "description": "True if the one-time typing extension was already granted."
                     }
                 },
                 "required": [
@@ -3228,6 +3232,10 @@
                         "maxLength": 1000,
                         "minLength": 1,
                         "format": "password"
+                    },
+                    "extend": {
+                        "type": "boolean",
+                        "description": "Send true without detail only while editing near expiry. Never transmit a draft."
                     }
                 },
                 "required": [

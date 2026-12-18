@@ -547,6 +547,8 @@ export interface ReplyRating {
   hasDetail: boolean;
   /** UTC deadline for the one optional explanation. Absent when the rating is final. */
   explainUntil?: string;
+  /** True if the one-time typing extension was already granted. */
+  extensionUsed?: boolean;
 }
 
 export interface ReviewChatFeedbackRequestContent {
@@ -598,6 +600,8 @@ export interface SubmitChatFeedbackRequestContent {
   feedbackToken: string;
   helpful: boolean;
   detail?: string;
+  /** Send true without detail only while editing near expiry. Never transmit a draft. */
+  extend?: boolean;
 }
 
 export interface SubmitChatFeedbackResponseContent {

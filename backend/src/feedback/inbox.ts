@@ -8,8 +8,10 @@ import type { Evidence, Ticket } from './reviewer';
 
 import type { ReplyRating } from '../generated/mrOneHookModels';
 
-export const explanationWindowMs = 60_000;
-interface Pending { sealed: string; due: number; attempts: number; at: number; explainUntil?: number; hasDetail?: boolean }
+export const explanationWindowMs = 5 * 60_000;
+const typingExtensionMs = 2 * 60_000;
+const extensionThresholdMs = 30_000;
+interface Pending { sealed: string; due: number; attempts: number; at: number; explainUntil?: number; extensionUsed?: boolean; hasDetail?: boolean }
 interface Record {
   version: 1;
   fingerprint: string;
@@ -84,7 +86,7 @@ function project(data: Record, now: number): ReplyRating {
   const hasDetail = data.ticket?.hasDetail ?? p?.hasDetail ?? false;
   return { helpful: data.helpful, hasDetail,
     ...(!hasDetail && p && !p.attempts && p.explainUntil && now < p.explainUntil
-      ? { explainUntil: new Date(p.explainUntil).toISOString() } : {}) };
+      ? { explainUntil: new Date(p.explainUntil).toISOString(), ...(p.extensionUsed && { extensionUsed: true }) } : {}) };
 }
 export interface FeedbackPort {
   issue(subject: string, exchange: Exchange): string | undefined;
@@ -123,8 +125,11 @@ export class FeedbackInbox implements FeedbackPort {
   }
 
   async record(subject: string, input: unknown) {
-    if (!input || typeof input !== 'object' || Object.keys(input).some(k => !['helpful','feedbackToken','detail'].includes(k))) throw new InvalidVote();
-    const { helpful, feedbackToken, detail } = input as { helpful?: unknown; feedbackToken?: unknown; detail?: unknown };
+    if (!input || typeof input !== 'object' || Object.keys(input).some(k => !['helpful','feedbackToken','detail','extend'].includes(k))) throw new InvalidVote();
+    const { helpful, feedbackToken, detail, extend } = input as {
+      helpful?: unknown; feedbackToken?: unknown; detail?: unknown; extend?: unknown;
+    };
+    if (extend !== undefined && (extend !== true || detail !== undefined)) throw new InvalidVote();
     if (typeof helpful !== 'boolean' || typeof feedbackToken !== 'string' || feedbackToken.length > 12000 ||
       (detail !== undefined && (typeof detail !== 'string' || detail.length > 1000 || !detail.trim()))) throw new InvalidVote();
     let receipt: Receipt;
@@ -139,6 +144,23 @@ export class FeedbackInbox implements FeedbackPort {
       try {
         const existing = await this.store.read(path);
         const now = this.now();
+        if (extend) {
+          // Only a signal reaches the service. Never store a draft or track keystrokes.
+          const p = existing?.data.pending;
+          if (!existing || existing.data.helpful !== helpful || existing.data.ticket || !p ||
+              p.attempts || p.hasDetail || !p.explainUntil || now >= p.explainUntil) throw new VoteLocked();
+          if (p.extensionUsed) return { reviewed:false, rating:project(existing.data, now) };
+          if (p.explainUntil !== p.at + explanationWindowMs || now < p.explainUntil - extensionThresholdMs)
+            throw new VoteLocked();
+          const due = p.explainUntil + typingExtensionMs;
+          const data = { ...existing.data, pending: { ...p, due, explainUntil:due, extensionUsed:true } };
+          // The worker compares the same ETag before claiming. The original wakeup reads the
+          // new due time. The timer sweep recovers a failed publication of the second wakeup.
+          if (!await this.store.write(path, data, existing.etag)) continue;
+          try { await this.queue.send(eventFor(path, p.sealed), due); }
+          catch (error) { recordError(error, undefined, 'degraded'); }
+          return { reviewed:false, rating:project(data, this.now()) };
+        }
         let evidence = event;
         if (existing) {
           const previous = existing.data;

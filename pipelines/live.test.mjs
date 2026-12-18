@@ -237,7 +237,9 @@ test('live release verification', { timeout: 300_000 }, async t => {
       vote = { feedbackToken: first.feedbackToken, helpful: true, detail: 'Synthetic gamma release verification. Clear follow-up.' };
       const choice = { feedbackToken: first.feedbackToken, helpful: true };
       const saved = await request(memberPath + '/feedback', 200, choice, owner);
-      assert.ok(saved.rating?.helpful && !saved.rating.hasDetail && Date.parse(saved.rating.explainUntil) > Date.now());
+      const ttl = Date.parse(saved.rating?.explainUntil) - Date.now();
+      assert.ok(saved.rating?.helpful && !saved.rating.hasDetail && ttl > 270000 && ttl <= 310000);
+      await request(memberPath + '/feedback', 409, { ...choice, extend:true }, owner);
       await request(memberPath + '/feedback', 409, { ...choice, helpful:false }, owner);
       const submitted = await request(memberPath + '/feedback', 200, vote, owner);
       assert.deepEqual(submitted.rating, { helpful:true, hasDetail:true });
