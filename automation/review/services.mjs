@@ -1,4 +1,4 @@
-import { intent } from './discussion.mjs';
+import { intent, explainPatch } from './discussion.mjs';
 import {
   approved,
   branchHead,
@@ -15,7 +15,7 @@ import { createHash } from 'node:crypto';
 import { ManagedIdentityCredential } from '@azure/identity';
 import { BlockBlobClient, ContainerClient } from '@azure/storage-blob';
 import { QueueClient } from '@azure/storage-queue';
-import { checksOK, deniedOperation } from './policy.mjs';
+import { checksOK, deniedOperation, editable } from './policy.mjs';
 import { boards } from './board.mjs';
 import { mainRevision, repository, reviewSnapshot } from './repository.mjs';
 import { readReport, ticketUpdate, isRef } from './cases.mjs';
@@ -438,7 +438,7 @@ export async function adapters(cfg, s, save) {
   const meter = controls(s, save, azure);
   const binding = s.binding;
   const c = s.report;
-  const gh = await github({ ...cfg, binding }, cfg.enable);
+
   const live = async () => (await readCase(c.ref))?.c?.key === c.key;
   if (
     binding.repo !== cfg.binding.repo ||
@@ -446,6 +446,8 @@ export async function adapters(cfg, s, save) {
     !ownedBranch(binding.branch, c.key)
   )
     throw Error('Binding mismatch');
+  if (s.resolved) return { save, notify: () => notify({ ...cfg, binding }, s, save) };
+  const gh = await github({ ...cfg, binding }, cfg.enable);
   binding.reviewers = cfg.binding.reviewers;
   const snapshot = async () => enrich(gh, binding, await reviewSnapshot(gh, binding));
   const writable = async () => {
@@ -494,6 +496,8 @@ export async function adapters(cfg, s, save) {
       }
       return null;
     }
+    s.proving = sha;
+    s.proofRun = run.id;
     if (run.status !== 'completed') return null;
     return (await passed(run, ['Prove regression before and after the proposed edit'])) && run.id;
   };
@@ -502,6 +506,14 @@ export async function adapters(cfg, s, save) {
     save,
     snapshot,
     intent: (body) => intent(meter.azure, body),
+    async answer(body) {
+      const diff = await gh('compare/' + binding.base + '...' + s.head);
+      return explainPatch(
+        meter.azure,
+        body,
+        (diff.files ?? []).filter((f) => editable.includes(f.filename) && f.status === 'modified'),
+      );
+    },
     async reply(body) {
       if (!(await live())) throw Error('Case changed');
       return gh('issues/' + binding.pr + '/comments', 'POST', { body });
@@ -588,6 +600,7 @@ export async function adapters(cfg, s, save) {
         }
         return false;
       }
+      s.validating = sha;
       s.validationRun = build.id;
       if (
         !(await passed(build, [
@@ -756,7 +769,15 @@ export async function audit(cfg, s) {
   const view = await enrich(gh, b, await reviewSnapshot(gh, b));
 
   const revision = s.merge;
+  const evidence = await adapters(
+    { ...cfg, enable: false },
+    { ...s, binding: b, resolved: false },
+    async () => {
+      throw Error('Read only');
+    },
+  );
   return {
+    validation: await evidence.mergedEvidence(revision),
     pr: b.pr,
     approval: approved({ ...s, binding: b }, view) && view.pr.merge_commit_sha === revision,
     mergedBy: view.pr.merged_by?.type === 'User' ? 'human' : 'app',

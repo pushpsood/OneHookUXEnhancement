@@ -428,6 +428,7 @@ app.storageQueue('processReview', {
             }))
           )
             await save();
+          const previouslyDone = s.done;
           if (s.done && watched(s)) {
             await board(c, s, save);
             await maintain(cfg, s, save);
@@ -467,6 +468,8 @@ app.storageQueue('processReview', {
             const notice = { ...s, alert: s.reminder, paused: true };
             await sendIntervention(cfg, notice, save);
           }
+          if (!previouslyDone && s.done && watched(s) && !s.related)
+            await enqueue({ kind: 'cleanup', key }, 5);
           if (s.last === 'retrying')
             await enqueue(
               { kind: 'retry', key },

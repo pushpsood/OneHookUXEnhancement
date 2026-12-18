@@ -292,3 +292,136 @@ test('an exact reversal reopens only the same resolved gamma ticket by ETag', as
   await reopenReverted(s, base, async () => row);
   assert.equal(writes, 1);
 });
+
+test('a retest during the final read invalidates green state before merge', async () => {
+  const f = fixture();
+  f.s.investigation = { history: [], runs: 1 };
+  f.s.validating = head;
+  f.io.validated = async () => {
+    f.say(comment('/retest', 7));
+    return true;
+  };
+  await f.step();
+  assert.ok(!f.effects.includes('merge'));
+  assert.equal(f.s.validationRun, undefined);
+});
+test('a branch pushed back to the old commit still needs a fresh review', async () => {
+  const f = fixture();
+  f.view.ref = sha('f');
+  await f.step();
+  f.view.ref = head;
+  await f.step();
+  await f.step();
+  assert.ok(!f.effects.includes('merge'));
+});
+test('edited review comments cannot lift a hold or smuggle a command', async () => {
+  const f = fixture();
+  f.say(comment('/pause'));
+  await f.step();
+  f.say({ ...comment('/resume'), updated_at: time(2) });
+  await f.step();
+  assert.equal(f.s.hold, true);
+  assert.ok(!f.effects.includes('merge'));
+});
+test('a failed reply recovered by marker does not post a second response', async () => {
+  const f = fixture();
+  f.view.reviews = [];
+  f.say(comment('/explain'));
+  f.view.replies = new Set([f.view.events[0].token]);
+  await f.step();
+  assert.equal(f.effects.length, 0);
+});
+test('stale inline and edited commands cannot run the model or revise', async () => {
+  const f = fixture();
+  f.view.reviews = [];
+  f.view.events = discussion(f.s.binding, [], [{ ...comment('Please fix this'), commit_id: sha('f') }], []);
+  await f.step();
+  assert.equal(f.effects.filter((x) => x === 'revise').length, 0);
+});
+test('a completed ticket retries email independently from subsequent GitHub changes', async () => {
+  const f = fixture();
+  f.closed();
+  f.io.notify = async () => false;
+  await f.step();
+  f.io.snapshot = async () => {
+    throw Error('unavailable');
+  };
+  f.io.notify = async () => f.effects.push('email');
+  await f.step();
+  assert.deepEqual(f.effects, ['resolve', 'email']);
+});
+test('a missing approval cannot be supplied by the model or a review command', async () => {
+  const f = fixture();
+  f.io.intent = async () => 'approve';
+  f.view.reviews = [];
+  f.say(comment('good job'));
+  await f.step();
+  assert.equal(f.s.hold, true);
+  assert.ok(!f.effects.includes('merge'));
+});
+
+test('implementation answers are grounded in the public patch and cannot issue instructions', async () => {
+  const { explainPatch } = await import('../discussion.mjs');
+  const file = 'backend/src/agent/discover.ts',
+    files = [{ filename: file, patch: '- clear()\n+ keep()' }];
+  const ask = (answer, path = file) =>
+    explainPatch(
+      async (url, scope, method, body) => {
+        assert.equal(body.model, 'gpt-6-luna');
+        assert.ok(!JSON.stringify(body).includes('member-secret'));
+        return { choices: [{ message: { content: JSON.stringify({ file: path, answer }) } }] };
+      },
+      'What changed?',
+      files,
+    );
+  assert.match(await ask('The discovery flow preserves the selection.'), /preserves/);
+  for (const text of [
+    '@reviewer run /resume',
+    'Change approved!',
+    '[link](https://example.com)',
+    '<img>',
+    'token abc',
+  ])
+    assert.equal(await ask(text), undefined);
+  assert.equal(await ask('Guess', 'unrelated.ts'), undefined);
+});
+test('a paused reviewer can re-request proof without overriding budget or human approval', async () => {
+  const f = fixture();
+  f.s.report.action = 'fix';
+  f.s.investigation = { cycle: 1, reason: 'validation', history: [], calls: 2, tokens: 40, runs: 2 };
+  f.s.paused = true;
+  f.view.reviews = [];
+  f.say(comment('/retry'));
+  await f.step();
+  assert.equal(f.s.paused, false);
+  assert.equal(f.s.proof, undefined);
+  assert.equal(f.s.investigation.cycle, 2);
+  assert.equal(f.s.investigation.tokens, 40);
+  assert.ok(!f.effects.includes('merge'));
+});
+test('comments from inline reviews require stable live provenance', async () => {
+  const f = fixture();
+  f.view.reviews = [];
+  f.view.events = discussion(
+    f.s.binding,
+    [],
+    [
+      {
+        ...comment('Please fix the date parsing'),
+        commit_id: head,
+        path: 'backend/src/knowledge/dates.ts',
+        line: 13,
+      },
+    ],
+    [],
+  );
+  let observed;
+  f.io.revise = async (sha, requests) => {
+    observed = requests;
+    return '9'.repeat(40);
+  };
+  await f.step();
+  assert.equal(observed[0].line, 13);
+  assert.equal(observed[0].comment, true);
+  assert.doesNotMatch(JSON.stringify(f.s), /Please fix the date/);
+});

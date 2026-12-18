@@ -1,3 +1,4 @@
+import { decide, latestReviews } from './policy.mjs';
 import { approved, identity } from './lifecycle.mjs';
 import { conversations } from './discussion.mjs';
 import { note, summary } from './investigation.mjs';
@@ -47,9 +48,24 @@ export async function screen(io, s, v, final = false) {
   if (!v.events) return;
   const { pr } = v;
   if (!identity(s, pr)) return 'PR identity changed';
-  if (pr.head.sha !== s.head || (!pr.merged && v.ref && v.ref !== s.head)) return 'branch changed';
+  const requireReview = () => {
+    s.needsReview = true;
+    s.reviewAfter = Math.max(
+      s.reviewAfter ?? 0,
+      Date.now(),
+      ...v.reviews
+        .filter((r) => r.state === 'APPROVED' && s.binding.reviewers.includes(r.user?.id))
+        .map((r) => Date.parse(r.submitted_at) || 0),
+    );
+  };
+  if (pr.head.sha !== s.head || (!pr.merged && v.ref && v.ref !== s.head)) {
+    requireReview();
+    return 'branch changed';
+  }
   const requests = await conversations(io, s, v);
+  const retest = s.retryRequested;
   retry(s, pr.merged);
+  if (final && retest && !s.paused) return 'review changed';
   if (s.abandoned) return 'abandoned';
   if (s.reopening) {
     delete s.reopening;
@@ -57,24 +73,24 @@ export async function screen(io, s, v, final = false) {
   }
   const status = statusFor(s, v);
   if (status) {
-    if (s.last !== status) s.needsReview = true;
+    if (s.last !== status) requireReview();
     return status;
   }
-  if (s.needsReview) {
+  if (s.needsReview && !pr.merged) {
     delete s.needsReview;
-    s.reviewAfter = Date.now();
+    s.reviewAfter = Math.max(s.reviewAfter ?? 0, Date.now());
     return 'reopened';
   }
   if (s.paused) return 'paused';
+  if (s.hold && !pr.merged) return 'paused by reviewer';
   if (pr.merged) {
     if (!approved(s, v) || s.hold || s.pendingComments) return 'manual merge needs investigation';
     if (!s.mergeKind)
       s.mergeKind = pr.merged_by?.type === 'Bot' && pr.merged_by.id === s.binding.bot ? 'agent' : 'manual';
     return;
   }
-  if (requests?.length) {
+  if (requests?.length && pr.base.sha === s.binding.base) {
     if (final) return 'review changed';
-    if (pr.base.sha !== s.binding.base) return 'requested changes need updated base';
     const head = await io.revise(s.head, requests);
     delete s.pendingComments;
     if (!head) {
@@ -87,14 +103,13 @@ export async function screen(io, s, v, final = false) {
     await io.save();
     return 'revision posted';
   }
-  if (s.hold) return 'paused by reviewer';
 }
-import { decide, latestReviews } from './policy.mjs';
 
 // The adapters use a blob lease and ETags. Checkpoint effects before the next
 // transition. A duplicate or late event re-reads authoritative state.
 export async function reconcile(io, state) {
   if (state.done) return 'complete';
+  if (state.resolved) return finish(io, state);
   const view = await io.snapshot();
   const { pr, reviews } = view;
   // A successful merge can advance main before the pull request read model catches up.
@@ -116,6 +131,7 @@ export async function reconcile(io, state) {
     if (!head) return view.events ? 'merge conflict' : 'manual revision needed';
     io.binding.base = pr.base.sha;
     state.head = head;
+    delete state.validationRun;
     delete state.proof;
     await io.save();
     return 'revision posted';
@@ -177,6 +193,9 @@ export async function reconcile(io, state) {
     Object.assign(state, { resolved: true, release, replay });
     await io.save();
   }
+  return finish(io, state);
+}
+async function finish(io, state) {
   if (!(await io.notify(state))) return 'email pending';
   state.done = true;
   await io.save();

@@ -127,7 +127,13 @@ export async function advance(s, api) {
         // without a fix. Its new investigation then owns its own links.
         delete s.related;
         const io = await api.adapters();
-        if (s.prepared && s.head === s.prepared.from && (await io.snapshot()).pr.head.sha === s.prepared.to) {
+        if (
+          !s.resolved &&
+          s.prepared &&
+          s.head === s.prepared.from &&
+          (await io.snapshot()).pr.head.sha === s.prepared.to
+        ) {
+          delete s.pendingComments;
           s.head = s.prepared.to;
           if (s.prepared.base) s.binding.base = s.prepared.base;
           delete s.proof;

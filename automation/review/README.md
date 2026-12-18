@@ -91,7 +91,7 @@ Only allowlisted humans on the bound bot PR can issue commands. Use a new commen
 | /abandon followed by a reason | Close the PR, link the reason and leave the ticket open |
 | /reopen | Reopen the paired PR if its branch is intact and request a fresh review |
 
-Questions receive answers from the synthetic case and build evidence. Optional suggestions stay advisory. Ambiguous requests can pause the merge for clarification. Azure OpenAI can classify free text but cannot approve work or lift a hold. Bot replies carry a deduplication marker. Private chat text never belongs in public comments. Report out-of-scope client, data or service work in the developer queue.
+Questions about behavior can use the public implementation diff for the bound head. Replies fall back to the synthetic scenario and build evidence if the model cannot ground its answer in an allowed file. Optional suggestions stay advisory. Ambiguous requests can pause the merge for clarification. Azure OpenAI can classify free text but cannot approve work or lift a hold. Bot replies carry a deduplication marker. Private chat text never belongs in public comments. Report out-of-scope client, data or service work in the developer queue.
 
 The worker verifies the approved head again before merging. A manual merge must have a matching human approval submitted before the merge, successful proof and validation and the reviewed change. Source changes outside the proposal, missing evidence, failed deployments and changed branches keep the ticket open. A reviewer can correct the issue and request another check. A missing review or stalled check generates a reminder after 24 hours. Terminal investigation limits still require developer intervention.
 

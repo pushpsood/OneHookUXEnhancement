@@ -204,6 +204,39 @@ export async function exercise() {
         !f.log.some((x) => ['merge', 'resolve', 'email'].includes(x)),
     );
   }
+  const restored = setup();
+  restored.v.ref = other;
+  await restored.step();
+  restored.v.ref = head;
+  await restored.step();
+  await restored.step();
+  check('restored branch requires another review', !restored.log.includes('merge'));
+  const retest = setup();
+  retest.s.investigation = { cycle: 1, calls: 0, tokens: 0, runs: 1, history: [] };
+  retest.io.validated = async () => {
+    retest.chat('/retest', 7);
+    return true;
+  };
+  await retest.step();
+  check('late retest', !retest.log.includes('merge') && !retest.s.validationRun);
+  const retry = setup();
+  retry.v.reviews = [];
+  retry.s.investigation = { cycle: 1, calls: 1, tokens: 2, runs: 1, history: [], reason: 'validation' };
+  retry.s.paused = true;
+  retry.s.finished = true;
+  retry.s.last = 'paused';
+  retry.chat('/retry');
+  await retry.step();
+  check(
+    'bounded retry',
+    !retry.s.paused && retry.s.investigation.cycle === 2 && !retry.log.includes('merge'),
+  );
+  const stale = setup();
+  stale.s.phaseSince = now - 86500000;
+  stale.s.phaseHead = head;
+  stale.v.reviews = [];
+  await stale.step();
+  check('review escalation', !!stale.s.reminder?.operation && !stale.log.includes('merge'));
   const q = setup();
   q.v.reviews = [];
   q.chat('/explain');
@@ -236,6 +269,10 @@ export async function exercise() {
   m.io.notify = async () => false;
   await m.step();
   check('lost delivery recovered', !reviewDue(m.s, now) && reviewDue(m.s, now + 360000));
+  const liveSnapshot = m.io.snapshot;
+  m.io.snapshot = async () => {
+    throw Error('GitHub unavailable');
+  };
   m.io.notify = async () => m.log.push('email');
   await m.step();
   await m.step();
@@ -244,7 +281,7 @@ export async function exercise() {
     m.log.join() === 'resolve,email' && m.s.testBoard === 'Done' && m.s.mergeKind === 'manual',
   );
   const tidy = {
-    snapshot: m.io.snapshot,
+    snapshot: liveSnapshot,
     verified: async () => true,
     dependents: async () => false,
     branch: async () => other,
