@@ -66,7 +66,7 @@ async function request(url, token, method = 'GET', body, headers = {}) {
   const paged =
     method === 'GET' &&
     url.startsWith('https://api.github.com/repos/' + repo + '/') &&
-    /\/(?:pulls|issues)\/\d+\/(?:reviews|comments)\?per_page=100(?:&page=\d+)?$/.test(url);
+    /\/(?:collaborators|(?:pulls|issues)\/\d+\/(?:reviews|comments))\?per_page=100(?:&page=\d+)?$/.test(url);
   if (more && paged && res.ok) {
     const next = new URL(url);
     const page = Number(next.searchParams.get('page') ?? 1);

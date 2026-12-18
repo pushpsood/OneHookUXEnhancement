@@ -2,7 +2,7 @@ import { constraintTest } from './diagnosis.mjs';
 import { createHash } from 'node:crypto';
 import { beginDraft, note } from './investigation.mjs';
 import { buildCandidate, commit, inspectSource, politeTest, sources, suggest } from './proposal.mjs';
-import { editable } from './policy.mjs';
+import { editable, ownerId } from './policy.mjs';
 import { external } from './revision.mjs';
 
 export async function mainRevision(gh) {
@@ -19,12 +19,24 @@ export async function mainRevision(gh) {
 export async function reviewSnapshot(gh, binding) {
   const pull = 'pulls/' + binding.pr;
   const [pr, reviews] = await Promise.all([gh(pull), gh(pull + '/reviews?per_page=100')]);
+  // Read permissions from GitHub on each relevant snapshot. Never use a webhook's
+  // actor, a login string, or the PR's author_association as evidence of write access.
+  const actors = new Set([pr.merged_by, ...reviews.map(r => r.user)]
+    .filter(user => user?.type === 'User' && Number.isSafeInteger(user.id) && user.id !== ownerId)
+    .map(user => user.id));
+  const writers = [ownerId];
+  if (actors.size) {
+    const collaborators = await gh('collaborators?per_page=100');
+    for (const user of collaborators) {
+      if (user.type === 'User' && actors.has(user.id) && user.permissions?.push === true) writers.push(user.id);
+    }
+  }
   // GitHub can keep the PR's opening base long after main advances. Compare
   // the live target with the validated base, keeping the reviewed head intact.
   if (pr.state !== 'open' || pr.merged || pr.base?.ref !== 'main' || pr.base.repo?.id !== binding.repo)
-    return { pr, reviews };
+    return { pr, reviews, writers };
   const sha = await mainRevision(gh);
-  return { pr: { ...pr, base: { ...pr.base, sha } }, reviews };
+  return { pr: { ...pr, base: { ...pr.base, sha } }, reviews, writers };
 }
 
 export function repository(gh, azure, s, save, live) {
