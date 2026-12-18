@@ -31,12 +31,13 @@ test('the same server-selected model handles an entire task including retries an
     attachments: [], history: [], excerpts: [], contextLimit: 4,
   });
   for (const [question, pair] of [['Give me an icebreaker', true], ['Write my Headlight about coffee', false],
+    ['Draft one short, respectful invitation to coffee. Use only the details in this question.', true],
     ['Write a quick reply about dinner', true], ['Hello!', false]] as const) {
     used.length = 0;
     assert.equal((await ask(question, pair)).answer.reply, 'Your draft');
     assert.deepEqual(used, ['gpt-6-luna']);
   }
-  for (const question of ['Help after an argument', 'What are reasonable dating preferences?', 'How can I trust my partner?']) {
+  for (const question of ['A quick invitation after an argument', 'Help after an argument', 'What are reasonable dating preferences?', 'How can I trust my partner?']) {
     used.length = 0;
     await ask(question);
     assert.deepEqual(used, ['gpt-6.2-sol']);

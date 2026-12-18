@@ -25,13 +25,21 @@ Forecast replies link to MET Norway’s public documentation. City-centre coordi
 | --- | --- |
 | Reply | An encrypted, authenticated proof bound to the signed-in member expires after 24 hours. Reopening an authorized saved session can issue a new proof. No per-turn storage write is required for unrated, unsaved replies. |
 | Rating | The member sees a retention notice. Either thumb submits immediately, without consuming a chat turn. Adding up to 1,000 characters is optional. A repeated submission is idempotent. A correction revises the same case. |
-| Review queued | The private gamma container stores encrypted evidence under a member and exchange digest. A personal excerpt is limited to 480 question and 720 answer characters. Connection, file, memory command and urgent turns exclude the exchange text. Optional notes are still reviewed. Common contact and credential patterns are removed on a best-effort basis. |
+| Review queued | The private gamma container stores encrypted evidence under a member and exchange digest. A personal excerpt is limited to 480 question and 720 answer characters. Up to two contiguous eligible earlier turns can supply context, capped at 200 question and 240 reply characters each. Missing history and receipt size constraints can shorten the evidence. Connection, file, memory command and urgent turns exclude the exchange text. Optional notes are still reviewed. Common contact and credential patterns are removed on a best-effort basis. |
 | Session deletion | Remove the session and its associated files as usual. A submitted rating belongs to the member and the original exchange. Deleting the chat and starting a new one leaves that separate record intact. The new chat cannot use review evidence as conversation history. Account erasure removes review records too. A stale worker cannot recreate a removed record. |
-| Review | A 15-second grace period allows notes. A note makes the review immediately eligible. A queue-triggered Azure Function claims the current revision conditionally and limits a model call to six seconds. Positive votes without notes and cases with no text use deterministic classification. |
+| Review | A 15-second grace period allows notes. A note makes the review immediately eligible. A queue-triggered Azure Function claims the current revision conditionally. Luna has ten seconds to classify it. Each subsequent diagnosis call has a fourteen-second deadline. Positive votes without notes and cases with no text use deterministic classification. |
 | Ticket | A single conditional write replaces the pending evidence with a sanitized ticket. An admin can see the event time, scope, rating, whether a note was supplied, scenario, priority, finding, synthetic reproduction and suggested implementation prompt. The engineering worker operates on typed findings and synthetic tests. It never executes the text of a suggestion. |
 | Failure | Retry transient review failures with backoff. After four unsuccessful attempts or a prolonged outage, route the case to human review with a generic finding. A timer republishes overdue work after a storage outage. The container lifecycle policy bounds retention even if workers stop. |
 
 The ticket is a reproduction aid. It does not contain the transcript, member identifiers or the original note. Reproduction steps use approved examples and may differ from the exact conversation. The finding is a hypothesis. Verify it before making a change.
+
+## From a thumbs-down to a proposed fix
+
+1. [Luna](../backend/src/feedback/reviewer.ts) assigns a finding, symptom and owners. Examples include an invented match fact, pressure after a refusal, a lost follow-up and a timeout. An exact evidence digest can link duplicate cases. Similar topic labels alone cannot merge distinct reports.
+2. [Sol](../backend/src/feedback/diagnosis.ts) examines eligible excerpts, the expected behavior and a snapshot of the deployed handlers. Astra handles memory corruption, competing updates and complex matching edge cases. If Sol identifies a deeper cause, Astra gets one further pass before the worker deletes the evidence. A diagnosis cannot grant write access.
+3. The [shared contract](../backend/src/feedback/reviewScope.json) restricts the model output to approved categories, code modules, test requirements and a chronological list of request and response categories. The engineering Function independently checks these fields. It receives no verbatim exchanges or notes.
+4. [Sol or Astra](../automation/review/proposal.mjs) uses the diagnosis and pinned GitHub source to propose edits and a synthetic regression. A deep proposal must include at least three assertions. The model is asked to cover the failure, a control and a boundary or interleaving. A separate Azure job must confirm an assertion failure on the base and a pass on the candidate before opening a PR. A human reviews the result.
+5. Mixed ownership goes to the owning teams. Unknown ownership, missing evidence, safety concerns, access issues or insufficient proof require investigation. No automatic patch may touch a client application, authentication, deployment or infrastructure.
 
 ## Gamma review worker
 
@@ -44,14 +52,19 @@ flowchart LR
   Timer -->|republish| Queue
   Queue --> Worker[Review Function]
   Worker -->|claim using ETag| Evidence
-  Worker -->|classify if needed| Model[Azure OpenAI]
+  Worker -->|classify if needed| Luna[Luna]
+  Luna -->|routine| Sol[Sol]
+  Luna -->|complex| Astra[Astra]
+  Sol -->|escalate once if needed| Astra
+  Sol -->|typed diagnosis| Worker
+  Astra -->|typed diagnosis| Worker
   Worker -->|replace evidence atomically| Ticket[(Admin ticket)]
   Ticket --> Desk[OneHook Admin API]
 ```
 
 [Submission](../backend/src/feedback/inbox.ts) commits the encrypted record before attempting a bounded queue write. A lost send cannot undo the rating. Only a vote incurs this work. Unrated chat turns never wait for the reviewer. The [message](../backend/src/feedback/queue.ts) contains a schema version, a hashed blob path and the digest of that exact ciphertext. A new note creates a new revision. Both queues exclude receipts, exchange text and ratings.
 
-The [review Function](../backend/src/feedback/worker.ts) checks the current revision and acquires a 30-second conditional claim. Concurrent, obsolete, erased and already completed deliveries cannot publish a second ticket. A crash can repeat inference after claim expiry. Only the current ETag can commit. Model errors schedule retries after 30, 60 and 120 seconds. The fourth failure or an hour-old failed case creates a human-review ticket. The [host](../backend/worker/host.json) separately retries failed queue deliveries after 12 seconds up to five dequeues, then moves the reference to `mr-feedback-poison`.
+The [review Function](../backend/src/feedback/worker.ts) checks the current revision and acquires a 60-second conditional claim when diagnosis is enabled. Concurrent, obsolete, erased and already completed deliveries cannot publish a second ticket. A crash can repeat inference after claim expiry. Only the current ETag can commit. Classification errors schedule retries after 30, 60 and 120 seconds. The fourth failure or an hour-old failed case creates a human-review ticket. The [host](../backend/worker/host.json) separately retries failed queue deliveries after 12 seconds up to five dequeues, then moves the reference to `mr-feedback-poison`.
 
 Every five minutes a monitored timer lists metadata under `feedback/` and republishes pending records overdue by at least one minute. This recovers interrupted sends and abandoned claims. It runs once across replicas and does no inference. Its listing cost grows with retained tickets. Inspect queue depth, poison messages, recovery failures, delivery delay, review attempts and human escalations. For repeated errors, check the identity, receipt key and model quota before replaying references. Never delete the receipt key to fix a worker failure. Roll the Function back using its previous verified ZIP while preserving storage and the queue.
 

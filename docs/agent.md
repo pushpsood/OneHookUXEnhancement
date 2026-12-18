@@ -4,6 +4,10 @@ See [specialist routing, response checks and feedback](feedback-and-guardrails.m
 
 The existing `POST /api/member/product-connection-chat` endpoint handles both general help and a single authorized connection. The public homepage mascot has no member tools. Clients can use the same Smithy SDK for short actions and open-ended questions.
 
+## Gamma model routing
+
+The [task router](../backend/src/agent/chatRouting.ts) gives relationship advice, emotional support, date planning and matchmaking to Sol when inference is needed. Luna handles profile headlines, icebreakers, quick messages, everyday conversation and the public homepage. Sensitive cues take precedence over a request for a short draft in member chat. Local safety responses, authorization, profile retrieval, consent and deterministic actions remain outside model control. A model call can retry once within its existing member turn budget. It stays on the assigned model.
+
 ## Try it
 
 | Member message | Expected behavior |
@@ -48,7 +52,7 @@ Personalization is opt-in. In a personal chat, send one instruction at a time.
 
 The [memory store](../backend/src/agent/memory.ts) accepts enumerated choices only. It never learns preferences from a conversation automatically. Personal preferences stay out of connection tools, matching writes and attachment turns. A member can receive a weekly prompt with a date plan, icebreaker or matching-refinement request. There are no background notifications. Concurrent edits and reminders use conditional writes.
 
-Controls consume no daily quota and create no session messages. Ordinary personalized answers can appear in saved chat history. Clearing preferences leaves that history intact. Delete the relevant conversations to remove those copies. The service ignores expired preferences 90 days after the last explicit update. Blob cleanup is asynchronous. Account erasure covers preferences, sessions and pending actions. Feedback emits one boolean and stores a short-lived deduplication marker per saved exchange. No prompt or answer goes into the feedback metric.
+Controls consume no daily quota and create no session messages. Ordinary personalized answers can appear in saved chat history. Clearing preferences leaves that history intact. Delete the relevant conversations to remove those copies. The service ignores expired preferences 90 days after the last explicit update. Blob cleanup is asynchronous. Account erasure covers preferences, sessions and pending actions. A submitted rating has its own [encrypted review lifecycle](feedback-and-guardrails.md). Chat content stays out of operational traces.
 
 ## Emotional support
 

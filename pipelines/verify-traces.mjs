@@ -42,8 +42,9 @@ for (let attempt = 0; attempt < 49; attempt++) {
   assert.ok(res.ok, 'Gamma Monitor query returned HTTP ' + res.status);
   const [rejected, drafted, quick, homepage, triage, linked] = (await res.json()).tables[0].rows[0];
   counts = { rejected, drafted, quick, homepage, triage, linked };
-  if (rejected && drafted && quick && homepage && triage && linked) {
-    console.log('Verified public rejection, Sol advice, Luna homepage, quick turn, triage and linked feedback delivery.');
+  // The paired journey includes one icebreaker and three independent short invitations.
+  if (rejected && drafted && quick >= 4 && homepage && triage && linked) {
+    console.log('Verified public rejection, Sol advice, Luna homepage, icebreaker and three short drafts, triage and linked feedback delivery.');
     process.exit(0);
   }
 }

@@ -1,9 +1,11 @@
 # OneHook UX Enhancement: Mr OneHook backend and infrastructure
 
 This repository is the backend of **Mr OneHook**, the OneHook chat assistant. It is a Node.js/Express
-service (`backend/`) on **Azure App Service** that answers with an **Azure OpenAI** chat deployment
-(`gpt-4o` version `2024-11-20`). Member turns use a strict JSON schema with Azure API version
-`2024-10-21`. Public chat uses JSON mode with `2024-02-15-preview`. Infrastructure is
+service (`backend/`) on **Azure App Service**. In gamma the [task router](backend/src/agent/chatRouting.ts)
+uses **GPT-6.2 Sol** for relationship advice and matchmaking and **GPT-6 Luna** for quick replies,
+openers and homepage chat. Model calls use the Azure OpenAI v1 API. Member completions use a strict
+schema. The [feedback workers](docs/feedback-and-guardrails.md) also use **GPT-6.3 Astra** for complex bugs.
+Infrastructure is
 **Terraform** (`infra/`), deployed per
 stage by **[Azure Pipelines](docs/azure-pipelines.md)** using workload identity federation.
 GitHub hosts the source. CI tests the release before and after deploying to gamma. Production access remains disabled.
@@ -259,7 +261,8 @@ The app stack lives in `infra/main.tf`, one copy per stage (region `southindia` 
 | App Service plan, Linux (`app_service_sku_name`, default `B1`) | Hosts the backend; also runs ffmpeg for video keyframes |
 | Linux web app, Node `24-lts`, system-assigned identity | Runs `npm start`; HTTPS only, TLS 1.2 minimum, health check `/health` (eviction after 5 minutes); app settings listed under [Environment variables](#environment-variables) |
 | Azure OpenAI account (`S0`, local key auth disabled) | Only Entra ID tokens can call it |
-| Model deployment `gpt-4o` (`gpt-4o`, version `2024-11-20`, `Standard`, capacity 10) | Chat completions for both routes |
+| [Gamma text deployments](infra/chat-models.tf) with Global Standard capacity 50 each | Luna for fast chat and triage, Sol for advice and standard fixes, Astra for escalations. Global processing can take place outside India. |
+| Model deployment `gpt-4o` (Standard, capacity 10) | Default vision deployment and legacy chat configuration outside the gamma router |
 | Storage account (`<storage_account_name><6 random chars>`, Standard LRS) | TLS 1.2 minimum, public nested items disabled, shared-key authentication disabled |
 | Private `codecontext` container | `CRUX.md`, the static product context |
 | Private `aisessions` container | Application-readable Mr OneHook AI turns (`sessions/`) and hashed per-member session index (`session-quotas/`); Azure platform encryption still applies |
@@ -281,7 +284,7 @@ Terraform outputs: `app_service_default_hostname`, `app_service_name`, `storage_
 - **No secrets in app settings.** The app reaches Azure OpenAI, Blob and Table Storage with its managed
   identity (`DefaultAzureCredential`); OpenAI key auth and storage shared keys are disabled. AWS credentials
   are short-lived STS credentials obtained at runtime. Azure Pipelines requests short-lived tokens from a stage-specific service connection.
-- **Cost limits in code and infrastructure:** the model deployment's capacity is 10; public chat allows
+- **Usage limits** apply separately from model capacity. Public chat allows
   10 requests per minute per `X-Forwarded-For` value; member routes allow 20 requests per minute per member
   (in memory, per instance); Free plan members get 10 messages per UTC day; Pro file processing has a monthly
   allowance (default Rs 400 of Azure cost) and a burst limit; JSON bodies are capped at 32 KB (256 KB for the
@@ -533,7 +536,9 @@ when the variable is absent.
 | Variable | Description | Code default | Terraform |
 |---|---|---|---|
 | `AZURE_OPENAI_ENDPOINT` | Azure OpenAI resource URL | none (required) | OpenAI account endpoint |
-| `AZURE_OPENAI_DEPLOYMENT` | Model deployment name | `gpt-4o` (with a warning) | `openai_deployment_name` (`gpt-4o`) |
+| `ONEHOOK_ADVISOR_MODEL`, `ONEHOOK_QUICK_MODEL` | Paired gamma text settings | Legacy routing if both are absent | `gpt-6.2-sol`, `gpt-6-luna` |
+| `ONEHOOK_TRIAGE_MODEL` | Required for the gamma intake Function | none | `gpt-6-luna` |
+| `AZURE_OPENAI_DEPLOYMENT` | Legacy chat and default vision model | `gpt-4o` (with a warning) | `openai_deployment_name` (`gpt-4o`) |
 | `AZURE_STORAGE_ACCOUNT` | Storage account name (Blob and Table) | none; without it the product context falls back to a one-line default text | generated account name |
 | `AZURE_STORAGE_CONTAINER` | Product-context container | `codecontext` | `codecontext` |
 | `PORT` | HTTP port | `8080` | not set (App Service provides it) |
