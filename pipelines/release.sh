@@ -25,14 +25,22 @@ plan=$(mktemp)
 trap 'rm -f "$plan"' EXIT
 terraform init -input=false -lockfile=readonly -reconfigure \
   -backend-config="stages/$stage.backend.hcl" -backend-config=use_azuread_auth=true
-terraform plan -input=false -lock-timeout=5m -var-file="stages/$stage.tfvars" -out="$plan"
+args=()
+if [[ "$stage" == gamma ]]; then
+  # An existing rollback site can be retained but is never recreated after retirement.
+  legacy=$(az webapp list -g "$group" --query "length([?name=='onehook-chatbot-api'])" -o tsv)
+  [[ "$legacy" == 0 || "$legacy" == 1 ]]
+  args+=("-var=retain_gamma_app_service=$([[ "$legacy" == 1 ]] && echo true || echo false)")
+fi
+terraform plan -input=false -lock-timeout=5m -var-file="stages/$stage.tfvars" "${args[@]}" -out="$plan"
 terraform show -json "$plan" | jq -e --arg app "$expected" --arg stage "$stage" '
-  .planned_values.outputs.app_service_name.value == $app and
+  (.planned_values.outputs.app_service_name.value == $app or
+    ($stage == "gamma" and .planned_values.outputs.app_service_name.value == null and
+      .planned_values.outputs.chatbot_url.value == "https://chatbot.gamma.onehook.club")) and
   .planned_values.outputs.stage.value == $stage and
   all(.resource_changes[]?.change.actions[]; . != "delete" and . != "forget")
 ' >/dev/null || { echo "Wrong stage or destructive plan. Aborting."; exit 1; }
 terraform apply -input=false -lock-timeout=5m "$plan"
-app=$(terraform output -raw app_service_name)
 url=$(terraform output -raw chatbot_url)
 if [[ "$stage" == gamma ]]; then
   worker=$(terraform output -raw feedback_function_name)
@@ -58,7 +66,10 @@ if [[ "$stage" == gamma ]]; then
     [[ "$attempt" != 24 ]] || { echo "Feedback triggers missing"; exit 1; }
     sleep 5
   done
+  DEPLOY_STAGE=gamma bash ../serverless/release.sh "$artifact"
+  exit 0
 fi
+app=$(terraform output -raw app_service_name)
 az webapp deploy --type zip --resource-group "$group" --name "$app" \
   --src-path "$artifact/app.zip" --restart true --only-show-errors --output none
 for attempt in {1..24}; do

@@ -392,3 +392,9 @@ variable "openai_transcription_deployment" {
   })
   default = null
 }
+
+variable "retain_gamma_app_service" {
+  description = "Retain an existing gamma App Service as a rollback target. Never provision it for a new gamma environment."
+  type        = bool
+  default     = false
+}

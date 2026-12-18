@@ -237,39 +237,10 @@ locals {
 }
 
 # App Service Plan (Linux)
-resource "azurerm_service_plan" "asp" {
-  name                = var.app_service_plan_name
-  location            = azurerm_resource_group.rg.location
-  resource_group_name = azurerm_resource_group.rg.name
-  os_type             = "Linux"
-  sku_name            = var.app_service_sku_name
-}
-
-# App Service (Node.js API)
-resource "azurerm_linux_web_app" "app" {
-  name                = var.app_service_name
-  location            = azurerm_resource_group.rg.location
-  resource_group_name = azurerm_resource_group.rg.name
-  service_plan_id     = azurerm_service_plan.asp.id
-  # The user-facing custom domain is TLS-only; plain HTTP is redirected to HTTPS.
-  https_only = true
-
-  identity {
-    type = "SystemAssigned"
-  }
-
-  site_config {
-    application_stack {
-      node_version = "24-lts"
-    }
-    # Deployments provide a production-only ZIP with the compiled Node application.
-    app_command_line                  = "npm start"
-    minimum_tls_version               = "1.2"
-    health_check_path                 = "/health"
-    health_check_eviction_time_in_min = 5
-  }
-
-  app_settings = merge(local.telemetry_settings, local.chat_model_settings, {
+# Existing B1 can be retained for rollback during the gamma transition only.
+locals {
+  use_app_service = var.stage != "gamma" || var.retain_gamma_app_service
+  runtime_settings = merge(local.telemetry_settings, local.chat_model_settings, {
     "WEBSITES_ENABLE_APP_SERVICE_STORAGE"        = "false"
     "SCM_DO_BUILD_DURING_DEPLOYMENT"             = "false"
     "AZURE_OPENAI_ENDPOINT"                      = azurerm_cognitive_account.openai.endpoint
@@ -320,20 +291,59 @@ resource "azurerm_linux_web_app" "app" {
   }, var.stage == "gamma" ? { FEEDBACK_QUEUE_ACCOUNT = local.feedback_host } : {})
 }
 
+resource "azurerm_service_plan" "asp" {
+  count               = local.use_app_service ? 1 : 0
+  name                = var.app_service_plan_name
+  location            = azurerm_resource_group.rg.location
+  resource_group_name = azurerm_resource_group.rg.name
+  os_type             = "Linux"
+  sku_name            = var.app_service_sku_name
+}
+
+# App Service (Node.js API)
+resource "azurerm_linux_web_app" "app" {
+  count               = local.use_app_service ? 1 : 0
+  name                = var.app_service_name
+  location            = azurerm_resource_group.rg.location
+  resource_group_name = azurerm_resource_group.rg.name
+  service_plan_id     = azurerm_service_plan.asp[0].id
+  # The user-facing custom domain is TLS-only; plain HTTP is redirected to HTTPS.
+  https_only = true
+
+  identity {
+    type = "SystemAssigned"
+  }
+
+  site_config {
+    application_stack {
+      node_version = "24-lts"
+    }
+    # Deployments provide a production-only ZIP with the compiled Node application.
+    app_command_line                  = "npm start"
+    minimum_tls_version               = "1.2"
+    health_check_path                 = "/health"
+    health_check_eviction_time_in_min = 5
+  }
+
+  app_settings = merge(local.runtime_settings, var.stage == "gamma" ? { ONEHOOK_EXTERNAL_WORKERS = "erasure,handover,renewals" } : {})
+}
+
 # Grant App Service identity access to Storage Account
 resource "azurerm_role_assignment" "app_storage_reader" {
+  count                = local.use_app_service ? 1 : 0
   scope                = "${azurerm_storage_account.storage.id}/blobServices/default/containers/${azurerm_storage_container.context_container.name}"
   role_definition_name = "Storage Blob Data Reader"
-  principal_id         = azurerm_linux_web_app.app.identity[0].principal_id
+  principal_id         = azurerm_linux_web_app.app[0].identity[0].principal_id
 
   depends_on = [azurerm_storage_container.context_container]
 }
 
 # Grant App Service identity access to OpenAI
 resource "azurerm_role_assignment" "app_openai_user" {
+  count                = local.use_app_service ? 1 : 0
   scope                = azurerm_cognitive_account.openai.id
   role_definition_name = "Cognitive Services OpenAI User"
-  principal_id         = azurerm_linux_web_app.app.identity[0].principal_id
+  principal_id         = azurerm_linux_web_app.app[0].identity[0].principal_id
 }
 
 # AI session runtime writes are scoped to the dedicated private session container.
@@ -360,9 +370,10 @@ import {
 
 # The app may read/write rows in THIS table only (managed identity, no keys).
 resource "azurerm_role_assignment" "app_chat_quota_table" {
+  count                = local.use_app_service ? 1 : 0
   scope                = "${azurerm_storage_account.storage.id}/tableServices/default/tables/${azapi_resource.chat_quota_table.name}"
   role_definition_name = "Storage Table Data Contributor"
-  principal_id         = azurerm_linux_web_app.app.identity[0].principal_id
+  principal_id         = azurerm_linux_web_app.app[0].identity[0].principal_id
 }
 
 # Mr OneHook Pro: subscriptions, charge/refund ledger, notices and the attachment allowance. One row
@@ -374,23 +385,25 @@ resource "azapi_resource" "pro_table" {
 }
 
 resource "azurerm_role_assignment" "app_pro_table" {
+  count                = local.use_app_service ? 1 : 0
   scope                = "${azurerm_storage_account.storage.id}/tableServices/default/tables/${azapi_resource.pro_table.name}"
   role_definition_name = "Storage Table Data Contributor"
-  principal_id         = azurerm_linux_web_app.app.identity[0].principal_id
+  principal_id         = azurerm_linux_web_app.app[0].identity[0].principal_id
 }
 
 # Document Intelligence: the app reads documents with its managed identity.
 resource "azurerm_role_assignment" "app_document_intelligence_user" {
-  count                = var.document_intelligence_enabled ? 1 : 0
+  count                = local.use_app_service && var.document_intelligence_enabled ? 1 : 0
   scope                = azurerm_cognitive_account.document_intelligence[0].id
   role_definition_name = "Cognitive Services User"
-  principal_id         = azurerm_linux_web_app.app.identity[0].principal_id
+  principal_id         = azurerm_linux_web_app.app[0].identity[0].principal_id
 }
 
 resource "azurerm_role_assignment" "app_session_storage_contributor" {
+  count                = local.use_app_service ? 1 : 0
   scope                = "${azurerm_storage_account.storage.id}/blobServices/default/containers/${azurerm_storage_container.session_container.name}"
   role_definition_name = "Storage Blob Data Contributor"
-  principal_id         = azurerm_linux_web_app.app.identity[0].principal_id
+  principal_id         = azurerm_linux_web_app.app[0].identity[0].principal_id
 
   depends_on = [azurerm_storage_container.session_container]
 }
@@ -404,9 +417,9 @@ resource "azurerm_role_assignment" "app_session_storage_contributor" {
 # first apply with it false, deploy DNS, then flip it to true (same pattern as the backend's
 # customDomainsEnabled stage flag).
 resource "azurerm_app_service_custom_hostname_binding" "chatbot" {
-  count               = local.custom_domain_enabled ? 1 : 0
+  count               = local.use_app_service && local.custom_domain_enabled ? 1 : 0
   hostname            = var.custom_domain
-  app_service_name    = azurerm_linux_web_app.app.name
+  app_service_name    = azurerm_linux_web_app.app[0].name
   resource_group_name = azurerm_resource_group.rg.name
 
   # ssl_state/thumbprint are owned by azurerm_app_service_certificate_binding below.
@@ -417,12 +430,12 @@ resource "azurerm_app_service_custom_hostname_binding" "chatbot" {
 
 # Free App Service managed certificate (auto-renewed by Azure; requires Basic tier or above).
 resource "azurerm_app_service_managed_certificate" "chatbot" {
-  count                      = local.custom_domain_enabled ? 1 : 0
+  count                      = local.use_app_service && local.custom_domain_enabled ? 1 : 0
   custom_hostname_binding_id = azurerm_app_service_custom_hostname_binding.chatbot[0].id
 }
 
 resource "azurerm_app_service_certificate_binding" "chatbot" {
-  count               = local.custom_domain_enabled ? 1 : 0
+  count               = local.use_app_service && local.custom_domain_enabled ? 1 : 0
   hostname_binding_id = azurerm_app_service_custom_hostname_binding.chatbot[0].id
   certificate_id      = azurerm_app_service_managed_certificate.chatbot[0].id
   ssl_state           = "SniEnabled"

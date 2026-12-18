@@ -6,14 +6,14 @@ resource workspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' existin
   name: 'mr-onehook-traces-gamma-ag8rob'
 }
 resource notify 'Microsoft.Insights/actionGroups@2023-01-01' existing = { name: 'mr-onehook-gamma-email' }
-resource api 'Microsoft.Web/sites@2024-04-01' existing = { name: 'onehook-chatbot-api' }
+resource api 'Microsoft.App/containerApps@2025-01-01' existing = { name: 'mr-gamma-api' }
 
 // Independent of the application process, credentials, ingestion and daily log quota.
 resource errors 'Microsoft.Insights/metricAlerts@2018-03-01' = if (gammaOnly) {
-  name: 'mr-onehook-gamma-http-5xx'
+  name: 'mr-onehook-gamma-compute-5xx'
   location: 'global'
   properties: {
-    description: 'Gamma App Service returned a server error. Check service health and trace failures in MrOneHookTrace_CL.'
+    description: 'Gamma Container Apps ingress returned a server error. Check service health and trace failures in MrOneHookTrace_CL.'
     severity: 1
     enabled: true
     scopes: [api.id]
@@ -26,8 +26,15 @@ resource errors 'Microsoft.Insights/metricAlerts@2018-03-01' = if (gammaOnly) {
         {
           name: 'ServerErrors'
           criterionType: 'StaticThresholdCriterion'
-          metricNamespace: 'Microsoft.Web/sites'
-          metricName: 'Http5xx'
+          metricNamespace: 'Microsoft.App/containerApps'
+          metricName: 'Requests'
+          dimensions: [
+            {
+              name: 'statusCodeCategory'
+              operator: 'Include'
+              values: ['5xx']
+            }
+          ]
           operator: 'GreaterThan'
           threshold: 0
           timeAggregation: 'Total'

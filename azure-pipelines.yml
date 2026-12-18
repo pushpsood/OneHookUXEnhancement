@@ -65,6 +65,9 @@ stages:
               set -euo pipefail
               az bicep build --file serverless/gamma.bicep --stdout > "$(Agent.TempDirectory)/gamma-compute.json"
               bash serverless/image.sh "$(Build.ArtifactStagingDirectory)"
+              cd "$(Build.ArtifactStagingDirectory)"
+              docker save "mr-onehook-gamma:$BUILD_SOURCEVERSION" | gzip -1 > compute.tar.gz
+              sha256sum compute.tar.gz > compute.sha256
             displayName: Validate gamma Container Apps and smoke test the isolated Linux package
           - publish: $(Build.ArtifactStagingDirectory)
             artifact: release

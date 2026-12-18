@@ -8,6 +8,7 @@ param registryName string = 'ohgcomputeag8rob'
 param settings object
 param publicIngress bool = false
 param domainCertificateId string = ''
+param pendingDomain bool = false
 @allowed([0,1])
 param apiFloor int = 0
 @minLength(64)
@@ -19,7 +20,7 @@ param activateErasure bool = false
 param activateHandover bool = false
 param activateRenewals bool = false
 @allowed([1, 2, 3, 5, 10])
-param erasureMinutes int = 1
+param erasureMinutes int = 2
 @allowed([1, 2, 3, 5, 10])
 param handoverMinutes int = 1
 @allowed([5, 10, 15, 30])
@@ -38,7 +39,6 @@ param erasureParallelism int = 1
 param handoverParallelism int = 1
 
 var gamma = resourceGroup().name == 'onehook-chatbot-rg'
-var region = 'southindia'
 var roles = ['api', 'media', 'erasure', 'handover', 'renewals']
 resource registry 'Microsoft.ContainerRegistry/registries@2023-07-01' existing = { name: registryName }
 resource storage 'Microsoft.Storage/storageAccounts@2023-05-01' existing = { name: 'onehookstorageag8rob' }
@@ -47,17 +47,9 @@ resource queues 'Microsoft.Storage/storageAccounts/queueServices/queues@2023-05-
   properties: {}
 }]
 
-resource environment 'Microsoft.App/managedEnvironments@2025-01-01' = if (gamma) {
+// Provision the environment once. A release must never replace the TLS environment.
+resource environment 'Microsoft.App/managedEnvironments@2025-01-01' existing = {
   name: 'mr-onehook-gamma'
-  location: region
-  properties: {
-    workloadProfiles: [
-      {
-        name: 'Consumption'
-        workloadProfileType: 'Consumption'
-      }
-    ]
-  }
 }
 
 // Copy only named non-secret configuration. Never expose list results in parameters or outputs.
@@ -136,6 +128,7 @@ module compute 'role.bicep' = [for (role,i) in roles: if (gamma) {
     settings: toObject(keys[role], key => key, key => key == 'ONEHOOK_DATA_API_AWS_ROLE_ARN' ? replace(settings[key], 'gamma-Role', 'gamma-${role}') : settings[key])
     publicIngress: publicIngress
     domainCertificateId: domainCertificateId
+    pendingDomain: pendingDomain
     apiFloor: apiFloor
     active: triggers[role]
     intervalMinutes: role == 'erasure' ? erasureMinutes : role == 'handover' ? handoverMinutes : renewalMinutes
