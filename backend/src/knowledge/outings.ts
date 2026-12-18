@@ -4,10 +4,19 @@ import { dateReference } from './dates';
 
 type Activity = { topic: string; test: RegExp; kinds: string[]; idea: string; seated: string };
 const activities: Activity[] = [
+  { topic: 'pottery', test: /\b(?:pottery|ceramics?|clay modelling|clay modeling)\b/i, kinds: [],
+    idea: 'Bring some air-dry clay and shape a small keepsake for each other. Swap pieces and tell the story behind each one.',
+    seated: 'At a public table where crafts are allowed, try shaping a tiny bowl from air-dry clay. Swap pieces halfway and finish each other’s design.' },
+  { topic: 'cycling', test: /\b(?:cycling|biking|bike ride)\b/i, kinds: ['PRK', 'PRMN'],
+    idea: 'Choose a short, cycling route together, check local bike access and pick a stop for a drink.',
+    seated: 'Trace a dream cycle route together on a map and choose the first stop you would visit.' },
+  { topic: 'painting', test: /\b(?:painting|watercolou?rs?)\b/i, kinds: ['GDN', 'PRK'],
+    idea: 'Bring pocket watercolours and paint the same view for ten minutes. Trade pictures and compare the details you noticed.',
+    seated: 'Try painting small postcards for one another at a table where art materials are allowed.' },
   { topic: 'reading', test: /\b(?:reading|books?|poetry|literature|novels?)\b/i, kinds: ['LIBR', 'GDN', 'PRK'],
     idea: 'Choose a book for each other from the title alone. Find a spot to sit and explain the choice.',
     seated: 'Bring a favourite paragraph each and read it aloud over tea. What made you save that passage?' },
-  { topic: 'art', test: /\b(?:art|painting|gallery|galleries|museums?|history)\b/i, kinds: ['MUS', 'GDN'],
+  { topic: 'art', test: /\b(?:art|gallery|galleries|museums?|history)\b/i, kinds: ['MUS', 'GDN'],
     idea: 'Choose one detail each that the other person might miss. Meet again in ten minutes and compare your finds.',
     seated: 'Bring a postcard or a picture you love. Take turns sketching it from your partner’s description.' },
   { topic: 'music', test: /\b(?:music|concerts?|jazz|singing|songs?|dancing)\b/i, kinds: ['THTR', 'OPRA', 'PRMN', 'PRK'],
@@ -19,7 +28,7 @@ const activities: Activity[] = [
   { topic: 'food', test: /\b(?:food|foodies?|dinner|cooking|baking|markets?|brunch)\b/i, kinds: ['MKT'],
     idea: 'Choose one ingredient each within a shared spending limit. Invent a dish together before buying anything.',
     seated: 'Meet somewhere with a menu you can check in advance. Each pick a dish and trade a memory it brings back.' },
-  { topic: 'the outdoors', test: /\b(?:hiking|trekking|cycling|outdoors?|gardening|nature|walking|running|gardens?|parks?|yoga)\b/i,
+  { topic: 'the outdoors', test: /\b(?:hiking|trekking|outdoors?|gardening|nature|walking|running|gardens?|parks?|yoga)\b/i,
     kinds: ['GDN', 'PRK', 'PRMN', 'BCH'], idea: 'Pick a short public route with a place to pause. Each find a detail you would come back to see in another season.',
     seated: 'Bring a photo of a favourite outdoor place. Compare what you each like about it and sketch a short route for a future visit.' },
   { topic: 'cinema', test: /\b(?:cinema|films?|movies?|theatre|theater)\b/i, kinds: ['THTR', 'MUS'],
@@ -30,7 +39,7 @@ const activities: Activity[] = [
     seated: 'Bring a short two-player game to a quiet public table and trade who teaches the next round.' },
 ];
 const insideTypes = new Set(['LIBR', 'MUS', 'THTR', 'OPRA']);
-function activityFor(details: string, context: ToolContext) {
+export function activityFor(details: string, context: ToolContext) {
   const excluded = new Set<Activity>();
   let explicit: Activity | undefined;
   // A later preference takes priority. A negative phrase removes the activity from
