@@ -94,7 +94,7 @@ export async function reviewInterests(
     return question('What should I search for? Nothing will be saved.');
   }
   if (!raw && other) {
-    if (/^(?:both|combine|add (?:it|both)|all|dono(?: chalega)?|दोनों)$/i.test(text)) return ready([...new Set([...prior, ...other])], true);
+    if (/^(?:both|combine|add (?:it|both)|all|dono(?: chalega)?|दोनों)(?:,? please)?$/i.test(text)) return ready([...new Set([...prior, ...other])], true);
     if (text.toLowerCase() === 'just ' + other.join(', ') || /^(?:replace|instead|second|the latter|just the new one)$/i.test(text)) return ready(other, true);
     if (/^(?:first|original|keep it)$/i.test(text)) return ready(prior, true);
   }
