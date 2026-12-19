@@ -1,3 +1,14 @@
+import { submitFeedbackMerge } from './feedback-merge.mjs';
+import {
+  historicalProof,
+  runnerFor,
+  retryRelease,
+  candidateParams,
+  proveCandidate,
+  proved,
+  publishRevision,
+  checkCandidate,
+} from './candidate-proof.mjs';
 import { answerQuestion, testEvidence } from './worker-review.mjs';
 import { intent, explainPatch } from './discussion.mjs';
 import {
@@ -97,16 +108,28 @@ export async function config() {
 export const ado = (path, ...args) =>
   azure(org + '/_apis/' + path + (path.includes('?') ? '&' : '?') + 'api-version=7.1', devops, ...args);
 
-async function github(cfg, write) {
+async function appJwt(cfg) {
   const now = Math.floor(Date.now() / 1000);
   const unsigned =
     encode({ alg: 'RS256', typ: 'JWT' }) +
     '.' +
     encode({ iss: String(cfg.github.id), iat: now - 60, exp: now + 360 });
   const sign = await kv('/keys/github/sign', 'POST', { alg: 'RS256', value: sha256(unsigned) });
+  return unsigned + '.' + sign.value;
+}
+
+// Public identifiers only. The app signs in using its non-exportable vault key.
+export async function appIdentity(cfg) {
+  const app = await request('https://api.github.com/app', await appJwt(cfg));
+  if (app.slug !== 'onehook-feedback-agent' || app.owner?.id !== 48652538 || !Number.isSafeInteger(app.id))
+    throw Error('Unexpected GitHub App');
+  return { app: app.id, slug: app.slug, repo: cfg.binding.repo, bot: cfg.binding.bot };
+}
+
+async function github(cfg, write) {
   const auth = await request(
     'https://api.github.com/app/installations/' + cfg.github.install + '/access_tokens',
-    unsigned + '.' + sign.value,
+    await appJwt(cfg),
     'POST',
     {
       repository_ids: [cfg.binding.repo],
@@ -447,7 +470,8 @@ export async function adapters(cfg, s, save) {
     !ownedBranch(binding.branch, c.key)
   )
     throw Error('Binding mismatch');
-  if (s.resolved) return { save, notify: () => notify({ ...cfg, binding }, s, save) };
+  if (s.resolved && !(cfg.enable === false && s.done))
+    return { save, notify: () => notify({ ...cfg, binding }, s, save) };
   const gh = await github({ ...cfg, binding }, cfg.enable);
   binding.reviewers = cfg.binding.reviewers;
   const snapshot = async () => enrich(gh, binding, await reviewSnapshot(gh, binding));
@@ -471,37 +495,39 @@ export async function adapters(cfg, s, save) {
       s.validationStatus = 'repository checks blocked';
     return ok;
   };
-  const proofRunner =
-    s.developerDiagnosis?.remedy === 'date_constraints'
-      ? { branch: 'refs/heads/codex/feedback-diagnosis', proof: '315b52b95312fc3b794100c41bc0dd4b0fff75bd' }
-      : pins;
-  const prove = async (sha) => {
-    const list = await runs(4, proofRunner.proof);
-    const run = list.find(
-      (x) =>
-        !s.investigation.retryProof &&
-        (!s.proofRun || s.proving !== sha || x.id === s.proofRun) &&
-        x.sourceBranch === proofRunner.branch &&
-        x.templateParameters?.before === binding.base &&
-        x.templateParameters?.after === sha,
-    );
-    if (!run) {
-      if (s.proving !== sha) {
-        const next = await meter.run(() =>
-          trigger(4, proofRunner.branch, proofRunner.proof, { before: binding.base, after: sha }),
-        );
-        delete s.investigation.retryProof;
-        s.proving = sha;
-        s.proofRun = next.id;
-        await save();
-      }
-      return null;
-    }
-    s.proving = sha;
-    s.proofRun = run.id;
-    if (run.status !== 'completed') return null;
-    return (await passed(run, ['Prove regression before and after the proposed edit'])) && run.id;
-  };
+  const prove = (head, base = binding.base) =>
+    proveCandidate(s, head, base, {
+      read: ado,
+      save,
+      launch: (runner, params) => meter.run(() => trigger(4, runner.branch, runner.sha, params)),
+    });
+  const repoOps = repository(gh, meter.azure, s, save, live);
+  const stage = (base, request, create) =>
+    publishRevision(s, base, request, create, {
+      save,
+      prove,
+      async current(from, target) {
+        const view = await snapshot();
+        const { pr, ref, events } = view;
+        if (
+          !boundPR(s, pr) ||
+          pr.state !== 'open' ||
+          pr.merged ||
+          pr.draft ||
+          pr.head.sha !== from ||
+          ref !== from ||
+          pr.base.sha !== target ||
+          s.hold ||
+          s.abandoned ||
+          s.paused
+        )
+          return false;
+        if (events.some((e) => s.discussion?.[e.id]?.token !== e.token)) return false;
+        if (s.pendingComments?.some((token) => !events.some((e) => e.token === token))) return false;
+        return live();
+      },
+      publish: (sha) => gh('git/refs/heads/' + binding.branch, 'PATCH', { sha, force: false }),
+    });
   return {
     binding,
     save,
@@ -523,6 +549,8 @@ export async function adapters(cfg, s, save) {
       if (!['closed', 'open'].includes(state) || !(await writable())) throw Error('Stale PR');
       return gh('pulls/' + binding.pr, 'PATCH', { state });
     },
+    mergeFeedback:
+      cfg.enable === true ? (view) => submitFeedbackMerge(s, view, { gh, live, save }) : undefined,
     async mergedEvidence(revision) {
       if (!s.proof || !s.validationRun || s.proving !== s.head || s.validating !== s.head) return false;
       const [proof, validation] = await Promise.all(
@@ -536,9 +564,29 @@ export async function adapters(cfg, s, save) {
         build.sourceVersion === version &&
         build.sourceBranch === ref;
       if (
-        !ok(proof, 4, proofRunner.proof, proofRunner.branch) ||
-        proof.templateParameters?.before !== binding.base ||
-        proof.templateParameters?.after !== s.head ||
+        !(historicalProof(s, cfg.enable)
+          ? ok(
+              proof,
+              4,
+              s.developerDiagnosis?.remedy === 'date_constraints'
+                ? '315b52b95312fc3b794100c41bc0dd4b0fff75bd'
+                : pins.proof,
+              s.developerDiagnosis?.remedy === 'date_constraints'
+                ? 'refs/heads/codex/feedback-diagnosis'
+                : pins.branch,
+            ) &&
+            proof.templateParameters?.before === binding.base &&
+            proof.templateParameters?.after === s.head
+          : proved(s, s.head) &&
+            s.proof === s.proofRun &&
+            (await checkCandidate(
+              proof,
+              s.proof,
+              candidateParams(s, s.head),
+              s.plan.turns.length,
+              ado,
+              runnerFor(s),
+            ))) ||
         !ok(validation, 1, s.head, 'refs/heads/' + binding.branch) ||
         validation.templateParameters?.release !== 'validate'
       )
@@ -559,7 +607,9 @@ export async function adapters(cfg, s, save) {
       const path = 'build/builds/' + id;
       const { records } = await ado(path + '/timeline');
       const step = records.find(
-        (r) => r.name === 'Prove regression before and after the proposed edit' && r.result === 'failed',
+        (r) =>
+          r.name === 'Prove regression before and after the proposed edit' &&
+          ['failed', 'succeeded'].includes(r.result),
       );
       if (!Number.isSafeInteger(step?.log?.id)) return false;
       const log = await ado(path + '/logs/' + step.log.id);
@@ -571,7 +621,8 @@ export async function adapters(cfg, s, save) {
     },
     classify: (reason) => classify(s, reason, meter.azure),
     failureKind: (failed) => failureKind(s, failed),
-    ...repository(gh, meter.azure, s, save, live),
+    ...repoOps,
+    refresh: (sha, base) => stage(base, 'refresh', () => repoOps.refresh(sha, base)),
     async validated(sha) {
       s.validationStatus = 'validation pending';
       const repro = await prove(sha);
@@ -615,7 +666,9 @@ export async function adapters(cfg, s, save) {
       return green(sha, build);
     },
     revise: (sha, reviews) =>
-      revise({ gh, azure: meter.azure, binding, sha, reviews, save, s, allowed: writable }),
+      stage(binding.base, sha256(JSON.stringify(reviews)), () =>
+        revise({ gh, azure: meter.azure, binding, sha, reviews, s, allowed: writable }),
+      ),
     async released(sha) {
       delete s.releaseStatus;
       const run = (await runs(pipeline, sha)).find(
@@ -713,7 +766,8 @@ export async function maintain(cfg, s, save) {
   }
   if (!s.related && !['deleted', 'absent'].includes(s.cleanup)) {
     const result = await cleanup(s, {
-      snapshot: () => reviewSnapshot(gh, s.binding),
+      snapshot: (binding) => reviewSnapshot(gh, binding),
+      priorTree: (prior) => mergedTree(gh, prior, prior.merge),
       branch: (b) => branchHead(gh, b),
       async dependents(b) {
         const list = await Promise.all(
@@ -764,13 +818,9 @@ export async function audit(cfg, s) {
   const view = await enrich(gh, b, await reviewSnapshot(gh, b));
 
   const revision = s.merge;
-  const evidence = await adapters(
-    { ...cfg, enable: false },
-    { ...s, binding: b, resolved: false },
-    async () => {
-      throw Error('Read only');
-    },
-  );
+  const evidence = await adapters({ ...cfg, enable: false }, { ...s, binding: b }, async () => {
+    throw Error('Read only');
+  });
   return {
     validation: await evidence.mergedEvidence(revision),
     pr: b.pr,
@@ -860,13 +910,13 @@ export async function publishReview(cfg, manifest) {
   if (existing.length)
     return existing.length === 1 && existing[0].user?.id === cfg.binding.bot ? existing[0].number : null;
   const pr = await gh('pulls', 'POST', {
-    title: 'Reconcile Mr OneHook feedback reviews, manual merges and verified cleanup in gamma',
+    title: 'Merge approved Mr OneHook feedback fixes after Azure verification',
     head: branch,
     base: 'main',
     draft: true,
     body: [
-      'This draft covers the Azure review worker and its tests. It includes the previously deployed investigation changes.',
-      'Review the human approval gate, reviewer commands, retry handling and compare-and-delete branch cleanup. Production is outside this change.',
+      'Allows the feedback app to merge an active ticket fix once an authorized human approves the exact commit. Drafts, unrelated PRs and other authors keep their existing workflow.',
+      'Includes the replay gate from #24. The worker verifies the conversation, validation, live ticket, branch and review before requesting a merge. It verifies the deployed revision and replays the conversation again before resolving the ticket.',
       'Azure validation and package build [#' +
         build +
         '](' +
@@ -874,8 +924,60 @@ export async function publishReview(cfg, manifest) {
         '/_build/results?buildId=' +
         build +
         ').',
-      'The recovery drill isolates disruptive events from live tickets. No simulated approval grants permission to merge.',
+      'No member credentials are given to candidate code. A missing external dependency blocks publication.',
     ].join('\n\n'),
   });
   return pr.number;
+}
+
+// No user-supplied code or prompts here. A deployment operator can identify an
+// already committed correction on an owned branch after a real release failure.
+export async function recoverRelease(cfg, s, permit, save) {
+  return retryRelease(s, permit, {
+    async check(branch) {
+      if (!cfg.enable || !(await current(s.merge))) return false;
+      const io = await adapters(cfg, s, save);
+      const view = await io.snapshot();
+      if (!approved(s, view) || view.pr.merge_commit_sha !== s.merge || !(await io.mergedEvidence(s.merge)))
+        return false;
+      const run = await ado('build/builds/' + permit.release);
+      if (
+        run.deleted ||
+        run.repository?.id !== repo ||
+        run.definition?.id !== pipeline ||
+        run.sourceBranch !== 'refs/heads/main' ||
+        run.sourceVersion !== s.merge ||
+        run.result !== 'failed' ||
+        run.templateParameters?.release !== 'gamma' ||
+        run.status !== 'completed'
+      )
+        return false;
+      const timeline = await ado('build/builds/' + permit.release + '/timeline');
+      if (
+        !timeline.records.some(
+          (t) =>
+            t.name === 'Verify running revision, live API and bounded concurrency' && t.result === 'failed',
+        )
+      )
+        return false;
+      const gh = await github(cfg, false);
+      if ((await mainRevision(gh)) !== s.merge || (await branchHead(gh, branch)) !== permit.head)
+        return false;
+      const compare = await gh('compare/' + s.merge + '...' + permit.head);
+      const test = 'backend/src/__tests__/feedback_' + s.report.key.slice(0, 20) + '_followup.test.ts';
+      if (
+        compare.status !== 'ahead' ||
+        compare.ahead_by !== 1 ||
+        compare.merge_base_commit?.sha !== s.merge ||
+        !compare.files?.some((f) => f.filename === test && f.status === 'added') ||
+        compare.files.length < 2 ||
+        compare.files.length > 6 ||
+        !compare.files.every(
+          (f) => f.filename === test || (f.status === 'modified' && editable.includes(f.filename)),
+        )
+      )
+        return false;
+      return !(await gh('pulls?state=all&head=pushpsood:' + branch + '&base=main')).length;
+    },
+  });
 }

@@ -1,5 +1,8 @@
 // Gamma-only disaster/recovery drill. The driver has no credentials, network
 // methods or real case state. All writes terminate in this per-scenario log.
+import { submitFeedbackMerge } from './feedback-merge.mjs';
+import { candidateParams, runnerFor } from './candidate-proof.mjs';
+import { envelope } from './api-replay.mjs';
 import { advance } from './engine.mjs';
 import { discussion } from './discussion.mjs';
 import { cleanup, detectRevert, reviewDue, schedule } from './lifecycle.mjs';
@@ -273,7 +276,73 @@ export async function exercise() {
   check('resume needs new approval', !q.log.includes('merge'));
   q.v.reviews.push(q.approve(8));
   await q.step();
-  check('fresh approval waits for human merge', q.s.last === 'waiting for human merge' && !q.log.includes('merge'));
+  check(
+    'manual mode still requires human merge with approval',
+    q.s.last === 'waiting for human merge' && !q.log.includes('merge'),
+  );
+  // Exercise the same merge adapter against local in-memory GitHub responses.
+  const auto = setup();
+  const app = { type: 'Bot', id: 370386274 };
+  const target = { id: 1326883329 };
+  const state = auto.s;
+  const { branch } = state.binding;
+  Object.assign(state.binding, { repo: target.id, bot: app.id });
+  Object.assign(auto.pr, { user: app, draft: false, merged: false, mergeable: true });
+  auto.pr.head.repo = auto.pr.base.repo = target;
+  auto.v.writers = [user.id];
+  state.plan = {
+    turns: [{ message: 'Plan a date', expect: [{ kind: 'datePlan' }, { includes: 'city or town' }] }],
+  };
+  state.baseline = {
+    run: 9,
+    ticket: key,
+    revision: base,
+    digest: envelope(key, base, 'reproduce', state.plan).digest,
+  };
+  state.proofRun = state.proof;
+  state.proving = state.validating = head;
+  state.candidateProof = {
+    run: state.proof,
+    base,
+    head,
+    digest: candidateParams(state, head).digest,
+    runner: runnerFor(state).sha,
+  };
+  auto.io.mergeFeedback = (view) =>
+    submitFeedbackMerge(state, view, {
+      save: auto.io.save,
+      live: async () => true,
+      async gh(path, method, body) {
+        if (path === 'git/ref/heads/main')
+          return { ref: 'refs/heads/main', object: { type: 'commit', sha: base } };
+        if (path === 'git/matching-refs/heads/' + branch)
+          return [{ ref: 'refs/heads/' + branch, object: { type: 'commit', sha: head } }];
+        if (
+          path !== 'pulls/20/merge' ||
+          method !== 'PUT' ||
+          body.sha !== head ||
+          body.merge_method !== 'merge'
+        )
+          throw Error('Unexpected merge');
+        auto.log.push('merge');
+        return { merged: true, sha: merged };
+      },
+    });
+  auto.v.reviews = [];
+  await auto.step();
+  check('agent waits for independent approval', !auto.log.length && state.last === 'waiting');
+  auto.v.reviews = [auto.approve()];
+  await auto.step();
+  await auto.step();
+  check('approved feedback merges once and waits for GitHub', auto.log.join() === 'merge' && !state.resolved);
+  auto.close();
+  auto.pr.merged_by = app;
+  await auto.step();
+  await auto.step();
+  check(
+    'agent merge requires release and replay before resolution',
+    state.done && state.mergeKind === 'agent' && auto.log.join() === 'merge,resolve,email',
+  );
   const a = setup();
   a.chat('/abandon superseded');
   await a.step();

@@ -1,7 +1,7 @@
 import { planEdit } from './policy.mjs';
 import { commit, inspectSource, suggest } from './proposal.mjs';
 
-export async function revise({ gh, azure, binding: b, sha, reviews, s, save, allowed }) {
+export async function revise({ gh, azure, binding: b, sha, reviews, s, allowed }) {
   const pr = 'pulls/' + b.pr;
   const feedback = [];
   for (const review of reviews) {
@@ -21,7 +21,14 @@ export async function revise({ gh, azure, binding: b, sha, reviews, s, save, all
   const files = await inspectSource(gh, sha, b.scenario ?? 'discover', s?.report?.diagnosis?.focus);
   const plan = await suggest(
     azure,
-    { feedback, files, guidance: s?.investigation?.guidance },
+    {
+      feedback,
+      files,
+      guidance: s?.investigation?.guidance,
+      syntheticReplay: s?.plan,
+      verification:
+        'The member route must pass every frozen turn with real context, final reply and no unrequested writes. A change of instructions or routing alone cannot fix a deterministic response.',
+    },
     true,
     !!(s?.report?.deep || s?.investigation?.deep),
   );
@@ -46,9 +53,6 @@ export async function revise({ gh, azure, binding: b, sha, reviews, s, save, all
     current.head.ref !== b.branch
   )
     return null;
-  s.prepared = { from: sha, to: next };
-  await save();
-  await gh('git/refs/heads/' + b.branch, 'PATCH', { sha: next, force: false });
   return next;
 }
 

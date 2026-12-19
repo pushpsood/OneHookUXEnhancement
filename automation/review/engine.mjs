@@ -1,3 +1,4 @@
+import { proved } from './candidate-proof.mjs';
 import { randomUUID } from 'node:crypto';
 import { Budget, pause, recover, resume, note } from './investigation.mjs';
 import { screen } from './workflow.mjs';
@@ -131,10 +132,13 @@ export async function advance(s, api) {
           !s.resolved &&
           s.prepared &&
           s.head === s.prepared.from &&
+          s.prepared.proof === s.proofRun &&
+          proved(s, s.prepared.to, s.prepared.base) &&
           (await io.snapshot()).pr.head.sha === s.prepared.to
         ) {
           delete s.pendingComments;
           s.head = s.prepared.to;
+          delete s.validationRun;
           if (s.prepared.base) s.binding.base = s.prepared.base;
           delete s.proof;
         }

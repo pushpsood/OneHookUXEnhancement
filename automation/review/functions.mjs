@@ -1,3 +1,4 @@
+import { candidateStatus } from './candidate-proof.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import { acceptDiagnosis, resumeInterrupted } from './diagnosis.mjs';
 import { app } from '@azure/functions';
@@ -18,11 +19,12 @@ import {
   current,
   replayDuplicate,
   inspectReplay,
+  appIdentity,
 } from './services.mjs';
 import { eventLink, reviewDue, schedule, watched } from './lifecycle.mjs';
 import { exercise } from './exercise.mjs';
 import { workerQuestion } from './worker-review.mjs';
-import { audit, publishReview, maintain, answerWorkerReview } from './services.mjs';
+import { recoverRelease, audit, publishReview, maintain, answerWorkerReview } from './services.mjs';
 import { validSignature } from './policy.mjs';
 import { isRef } from './cases.mjs';
 import { initial, links, advance, reopenEvidence } from './engine.mjs';
@@ -150,6 +152,9 @@ app.http('inspectReview', {
         const result = await read(blob('drills/latest'));
         return result?.run === run ? { jsonBody: result } : response(404);
       }
+      if (req.method === 'GET' && req.query.get('probe') === 'app') {
+        return { jsonBody: await appIdentity(await config()) };
+      }
       if (req.method === 'GET' && req.query.get('probe') === 'audit') {
         const key = req.query.get('key');
         if (!keyOk(key)) return response(400);
@@ -204,6 +209,7 @@ app.http('inspectReview', {
           action: s.report?.action,
           related: s.related,
           proof: s.proofRun,
+          ...candidateStatus(s),
           validation: s.validationRun,
           baseline: s.baselineJob?.run,
           replay: s.replayJob?.run,
@@ -472,6 +478,14 @@ app.storageQueue('processReview', {
               confirm: inspectReplay,
               live: current,
             }))
+          )
+            await save();
+          if (
+            event.kind === 'reconcile' &&
+            permit?.remedy === 'release_regression' &&
+            permit.key === key &&
+            (await valid()) &&
+            (await recoverRelease(cfg, s, permit, save))
           )
             await save();
           const previouslyDone = s.done;
