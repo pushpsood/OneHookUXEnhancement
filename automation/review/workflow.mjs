@@ -1,3 +1,4 @@
+import { expectedAgentMerge } from './feedback-merge.mjs';
 import { authorizedMerger, decide, latestReviews } from './policy.mjs';
 import { approved, identity } from './lifecycle.mjs';
 import { conversations } from './discussion.mjs';
@@ -177,12 +178,12 @@ export async function reconcile(io, state) {
       (state.validating && state.validating !== state.head)
     )
       return 'review changed';
-    return 'waiting for human merge';
+    return io.mergeFeedback ? io.mergeFeedback(current) : 'waiting for human merge';
   }
   if (decision !== 'merged') return decision;
   const revision = pr.merge_commit_sha;
   if (!/^[a-f0-9]{40}$/.test(revision) || (state.merge && state.merge !== revision)) return 'merge changed';
-  if (!state.merge && !authorizedMerger(view)) return 'blocked';
+  if (!authorizedMerger(view) && !expectedAgentMerge(state, view)) return 'blocked';
   if (view.events && !state.resolved && !(await io.mergedEvidence(revision))) return 'merge evidence missing';
   state.merge = revision;
   if (!state.resolved) {

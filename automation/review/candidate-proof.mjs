@@ -207,6 +207,7 @@ export async function retryRelease(s, permit, io, now = Date.now()) {
   for (const field of [
     'merge',
     'mergeKind',
+    'agentMerge',
     'proof',
     'proofRun',
     'proving',

@@ -1,3 +1,4 @@
+import { submitFeedbackMerge } from './feedback-merge.mjs';
 import {
   historicalProof,
   runnerFor,
@@ -107,16 +108,28 @@ export async function config() {
 export const ado = (path, ...args) =>
   azure(org + '/_apis/' + path + (path.includes('?') ? '&' : '?') + 'api-version=7.1', devops, ...args);
 
-async function github(cfg, write) {
+async function appJwt(cfg) {
   const now = Math.floor(Date.now() / 1000);
   const unsigned =
     encode({ alg: 'RS256', typ: 'JWT' }) +
     '.' +
     encode({ iss: String(cfg.github.id), iat: now - 60, exp: now + 360 });
   const sign = await kv('/keys/github/sign', 'POST', { alg: 'RS256', value: sha256(unsigned) });
+  return unsigned + '.' + sign.value;
+}
+
+// Public identifiers only. The app signs in using its non-exportable vault key.
+export async function appIdentity(cfg) {
+  const app = await request('https://api.github.com/app', await appJwt(cfg));
+  if (app.slug !== 'onehook-feedback-agent' || app.owner?.id !== 48652538 || !Number.isSafeInteger(app.id))
+    throw Error('Unexpected GitHub App');
+  return { app: app.id, slug: app.slug, repo: cfg.binding.repo, bot: cfg.binding.bot };
+}
+
+async function github(cfg, write) {
   const auth = await request(
     'https://api.github.com/app/installations/' + cfg.github.install + '/access_tokens',
-    unsigned + '.' + sign.value,
+    await appJwt(cfg),
     'POST',
     {
       repository_ids: [cfg.binding.repo],
@@ -536,6 +549,8 @@ export async function adapters(cfg, s, save) {
       if (!['closed', 'open'].includes(state) || !(await writable())) throw Error('Stale PR');
       return gh('pulls/' + binding.pr, 'PATCH', { state });
     },
+    mergeFeedback:
+      cfg.enable === true ? (view) => submitFeedbackMerge(s, view, { gh, live, save }) : undefined,
     async mergedEvidence(revision) {
       if (!s.proof || !s.validationRun || s.proving !== s.head || s.validating !== s.head) return false;
       const [proof, validation] = await Promise.all(
@@ -895,13 +910,13 @@ export async function publishReview(cfg, manifest) {
   if (existing.length)
     return existing.length === 1 && existing[0].user?.id === cfg.binding.bot ? existing[0].number : null;
   const pr = await gh('pulls', 'POST', {
-    title: 'Require real conversation replay before publishing Mr OneHook feedback fixes',
+    title: 'Merge approved Mr OneHook feedback fixes after Azure verification',
     head: branch,
     base: 'main',
     draft: true,
     body: [
-      'Runs the frozen conversation against the proposed member API on an isolated Azure host. Checks session persistence and the actual reply.',
-      'New pull requests, revisions and base updates wait for evidence tied to the candidate and the ticket. Human approval and post-merge gamma verification remain required.',
+      'Allows the feedback app to merge an active ticket fix once an authorized human approves the exact commit. Drafts, unrelated PRs and other authors keep their existing workflow.',
+      'Includes the replay gate from #24. The worker verifies the conversation, validation, live ticket, branch and review before requesting a merge. It verifies the deployed revision and replays the conversation again before resolving the ticket.',
       'Azure validation and package build [#' +
         build +
         '](' +

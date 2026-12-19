@@ -19,6 +19,7 @@ import {
   current,
   replayDuplicate,
   inspectReplay,
+  appIdentity,
 } from './services.mjs';
 import { eventLink, reviewDue, schedule, watched } from './lifecycle.mjs';
 import { exercise } from './exercise.mjs';
@@ -150,6 +151,9 @@ app.http('inspectReview', {
         if (!keyOk(run)) return response(400);
         const result = await read(blob('drills/latest'));
         return result?.run === run ? { jsonBody: result } : response(404);
+      }
+      if (req.method === 'GET' && req.query.get('probe') === 'app') {
+        return { jsonBody: await appIdentity(await config()) };
       }
       if (req.method === 'GET' && req.query.get('probe') === 'audit') {
         const key = req.query.get('key');
