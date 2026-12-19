@@ -21,7 +21,7 @@ const paths: Record<string, Path> = {
   boundaries: { replies: ['Help me give them space'], guide: 'Keep their request for space. Offer private reflection without outreach.' },
   commonGround: { replies: ['Give me an icebreaker', 'Plan a date'], guide: 'Use only currently permitted shared information. Never guess common interests.' },
   opener: { replies: ['Make it playful', 'More direct', 'Shorter'], guide: 'Revise the last draft in their requested tone. Output a single natural, editable line. Never send it.' },
-  datePlan: { replies: ['Something cheaper', 'Indoors', 'Draft an invite'], guide: 'Keep the city, time, budget and accessibility constraints. Use only verified facts. Draft an invitation if requested.' },
+  datePlan: { replies: ['Something cheaper', 'Indoors', 'Draft an invite'], guide: 'Apply the requested change and keep the city, time, budget and accessibility constraints. If a local plan still needs a location, ask for the city or town. Use only verified facts. Draft an invitation if requested.' },
   celebration: { replies: ['At home', 'On a budget'], guide: 'Tailor this celebration to the memories and constraints provided.' },
   product: { replies: ['What is a hook?', 'Is matching optional?'], guide: 'Answer the follow-up about the previous OneHook feature using only verified guidance.' },
 };
@@ -36,13 +36,15 @@ export function continuation(message: string, last?: ChatNextStep, planning = fa
   if (planAnswer(message)) return { step: nextStep('plans', {}), guide: undefined };
   const key = Object.entries(tools).find(([name, tool]) =>
     (name !== 'commonGround' || pair) && tool.direct.test(message))?.[0];
-  let kind = planning ? 'datePlan' : productAnswer(message) ? 'product' : key;
+  const dateRefinement = last?.kind === 'datePlan' && /^\s*make it\b/i.test(message);
+  const dateStart = /^\s*(?:help me\s+)?plan\s+(?:a|our)\s+date\b/i.test(message);
+  let kind = planning ? 'datePlan' : productAnswer(message) ? 'product' : key ?? (dateStart ? 'datePlan' : undefined);
   if (!kind && last && Object.hasOwn(paths, last.kind) && message.length < 360
     && !/^(?:stop|cancel|new topic|never ?mind|skip|find me|forget|remember|help me|what is|how do|why is|plan |weather)/i.test(message)) {
     kind = last.kind;
   }
   const path = kind && paths[kind];
-  if (path && kind) return { step: nextStep(kind, { replies: path.replies }), guide: !key && kind === last?.kind ? path.guide : undefined };
+  if (path && kind) return { step: nextStep(kind, { replies: path.replies }), guide: kind === last?.kind && (!key || dateRefinement) ? path.guide : undefined };
 }
 
 export function productFollowUp(message: string, last?: ChatNextStep) {
