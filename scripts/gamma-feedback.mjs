@@ -1,6 +1,7 @@
 // Run against gamma only, with two private synthetic QA fixtures. Never pass
 // bearer tokens on the command line or print chat bodies, receipts or notes.
 import assert from 'node:assert/strict';
+import { requireQaRegistration } from './gamma-fixture.mjs';
 import { stat, readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -20,6 +21,7 @@ async function fixture(path) {
 const first = await fixture(process.env.ONEHOOK_GAMMA_TEST_FILE);
 const second = await fixture(process.env.ONEHOOK_GAMMA_OTHER_FILE);
 assert.ok(first.subject !== second.subject);
+requireQaRegistration(first.subject);
 const revision = (await fetch(origin + '/health')).headers.get('x-onehook-revision');
 assert.match(revision ?? '', /^[a-f0-9]{40}$/);
 if (process.env.EXPECT_REVISION) assert.equal(revision, process.env.EXPECT_REVISION);
@@ -37,6 +39,7 @@ async function request(path, expected, body, options = {}) {
   });
   assert.equal(res.status, expected, 'Unexpected status on ' + path.split('/sessions/')[0]);
   assert.equal(res.headers.get('x-onehook-revision'), revision, 'Release changed mid-test');
+  if (expected === 409) return res.json();
   if (expected !== 200) return;
   if (!options.stream) return res.json();
   assert.ok(res.headers.get('content-type')?.startsWith('text/event-stream'));
@@ -92,6 +95,7 @@ try {
   assert.equal(submitted.reviewed, false);
   vote = { ...vote, detail: 'Synthetic QA. The follow-up missed the earlier context.' };
   assert.equal((await request(feedback, 200, vote)).accepted, true);
+  assert.equal((await request(feedback, 409, vote)).error, 'FEEDBACK_DETAIL_LOCKED');
 } finally {
   await request(session, 204, undefined, { method: 'DELETE' });
 }
