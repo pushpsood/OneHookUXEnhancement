@@ -41,13 +41,13 @@ export function team(forecast?: Pick<CityForecast, 'plan'>): Specialist[] {
       id: 'support', reads: ['grounding', 'loneliness', 'boundaries', 'rejection', 'reflection'],
       mission: 'Listen first. Name emotions tentatively. Respect distance and avoid unsolicited outreach.',
       accepts: ({ context }) => /\b(lonely|rejected|overwhelmed|hurt|anxious|scared|distressed|listen|space)\b/i.test(context.question),
-      act: ({ care }) => care?.reply && care.turns ? { reply: care.reply, turns: care.turns, boundary: true, mood: 'Neutral' } : undefined,
+      act: ({ care }) => care?.reply && care.turns && !care.checkIn ? { reply: care.reply, turns: care.turns, boundary: true, mood: 'Neutral' } : undefined,
     },
     {
       id: 'relationship', reads: ['checkIn', 'repair', 'opener', 'commonGround', 'boundaries', 'reflection'],
       mission: 'Use mutual consent, specific observations and open questions. Help draft an editable response.',
       accepts: ({ care, context }) => !!care || /\b(apolog\w+|reconnect|partner|relationship|argument|reply|icebreaker|check-in)\b/i.test(context.question),
-      act: ({ care }) => care?.reply ? { reply: care.reply, mood: 'Neutral' } : undefined,
+      act: ({ care }) => care?.reply ? { reply: care.reply, mood: 'Neutral', ...(care.turns && {turns:care.turns}) } : undefined,
     },
     {
       id: 'dates', reads: ['datePlan', 'celebration', 'opener', 'commonGround'], delegate: 'public',
@@ -107,7 +107,7 @@ export class SpecialistRouter {
         result = { reply: tool.read(context), mood: tool.mood, profile: !!context.shared };
       }
     }
-    const follow = simple ? continuation(question, prior, !!result?.planning, paired) : undefined;
+    const follow = simple ? continuation(question, prior, !!result?.planning, paired, !!care?.checkIn) : undefined;
     const step = result?.boundary ? undefined : follow?.step;
     // Prefer a fresh explicit intent to a continuation. Direct actions have
     // an owner even if their phrasing has no keywords in the router.

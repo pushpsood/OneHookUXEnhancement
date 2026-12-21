@@ -8,7 +8,7 @@ const same = (a, b) =>
 
 // The run must be the one requested by this case under its lease. Searching for
 // a successful job on the same commit would allow borrowing unrelated evidence.
-async function check(s, io, mode, revision) {
+async function check(s, io, mode, revision, diagnostic = false) {
   const slot = mode === 'reproduce' ? 'baselineJob' : 'replayJob';
   const params = envelope(s.report.key, revision, mode, s.plan);
   if (!s[slot]) {
@@ -34,6 +34,13 @@ async function check(s, io, mode, revision) {
   )
     return false;
   if (build.status !== 'completed') return null;
+  if (
+    diagnostic &&
+    mode === 'reproduce' &&
+    build.result === 'failed' &&
+    (await io.satisfied?.(build, replayTask))
+  )
+    return 'satisfied';
   if (build.result !== 'succeeded' || !(await io.confirmed(build, replayTask, job.digest))) return false;
   return { ...job, runner: io.pins.replay };
 }
@@ -72,16 +79,16 @@ export function validProof(s, proof) {
   const r = proof?.replay;
   return Boolean(
     id(proof?.release) &&
-      r &&
-      id(r.run) &&
-      r.run === s.replayJob?.run &&
-      bound(s) &&
-      r.runner === s.baseline.runner &&
-      r.run !== s.baseline.run &&
-      r.revision === proof.revision &&
-      r.revision !== s.baseline.revision &&
-      r.digest === s.replayJob.digest &&
-      r.digest === envelope(s.report.key, proof.revision, 'verify', s.plan).digest,
+    r &&
+    id(r.run) &&
+    r.run === s.replayJob?.run &&
+    bound(s) &&
+    r.runner === s.baseline.runner &&
+    r.run !== s.baseline.run &&
+    r.revision === proof.revision &&
+    r.revision !== s.baseline.revision &&
+    r.digest === s.replayJob.digest &&
+    r.digest === envelope(s.report.key, proof.revision, 'verify', s.plan).digest,
   );
 }
 export async function linked(s, parent, io) {
@@ -97,4 +104,24 @@ export async function linked(s, parent, io) {
   s.plan ??= parent.plan;
   s.baseline ??= parent.baseline;
   return verify(s, parent.merge, io);
+}
+
+// An experiment has a separate job namespace. It cannot become a baseline,
+// satisfy validProof, or be attached to a PR, including on retries.
+export async function experimentRun(s, research, key, plan, mode, io) {
+  const slot = mode === 'reproduce' ? 'baselineJob' : 'replayJob';
+  const probe = { report: s.report, plan, [slot]: research[key] };
+  return check(
+    probe,
+    {
+      ...io,
+      save: async () => {
+        research[key] = probe[slot];
+        await io.save();
+      },
+    },
+    mode,
+    research.revision,
+    true,
+  );
 }

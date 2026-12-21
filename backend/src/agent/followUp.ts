@@ -32,13 +32,13 @@ export function latest(messages: ChatSessionMessage[]) {
   return step && Date.parse(step.expiresAt) > Date.now() ? step : undefined;
 }
 
-export function continuation(message: string, last?: ChatNextStep, planning = false, pair = false) {
+export function continuation(message: string, last?: ChatNextStep, planning = false, pair = false, guidedCheckIn = false) {
   if (planAnswer(message)) return { step: nextStep('plans', {}), guide: undefined };
   const key = Object.entries(tools).find(([name, tool]) =>
     (name !== 'commonGround' || pair) && tool.direct.test(message))?.[0];
   const dateRefinement = last?.kind === 'datePlan' && /^\s*make it\b/i.test(message);
   const dateStart = /^\s*(?:help me\s+)?plan\s+(?:a|our)\s+date\b/i.test(message);
-  let kind = planning ? 'datePlan' : productAnswer(message) ? 'product' : key ?? (dateStart ? 'datePlan' : undefined);
+  let kind = guidedCheckIn ? 'checkIn' : planning ? 'datePlan' : productAnswer(message) ? 'product' : key ?? (dateStart ? 'datePlan' : undefined);
   if (!kind && last && Object.hasOwn(paths, last.kind) && message.length < 360
     && !/^(?:stop|cancel|new topic|never ?mind|skip|find me|forget|remember|help me|what is|how do|why is|plan |weather)/i.test(message)) {
     kind = last.kind;

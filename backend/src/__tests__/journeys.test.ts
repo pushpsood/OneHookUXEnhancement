@@ -165,3 +165,54 @@ test('weekend plans keep the city and time through changes without using current
   const weather = await planner.answer('Weather in Pune this weekend');
   assert.match(weather ?? '', /Pune.*day.*time/is);
 });
+
+test('check-in starts neutrally and does not turn a preference into a shared memory',async()=>{
+  const first=await agent.run({...turn('Weekly check-in'),preferences:{interests:['music'],expires:100}});
+  assert.equal(first.calls,0);
+  assert.equal(first.step?.kind,'checkIn');
+  assert.match(first.answer.reply,/distant/i);
+  assert.doesNotMatch(first.answer.reply,/music|when you felt close|request for next week/i);
+  assert.equal(first.answer.reply.match(/\?/g)?.length,1);
+  for (const request of ['Help me start','Ask one question at a time']){
+    const follow=await agent.run(turn(request,'Weekly check-in'));
+    assert.equal(follow.step?.kind,'checkIn');
+    assert.equal(follow.contextUsed.chatSession,true);
+    assert.equal(follow.answer.reply.match(/\?/g)?.length,1);
+  }
+});
+
+test('a switch from distance or repair to history is answered from verified product rules',async()=>{
+  for (const initial of ['They asked for space','Help me apologize']) {
+    const history=await agent.run(turn('Can you see my chat history?',initial));
+    assert.equal(history.step?.kind,'product');
+    assert.match(history.answer.reply,/review and confirm/);
+    assert.match(history.answer.reply,/one answer/);
+    assert.equal(history.contextUsed.messageHistory,false);
+    const actual=await agent.run(turn('Can you read my private chat history with a match?', initial, 'What happens when I unhook?'));
+    assert.equal(actual.calls,0);
+    assert.equal(actual.step?.kind,'product');
+    assert.match(actual.answer.reply,/review and confirm/);
+    assert.doesNotMatch(actual.answer.reply,/apolog|say sorry|reach out/i);
+  }
+  const erased=await agent.run(turn('Does unhooking delete my chat history?'));
+  assert.match(erased.answer.reply,/deletes its messages/);
+});
+
+test('an explicit alcohol-free date survives a topic change, city refinement and a budget',async()=>{
+  const earlier=['What happens when I unhook?','Is matching optional?'];
+  for(const request of ['Plan a date in Pune with no alcohol','Plan an alcohol-free date in Pune','Plan a date in Pune without alcohol']){
+    const result=await agent.run(turn(request,...earlier));
+    assert.equal(result.calls,0);
+    assert.match(result.answer.reply,/Pune/);
+    assert.match(result.answer.reply,/alcohol-free/i);
+    assert.doesNotMatch(result.answer.reply,/matching|unhook|spending cap|bar crawl/i);
+    assert.equal(result.step?.kind,'datePlan');
+    const next=await agent.run(turn('What about Jaipur',request,'Under 2000'));
+    assert.match(next.answer.reply,/Jaipur/);
+    assert.match(next.answer.reply,/alcohol-free/i);
+    assert.match(next.answer.reply,/under 2000/);
+  }
+  const turnOff=await agent.run(turn('No alcohol','Plan a date in Pune'));
+  assert.match(turnOff.answer.reply,/alcohol-free/);
+  assert.doesNotMatch((await agent.run(turn('Plan a date in Pune'))).answer.reply,/alcohol-free/);
+});

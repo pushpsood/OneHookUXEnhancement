@@ -80,12 +80,15 @@ const generic: Activity = {
 };
 
 export function outing(city: City, details: string, context: ToolContext, shelter: boolean, night: boolean) {
+  const alcoholFree = /\b(?:no alcohol|without alcohol|alcohol[- ]free|sober|avoid alcohol|non[- ]alcoholic)\b/i.test(details);
+  // “Free” in a dietary or access condition is not a spending limit.
+  const budgetDetails = details.replace(/\b(?:alcohol|step|gluten|dairy|nut|smoke|sugar)[- ]free\b/gi,'');
   const limited = /\b(?:no walking|cannot walk|can['’]?t walk|wheelchair|limited mobility|step[- ]free|seated|accessible)\b/i.test(details);
   let diet = '';
   let cap = '';
   let lowCost = false;
   const constraints = /\b(?:(no longer|no|not|without|avoid|instead of|rather than|don['’]?t want|non)[ -]+(?:a )?)?(?:(vegetarian|vegan)\b|(?:under|(?:total )?budget(?: of| is|:)?|spending (?:limit|cap)(?: of| is|:)?)\s*([₹$£€]?\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\w:]|[.,]\d|\s*(?:a\.?m\.?|p\.?m\.?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?|years?|people|persons?|guests?|km|miles?|meters?|metres?|steps?|degrees?)\b)|(budget|free|cheap|cheaper|low[ -]cost|affordable)\b)/gi;
-  for (const line of details.split('\n')) {
+  for (const line of budgetDetails.split('\n')) {
     for (const match of line.matchAll(constraints)) {
       const [, negative, food, amount, preference] = match;
       if (food) {
@@ -128,7 +131,8 @@ export function outing(city: City, details: string, context: ToolContext, shelte
   const check = limited ? 'Confirm step-free access, seating and facilities directly before choosing a venue.'
     : where ? 'Check public access, hours and admission before going.' : 'I don’t have a verified stop for these preferences.';
   const food = diet ? ' Each choose a ' + diet + ' snack for the other and share the story behind your choice. Confirm ingredients and availability before ordering.' : '';
-  const cost = food + (cap ? ' Keep the total under ' + cap + '. Verify the full cost, including travel, food and any fees, before committing.'
+  const drinks = alcoholFree ? ' Keep it alcohol-free. Bring tea or choose a café and check the drinks list together.' : '';
+  const cost = drinks + food + (cap ? ' Keep the total under ' + cap + '. Verify the full cost, including travel, food and any fees, before committing.'
     : lowCost ? ' Agree on a spending cap first and check for any fees.' : '');
   const invitation = '“Would you be up for ' + (where ? 'meeting at ' + where : 'a short date in ' + city.name) + '? We could keep it to ' + pace + '.”';
   return [lead + destination + plan, check + cost + (source ? ' ' + source : ''), invitation].join('\n\n');

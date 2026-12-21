@@ -1,4 +1,4 @@
-import { isRef, policy, hash } from './cases.mjs';
+import { approvedDiagnosis, isRef, policy, hash } from './cases.mjs';
 
 // The partition is bound to the authenticated subject by FeedbackInbox.
 // Never trust a client flag, a model judgement or words in the note.
@@ -13,7 +13,7 @@ export function fixtureOf(ref, registry = process.env.GAMMA_FEEDBACK_FIXTURES) {
 }
 
 const reasons = new Set(['infrastructure', 'baseline', 'candidate', 'reproduction', 'budget',
-  'draft', 'verification', 'confirmed', 'legacy', 'revision', 'guided']);
+  'draft', 'verification', 'confirmed', 'legacy', 'revision', 'guided', 'evidence']);
 export function triage(s, row, registry) {
   const c = s.report;
   const current = !!row?.c && row.c.key === c.key;
@@ -42,6 +42,7 @@ export function triage(s, row, registry) {
     hasDetail: typeof t?.hasDetail === 'boolean' ? t.hasDetail : undefined,
     legacy: current && !Array.isArray(t?.engineering?.components),
     reason: reasons.has(reason) ? reason : undefined,
+    diagnosis: approvedDiagnosis(t?.engineering?.diagnosis),
     cause: policy.causes.includes(c.diagnosis?.cause) ? c.diagnosis.cause : undefined,
     connected: !!c.connected,
     intake: /^[0-9a-f]{40}$/.test(revision) ? revision.slice(0, 8) : undefined,

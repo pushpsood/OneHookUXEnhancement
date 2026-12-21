@@ -234,7 +234,9 @@ test('live release verification', { timeout: 300_000 }, async t => {
     try {
       const first = await request(memberPath, 200, body, owner, { key, stream: true });
       assert.equal(first.session?.sessionId, key);
-      assert.match(first.reply, /felt close/);
+      assert.match(first.reply, /felt close, distant/i);
+      assert.equal(first.reply.match(/\?/g)?.length,1);
+      assert.doesNotMatch(first.reply,/making time for|request for next week/i);
       assert.equal(first.nextStep?.kind, 'checkIn');
       assert.ok(first.feedbackToken, 'Missing rating proof');
       await request(memberPath + '/feedback', 400, { feedbackToken: first.feedbackToken, helpful: false }, other);
@@ -268,11 +270,24 @@ test('live release verification', { timeout: 300_000 }, async t => {
       assert.equal(restoredChat.messages[1].content,first.reply);
       await request(path, 404, undefined, other);
       const scoped = { sessionOptions: { persist: true, sessionId: key } };
+      const starter = await say('Help me start', scoped);
+      assert.equal(starter.nextStep?.kind,'checkIn');
+      assert.equal(starter.contextUsed.chatSession,true);
+      const distance = await say('They asked for space', scoped);
+      assert.equal(distance.nextStep?.kind,'boundaries');
+      const privacy = await say('Can you read my private chat history with a match?',scoped);
+      assert.equal(privacy.nextStep?.kind,'product');
+      assert.match(privacy.reply,/review and confirm for one answer/i);
+      assert.equal(privacy.contextUsed.messageHistory,false);
+      assert.match((await say('Is matching optional?',scoped)).reply,/just for chat/i);
       const initial = await say('Plan a quiet date', scoped);
       assert.match(initial.reply, /city or town/);
       assert.equal(initial.nextStep?.kind, 'datePlan');
       const follow = await say('Kyoto, Japan', scoped);
       assert.ok(follow.contextUsed.chatSession && /Kyoto/.test(follow.reply) && /geonames.org/.test(follow.reply));
+      const outing = await say('Plan a date in Pune with no alcohol',scoped);
+      assert.equal(outing.nextStep?.kind,'datePlan');
+      assert.match(outing.reply,/Pune.*alcohol-free/is);
     } finally {
       await request(path, 204, undefined, owner, { method: 'DELETE' });
     }

@@ -44,8 +44,12 @@ export class FeedbackWorker {
       if (pending.due - now <= 2000) await this.queue.send(job, pending.due);
       return;
     }
+    // Expired deliveries retain the immutable vote and explanation flag only.
+    // Do not decrypt or send a stale exchange to any model after an outage.
+    const expired = now - pending.at >= 3600000;
     let event: Evidence;
-    try { event = this.receipts.open(path, pending.sealed); }
+    if (expired) event = { helpful:current.data.helpful, connected:false, scenario:'general' };
+    else try { event = this.receipts.open(path, pending.sealed); }
     catch {
       // Do not turn an encryption/configuration fault into data loss. Keep
       // the evidence for repair and let the host surface the failed delivery.
@@ -57,6 +61,7 @@ export class FeedbackWorker {
       // in the same conditional write, without inference or engineering events.
       const ticket = report(path.split('/').at(-1)!.slice(0, -5), pending.at, event,
         event.helpful ? 'useful' : 'other', false);
+      if (expired) ticket.hasDetail = !!pending.hasDetail;
       ticket.status = 'synthetic';
       ticket.review = 'Gamma test';
       ticket.engineering.action = 'synthetic';
@@ -96,8 +101,9 @@ export class FeedbackWorker {
     const claim = await this.store.read(path);
     if (!claim || claim.data.pending?.sealed !== leased.sealed || claim.data.pending.due !== leased.due) return;
 
-    let finding, assessment, fallback = false;
-    try {
+    let finding, assessment, fallback = expired;
+    if (expired) finding = 'other' as const;
+    else try {
       const outcome = await span('feedback.review', async () => {
         const assessment = await this.reviewer.assess?.(event);
         return { assessment, finding: assessment?.finding ?? await this.reviewer.review(event) };
@@ -118,6 +124,7 @@ export class FeedbackWorker {
       finding = 'other' as const;
     }
     const ticket = report(path.split('/').at(-1)!.slice(0, -5), leased.at, event, finding, fallback, assessment);
+    if (expired) ticket.hasDetail = !!pending.hasDetail;
     // Diagnosis and permission to change a repository are independent decisions.
     if (this.diagnosis && assessment && !event.helpful) {
       const verdict = assessment;
