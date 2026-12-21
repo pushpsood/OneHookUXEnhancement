@@ -1,14 +1,16 @@
 import type { ChatSessionMessage } from '../plaintextChatSessionStore';
-import type { ToolContext } from './capabilities';
+import { weeklyOpening, type ToolContext } from './capabilities';
+import { productAnswer } from '../knowledge/product';
 import { supportTools } from './support';
 
 // Each thread is reconstructed from the authorized session already loaded for this turn.
 // A change of subject or a missing turn ends the thread. It grants no ability to write.
+const checkInHelp = /^(?:help me start|ask one question at a time)[.!?]?$/i;
 const journeys = {
   checkIn: {
     start: /^(?:(?:start|give us|run) (?:a )?)?(?:couples? |weekly |relationship )check[- ]?in[.!?]?$/i,
     steps: [
-      'Reflect their specific positive moment back briefly. Ask what they would like to feel more of or change this week. Do not ask again for details they already gave.',
+      'Reflect their specific moment back briefly, including distance or uncertainty. Never assume a positive experience. Ask what they would like to feel more of or change this week. Do not ask again for details they already gave.',
       'Build a small shared experiment from their moment and their request. Draft a single invitation in their voice, with a concrete time to revisit it and room to decline. Never claim either person agreed.',
     ],
   },
@@ -47,13 +49,13 @@ export function conversationStep(question: string, history: ChatSessionMessage[]
       return { reply: 'Respect their request for space. You can write down what you feel and what you would change, and keep that note private.', turns: boundary };
     }
   }
-  const topic = ctx.shared?.interests[0] ?? ctx.personal?.interests?.[0];
+  if (journeys.checkIn.start.test(last ?? '') && checkInHelp.test(question)) {
+    return { reply: 'You can start with just a feeling. What word comes to mind when you think about this week together?', turns: 1, checkIn: true };
+  }
   for (const [name, journey] of Object.entries(journeys)) {
     if (journey.start.test(question)) {
       if (name === 'checkIn') return {
-        reply: 'Start with one moment from this week when you felt close.' +
-          (topic ? ' It might have been something as small as making time for ' + topic + '.' : '') +
-          ' What happened? We can turn that into a request for next week.', turns: 0,
+        reply: weeklyOpening, turns: 0,
       };
       if (name === 'repair') {
         if (last) return { instruction: journey.steps[0] };
@@ -66,9 +68,13 @@ export function conversationStep(question: string, history: ChatSessionMessage[]
   if (/^(?:stop|cancel|skip|never mind|nevermind|something else|new topic)$/i.test(question)) return;
   for (let age = 0; age < 2; age++) {
     const prior = previous.at(-age - 1);
-    if (!prior || /^(?:stop|cancel|skip|never ?mind|something else|new topic)[!.]?$/i.test(prior)) break;
+    if (!prior || productAnswer(prior) || /^(?:stop|cancel|skip|never ?mind|something else|new topic)[!.]?$/i.test(prior)) break;
     for (const journey of Object.values(journeys)) {
-      if (journey.start.test(prior)) return { instruction: journey.steps[age] };
+      if (journey.start.test(prior)) {
+        // Asking how to begin is scaffolding, not a first answer.
+        const index = journey === journeys.checkIn && checkInHelp.test(last ?? '') ? 0 : age;
+        return { instruction: journey.steps[index] };
+      }
     }
   }
 }

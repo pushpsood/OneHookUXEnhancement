@@ -5,6 +5,8 @@ import type { Mood } from '../contextTypes';
 import type { Preferences } from './memory';
 import { dateReference } from '../knowledge/dates';
 
+export const weeklyOpening = 'What stands out about how you felt together this week? You might have felt close, distant, or a bit of both. A few words are enough.';
+
 // These operations are pure. They receive no credentials, stores, raw message
 // history or arbitrary tool parameters. Only the server selects data sources.
 export function insights(input: ContextualChatInput, match?: AiVisibleMatchContext) {
@@ -62,7 +64,7 @@ export const tools = {
   checkIn: {
     description: 'A two-way weekly check-in. Invite both people to answer, one at a time.',
     direct: /^(?:(?:start|give us|run) (?:a )?)?(?:couples? |weekly |relationship )check[- ]?in[.!?]?$/i,
-    read: () => 'Take five minutes each. Start with “I felt close to you when …” Then ask “Was there a moment this week when you wanted something different from me?” Reflect back what you heard before responding. Finish by choosing one small thing you both want to do this week.',
+    read: () => weeklyOpening,
   },
   opener: {
     description: 'Draft an icebreaker without contacting the other person.',

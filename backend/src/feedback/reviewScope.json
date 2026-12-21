@@ -44,7 +44,8 @@
       "capabilities",
       "followUp",
       "specialists",
-      "orchestrator"
+      "orchestrator",
+      "conversation"
     ],
     "concurrency": [
       "runTurn",
@@ -87,7 +88,12 @@
     "duplicate",
     "unexpected_write",
     "timed_out",
-    "other"
+    "other",
+    "assumed_context",
+    "ignored_constraint",
+    "premature_advice",
+    "repeated_question",
+    "unclear_prompt"
   ],
   "causes": [
     "prompt",
@@ -143,6 +149,19 @@
     "chat_history": "chat history",
     "subscription": "plan",
     "turn_off": "turn it off",
-    "unknown_constraint": "unsupported"
+    "unknown_constraint": "unsupported",
+    "no_walking": "no walking",
+    "step_free": "step-free",
+    "no_alcohol": "no alcohol",
+    "no_contact": "no contact",
+    "change_subject": "new topic",
+    "fresh_start": "start over",
+    "no_shared_moment": "we felt distant",
+    "at_home": "at home",
+    "date_today": "today",
+    "this_evening": "this evening",
+    "more_direct": "more direct",
+    "unrelated_topic": "weather",
+    "no_assumptions": "do not assume"
   }
 }

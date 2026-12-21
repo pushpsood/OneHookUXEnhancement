@@ -5,6 +5,7 @@ import { app } from '@azure/functions';
 import { timingSafeEqual, createHash } from 'node:crypto';
 import { controls, classify } from './investigation.mjs';
 import {
+  research,
   modelRequest,
   evidence,
   sendIntervention,
@@ -28,9 +29,10 @@ import { workerQuestion } from './worker-review.mjs';
 import { recoverRelease, audit, publishReview, maintain, answerWorkerReview } from './services.mjs';
 import { validSignature } from './policy.mjs';
 import { envelope } from './api-replay.mjs';
-import { triage, segregate } from './triage.mjs';
+import { eligibleRelease, researchView } from './research.mjs';
+import { triage, segregate, fixtureOf } from './triage.mjs';
 import { isRef } from './cases.mjs';
-import { initial, links, advance, refreshEvidence, reopenEvidence } from './engine.mjs';
+import { initial, links, advance, revisit, refreshEvidence, reopenEvidence } from './engine.mjs';
 
 // The optional data file is added only by a gamma deployment operator.
 const instruction = new URL('./operator.json', import.meta.url);
@@ -119,6 +121,7 @@ app.http('azureBuild', {
     )
       return response(204);
     await enqueue({ kind: 'build', build: build.id });
+    if (build.definition.id === 1) await enqueue({ kind: 'diagnosticRelease', build: build.id });
     return response(202);
   },
 });
@@ -154,12 +157,16 @@ app.http('segregateFixture', {
         const s = await read(client);
         if (!s || s.report.key !== key) return response(409);
         const run = Number(req.query.get('run'));
-        const proof = Number.isSafeInteger(run) && run > 0 ? {
-          run,
-          current: replayIO().currentRevision,
-          verify: (ticket, revision, plan) => inspectReplay(run, envelope(ticket, revision, 'verify', plan).digest),
-        } : undefined;
-        return response(await segregate(s, await readCase(s.report.ref), undefined, proof) ? 204 : 409);
+        const proof =
+          Number.isSafeInteger(run) && run > 0
+            ? {
+                run,
+                current: replayIO().currentRevision,
+                verify: (ticket, revision, plan) =>
+                  inspectReplay(run, envelope(ticket, revision, 'verify', plan).digest),
+              }
+            : undefined;
+        return response((await segregate(s, await readCase(s.report.ref), undefined, proof)) ? 204 : 409);
       } finally {
         await lease.releaseLease();
       }
@@ -264,6 +271,8 @@ app.http('inspectReview', {
           reminder: s.reminder?.sent ? 'sent' : s.reminder?.failed ? 'failed' : undefined,
           comments: Object.keys(s.discussion ?? {}).length,
           cycle: s.investigation?.cycle,
+          research: researchView(s),
+          runs: s.investigation?.runs,
           attempts: s.investigation?.calls,
           tokens: s.investigation?.tokens,
           interventionEmail: s.alert?.sent
@@ -436,6 +445,32 @@ app.storageQueue('processReview', {
         if (keyOk(event.run)) await put(blob('drills/latest'), { run: event.run, ...(await exercise()) });
         return;
       }
+      if (event.kind === 'diagnosticRelease') {
+        // Notifications are wake-ups only. Check the trusted release, live
+        // revision and a successful Gamma stage before scheduling a retest.
+        if (!Number.isSafeInteger(event.build)) return;
+        const path = 'build/builds/' + event.build;
+        const build = await ado(path);
+        if (
+          !eligibleRelease(build, event.build) ||
+          !(await ado(path + '/timeline')).records.some(
+            (r) => r.type === 'Stage' && r.name === 'gamma' && r.result === 'succeeded',
+          ) ||
+          !(await current(build.sourceVersion))
+        )
+          return;
+        const page = state
+          .listBlobsFlat({ prefix: 'cases/', includeMetadata: true })
+          .byPage({ maxPageSize: 500, continuationToken: event.cursor });
+        const { value } = await page.next();
+        for (const item of value?.segment?.blobItems ?? []) {
+          const key = item.name.slice(6, -5);
+          if (item.metadata?.recheck === 'on' && keyOk(key))
+            await enqueue({ kind: 'recheck', key, revision: build.sourceVersion });
+        }
+        if (value?.continuationToken) await enqueue({ ...event, cursor: value.continuationToken });
+        return;
+      }
       if (event.kind === 'main') {
         const page = state
           .listBlobsFlat({ prefix: 'cases/', includeMetadata: true })
@@ -467,7 +502,21 @@ app.storageQueue('processReview', {
       try {
         const s = await read(client);
         if (event.kind === 'sweep' && !reviewDue(s)) return;
-        if (event.kind === 'reconcile' && s?.finished && ['unconfirmed','paused'].includes(s.last))
+        if (
+          event.kind === 'recheck' &&
+          (!s?.finished || s.research?.outcome !== 'reproduced' || !(await current(event.revision)))
+        )
+          return;
+        if (
+          ['reconcile', 'recheck'].includes(event.kind) &&
+          s?.finished &&
+          (s.last === 'needs evidence' || s.research?.outcome === 'reproduced')
+        )
+          await revisit(s, await readCase(s.report.ref), {
+            fixture: fixtureOf(s.report.ref),
+            currentRevision: replayIO().currentRevision,
+          });
+        if (event.kind === 'reconcile' && s?.finished && ['unconfirmed', 'paused'].includes(s.last))
           refreshEvidence(s, await readCase(s.report.ref));
         if (event.kind === 'reconcile' && s?.last === 'investigate')
           reopenEvidence(s, (await readCase(s.report.ref))?.c);
@@ -487,7 +536,11 @@ app.storageQueue('processReview', {
             client,
             s,
             { leaseId: lease.leaseId },
-            { watch: watched(s) ? 'on' : 'off', due: String(s.nextReview ?? 0) },
+            {
+              watch: watched(s) ? 'on' : 'off',
+              due: String(s.nextReview ?? 0),
+              recheck: s.finished && s.research?.outcome === 'reproduced' && s.paused ? 'on' : 'off',
+            },
           );
           for (const link of links(s)) {
             if (!s.indexed?.includes(link)) {
@@ -538,6 +591,7 @@ app.storageQueue('processReview', {
               save,
               valid,
               evidence: () => evidence(s, save),
+              ...(!fixtureOf(c.ref) && { research: () => research(s, save) }),
               guidance: async () => (await readCase(c.ref))?.data?.guidance,
               classify: (reason) => classify(s, reason, controls(s, save, modelRequest).azure),
               board: () => board(c, s, save),
@@ -571,6 +625,24 @@ app.storageQueue('processReview', {
           }
           if (!previouslyDone && s.done && watched(s) && !s.related)
             await enqueue({ kind: 'cleanup', key }, 5);
+          // Webhooks normally advance the jobs. Bound the backup poll chain
+          // by job and revision so duplicate deliveries cannot fan out.
+          if (s.last === 'testing hypothesis' && s.research) {
+            const r = s.research;
+            const pending = r.verification?.run ?? r.probe?.run ?? r.control?.run ?? 0;
+            if (r.pollJob !== pending) {
+              r.pollJob = pending;
+              r.polls = 0;
+              r.nextPoll = 0;
+            }
+            if (
+              r.polls < 30 &&
+              (Date.now() >= r.nextPoll || (event.kind === 'diagnosticPoll' && event.index === r.polls))
+            ) {
+              r.nextPoll = Date.now() + 60000;
+              await enqueue({ kind: 'diagnosticPoll', key, index: ++r.polls }, 60);
+            }
+          }
           if (s.last === 'retrying')
             await enqueue(
               { kind: 'retry', key },

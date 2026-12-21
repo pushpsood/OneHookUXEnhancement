@@ -5,11 +5,15 @@ import { planAnswer } from './plans';
 // availability and member-specific questions always use the full flow.
 const basics = [
   {
+    match: /^(?:(?:can|could|do|will|would) (?:you|mr\.?\s*onehook) (?:read|see|use|access|view|look at)|(?:does|can) mr\.?\s*onehook (?:read|see|use|access)|(?:do you|does mr\.?\s*onehook) have access to) (?:all )?(?:of )?(?:(?:my|our|the|private|past|previous|old|entire|full|saved) )*(?:(?:chat|message|conversation) history|chats|messages)(?: with (?:my |a |the )?(?:match|hook|partner|connection|other members?))?[.?!]?$/i,
+    reply: 'I can use the messages in this Mr OneHook conversation. Your private chats with a match stay separate. I can only use messages you review and confirm for one answer, and only if your match allows it. Those shared messages aren’t saved by Mr OneHook.',
+  },
+  {
     match: /^(?:(?:how|what|can|could|will|if|does|do|is|where|when|would|should|please)\b|pause\b|disable\b|turn\b)(?=.{0,155}$)(?=.*\b(?:discover(?:y)?|matching)\b)(?=.*\b(?:paus(?:e|ing)|turn(?:ing)? (?:off|(?:my )?(?:matching|discover(?:y)?) off)|disabl(?:e|ing)|switch(?:ing)? off|stop(?:ping) matching)\b)/i,
     reply: 'Discovery pauses automatically when your hook slots are full. In Settings, turning matching off starts a different process. It will erase your matching profile, photos, likes, roses and discovery data. Existing hooks and chats stay. If you only want a break, leave matching enabled and skip Discover. You may still appear to others while you have a free slot.',
   },
   {
-    match: /^(?:what (?:happens (?:when|if) (?:i|we|they) unhook|does unhook(?:ing)? (?:mean|do))|does unhooking (?:delete|erase) (?:my |our )?(?:chat|messages|history))[?.!]?$/i,
+    match: /^(?:what (?:happens (?:when|if) (?:i|we|they) unhook|does unhook(?:ing)? (?:mean|do))|does unhooking (?:delete|erase) (?:my |our )?(?:chat|messages|(?:chat |message )?history))[?.!]?$/i,
     reply: 'Unhooking ends the connection and deletes its messages, media and call history. Turning matching off keeps existing hooks and chats, but erases matching data.',
   },
   {

@@ -11,6 +11,13 @@ flowchart TD
   Verify --> Board[Private Azure Boards issue]
   Board -->|External or mixed ownership| External[Open handoff with affected systems]
   Board -->|Unsafe or ownership unclear| Human[Developer investigation]
+  Board -->|Incomplete personal diagnosis| Sol[Sol compares handler and product tests]
+  Sol --> Astra[Astra challenges the hypothesis]
+  Astra --> Control[Independent Gamma control]
+  Control -->|Pass| Probe[Run selected synthetic example]
+  Probe -->|Failure observed| Watch[Repeat once on a newer Gamma release]
+  Watch --> Paused
+  Probe -->|No proof| Paused
   Board -->|Known owner and uncertain cause| Evidence[Replay only with synthetic inputs]
   Evidence -->|Defect observed| Manual[Notify developer for diagnosis]
   Evidence -->|Inconclusive| Paused
@@ -37,6 +44,14 @@ flowchart TD
   Replay --> Confirm[Verify revision and conditional ticket update]
   Confirm --> Mail[Resolve board and notify gamma mailbox]
 ```
+
+## Incomplete feedback
+
+The intake worker processes an encrypted, redacted receipt and at most two prior exchanges. It excludes connection and private-context transcripts. The first pass uses Luna for classification and Sol for ordinary diagnosis. Ambiguous observations, unsupported details and newly identified architectural issues get at most one Astra pass before the conditional write replaces the evidence. A direct deep diagnosis uses Astra once. After one hour the worker skips decryption and inference on delayed deliveries and publishes only a fallback rating when processing resumes. The one-hour cutoff limits use. Physical deletion depends on the worker and storage being available.
+
+[Diagnostic research](research.mjs) receives typed categories, synthetic values and selected source packaged with the worker. The model can select only [reviewed product tests](experiments.mjs) and enumerated results. Each cycle can spend one Sol request and one Astra request on competing explanations. After a proven failure one additional metered Astra assessment can identify the likely module, cause and check. A missing opinion never invalidates the measured result. A model cannot supply arbitrary commands, prompts, URLs or assertions to this runner. The tests check relevance, factual accuracy, empathy and continuity through observable behaviors. A control must pass before the probe. A failed pipeline alone never proves a defect.
+
+A successful main Gamma release wakes a reproduced experiment for one verification on a different live revision with an unchanged script. Production, validation and PR builds cannot schedule it. An authenticated operator can also POST the existing case key to the review status endpoint to revisit an older parked diagnosis or recover a missed release event. A matching open rating, no pending guidance and the case lease are required. The separate diagnostic record cannot grant GitHub access or resolve a ticket. Admin guidance can select another bounded investigation cycle. A ticket with a complete, actionable diagnosis follows the regular reproduction, regression, PR review and release path.
 
 ## Limits and developer intervention
 

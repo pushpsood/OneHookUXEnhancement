@@ -450,6 +450,29 @@ async function failureKind(s, failed) {
 }
 
 // Keep the credential-bearing GitHub adapter unreachable from evidence-only runs.
+export function research(s, save) {
+  return {
+    ...replayIO(save, s),
+    azure: controls(s, save, azure).azure,
+    async satisfied(build, name) {
+      const path = 'build/builds/' + build.id;
+      const { records } = await ado(path + '/timeline');
+      const steps = records.filter((t) => t.type === 'Task' && t.name === name);
+      if (
+        steps.length !== 1 ||
+        steps[0].state !== 'completed' ||
+        steps[0].result !== 'failed' ||
+        !Number.isSafeInteger(steps[0].log?.id)
+      )
+        return false;
+      const log = await ado(path + '/logs/' + steps[0].log.id);
+      // The pinned runner emits this only after all assertions, history,
+      // cleanup and the final revision check passed.
+      return log.value?.some((line) => line.endsWith('Defect not reproduced')) === true;
+    },
+    transient: async (run) => (await failureKind({ baselineJob: { run } }, 'baseline')) === 'infrastructure',
+  };
+}
 export function evidence(s, save) {
   return {
     save,
