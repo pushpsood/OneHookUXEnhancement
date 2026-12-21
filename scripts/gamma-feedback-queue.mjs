@@ -1,6 +1,7 @@
 // Fault injection restricted to a fresh turn belonging to a disposable gamma
 // member. Never stop the worker, purge a queue or fetch other members' records.
 import assert from 'node:assert/strict';
+import { requireQaRegistration } from './gamma-fixture.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -21,6 +22,7 @@ async function run() {
   const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url'));
   assert.ok(feedbackOnly === true && /^mr-onehook-qa-[a-f0-9]{26}$/.test(claims['cognito:username']) &&
     claims.iss === 'https://cognito-idp.ap-south-1.amazonaws.com/ap-south-1_7cHT1Kxr6' && claims.exp > Date.now() / 1000);
+  requireQaRegistration(claims.sub);
   const revision = process.env.EXPECT_REVISION;
   assert.match(revision ?? '', /^[0-9a-f]{40}$/);
   const credential = new AzureCliCredential();
@@ -80,14 +82,14 @@ async function run() {
     await request(chat, 204, undefined, undefined, 'DELETE');
   }
   await request(chat, 404);
-  console.log('Three simultaneous submissions accepted. Chat deleted before review.');
+  console.log('One rating accepted and both duplicates rejected. Chat deleted before review.');
   await wait(30000);
   assert.ok((await read()).pending, 'Expected pending evidence while leased');
   for (let n = 0; n < (recover ? 155 : 35); n++) {
     await wait(3000);
     const { delivery, ticket, pending } = await read();
     if (!ticket) continue;
-    assert.ok(!pending && ticket.id === caseId && ticket.status === 'open' && ticket.review === 'triaged');
+    assert.ok(!pending && ticket.id === caseId && ticket.status === 'synthetic' && ticket.engineering.action === 'synthetic');
     assert.equal(delivery.revision, revision);
     console.log('Host dequeues', delivery.dequeueCount, 'review attempts', delivery.attempts);
     if (recover) {

@@ -19,7 +19,6 @@ if sys.argv[1] == "BuildSimulator":
                 let proof = try XCTUnwrap(answer.feedbackToken)
                 let note = "Synthetic gamma test. iOS button is hidden behind the keyboard on iPhone."
                 try await client.rate(proof, helpful: false, detail: note)
-                try await client.rate(proof, helpful: false, detail: note)
             }
             if let prompt = flags["OH_PROMPT"], !prompt.isEmpty {
                 let result = try await say(prompt)
@@ -36,7 +35,7 @@ elif sys.argv[1] == "Android":
                     val vote = club.onehook.api.mronehook.model.SubmitChatFeedbackRequestContent(
                         requireNotNull(both.feedbackToken), false,
                         "Synthetic gamma test. Android feedback toolbar button crashes the Android app on tap.")
-                    repeat(2) { check(service.submitChatFeedback(vote).bodyOrThrow().accepted == true) }
+                    check(service.submitChatFeedback(vote).bodyOrThrow().accepted == true)
                 }
                 val prompt = System.getenv("OH_PROMPT").orEmpty()
                 if (prompt.isNotBlank()) {
@@ -54,14 +53,12 @@ elif sys.argv[1] == "Web":
       assert.ok(auth && auth.startsWith('Bearer '));
       send.vote = async (answer, detail) => {
         assert.ok(answer.feedbackToken);
-        for (let i=0; i<2; i++) {
-          const r = await page.request.post('https://chatbot.gamma.onehook.club/api/member/product-connection-chat/feedback', {
-            headers: {authorization:auth}, maxRedirects:0,
-            data: {feedbackToken:answer.feedbackToken, helpful:false, detail},
-          });
-          assert.equal(r.status(),200);
-          assert.ok((await r.json()).accepted);
-        }
+        const r = await page.request.post('https://chatbot.gamma.onehook.club/api/member/product-connection-chat/feedback', {
+          headers: {authorization:auth}, maxRedirects:0,
+          data: {feedbackToken:answer.feedbackToken, helpful:false, detail},
+        });
+        assert.equal(r.status(),200);
+        assert.ok((await r.json()).accepted);
       };
     }
     ''')
