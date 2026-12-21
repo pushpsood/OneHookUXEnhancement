@@ -6,6 +6,8 @@ import { memberOutput } from './agent/memberOutput';
 import { AzureReviewQueue } from './feedback/queue';
 import { startFeedback } from './feedback/runtime';
 import { AzureChatModel, ModelRouter } from './agent/model';
+import { RecommendationPlanner, type Retrieve } from './agent/recommendations';
+import { createOneHookApiClient } from './oneHookApiClient';
 import { MemberMemory } from './agent/memory';
 import { ActionStore } from './agent/actions';
 import { existsSync, readFileSync } from 'node:fs';
@@ -21,7 +23,7 @@ import type { ContextualServices } from './contextRoutes';
 import { createApp } from './app';
 import { PlaintextChatSessionStore } from './plaintextChatSessionStore';
 import { OneHookDataClient, type RequestSigner } from './oneHookDataClient';
-import { MatchingSuggestionClient } from './matchingSuggestionClient';
+import { disabledSuggestionRecorder } from './matchingSuggestionClient';
 import { MatchingStatusClient } from './matchingStatusClient';
 import { SigV4RequestSigner } from './sigv4Signer';
 import { SQSClient } from '@aws-sdk/client-sqs';
@@ -147,12 +149,10 @@ if (contextualConfig.ready && blobServiceClient) {
   if (certificates.problem) {
     console.warn('[WARN] Message certificates cannot be verified (match messages and files are refused with 503):', certificates.problem);
   }
-  // Suggestions go to Matching's IAM-only route, so they need the SigV4 signer (federated AWS role).
-  // Each one is recorded only after State confirms the member's matching is ON (same State API and signer
-  // as the AI-context route).
-  const suggestionsEnabled = Boolean(contextualConfig.oneHookMatchingApiUrl);
-  if (!suggestionsEnabled) {
-    console.warn('[WARN] OneHook suggestions are off (needs ONEHOOK_MATCHING_API_URL)');
+  // Only the internal profile read is wired for chat. State remains available for account questions.
+  const recommendationsEnabled = Boolean(contextualConfig.oneHookMatchingApiUrl);
+  if (!recommendationsEnabled) {
+    console.warn('[WARN] OneHook recommendations are off (needs ONEHOOK_MATCHING_API_URL)');
   }
   // Free-tier daily message counters (Azure Table Storage, managed identity). Missing config means free
   // members get 503 (never unlimited); paid members are unaffected.
@@ -170,7 +170,16 @@ if (contextualConfig.ready && blobServiceClient) {
   }
   const feedback = contextualConfig.stage === 'gamma' && process.env.FEEDBACK_QUEUE_ACCOUNT
     ? startFeedback(sessionContainer, new AzureReviewQueue(process.env.FEEDBACK_QUEUE_ACCOUNT, credential)) : undefined;
+  const matchingStatus = new MatchingStatusClient(contextualConfig.oneHookDataApiUrl, dataApiSigner, contextualConfig.dataApiTimeoutMs);
+  const retrieve: Retrieve | undefined = recommendationsEnabled ? (() => {
+    const matchingApi = createOneHookApiClient({
+      baseUrl: contextualConfig.oneHookMatchingApiUrl, signer: dataApiSigner, timeoutMs: contextualConfig.dataApiTimeoutMs,
+    });
+    return (input, signal) => matchingApi.recommendProfilesInternal(input, signal);
+  })() : undefined;
   contextualServices = {
+    recommendations: new RecommendationPlanner(textClient ? new AzureChatModel(textClient, quick!) : memberModel,
+      textClient ? new AzureChatModel(textClient, advisor!) : memberModel, retrieve, Date.now, subject => matchingStatus.get(subject)),
     client,
     deployment,
     model: memberModel,
@@ -179,16 +188,7 @@ if (contextualConfig.ready && blobServiceClient) {
     ...(proService ? { pro: proService } : {}),
     ...(attachments ? { attachments } : {}),
     ...(chatQuota ? { chatQuota } : {}),
-    ...(suggestionsEnabled
-      ? {
-          suggestionRecorder: new MatchingSuggestionClient(
-            contextualConfig.oneHookMatchingApiUrl,
-            dataApiSigner,
-            contextualConfig.dataApiTimeoutMs,
-            new MatchingStatusClient(contextualConfig.oneHookDataApiUrl, dataApiSigner, contextualConfig.dataApiTimeoutMs),
-          ),
-        }
-      : {}),
+    suggestionRecorder: { ...disabledSuggestionRecorder, mode: subject => matchingStatus.get(subject) },
     sessionStore,
     memory: new MemberMemory(sessionContainer),
     actions: new ActionStore(sessionContainer),

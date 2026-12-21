@@ -1853,8 +1853,19 @@
             },
             "ChatNextStep": {
                 "type": "object",
-                "description": "Server-owned, optional, short-lived presentation hints. Replies are suggestions,\nnever auto-executed. Only a single-use code can confirm a Discover write.",
+                "description": "Server-owned short-lived presentation hints. Send suggested replies only after a member selects one.",
                 "properties": {
+                    "profiles": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/ChatRecommendation"
+                        },
+                        "maxItems": 5,
+                        "description": "Live response only. Never restored from saved sessions."
+                    },
+                    "viewPass": {
+                        "type": "string"
+                    },
                     "kind": {
                         "type": "string"
                     },
@@ -1890,6 +1901,33 @@
                 "required": [
                     "expiresAt",
                     "kind"
+                ]
+            },
+            "ChatRecommendation": {
+                "type": "object",
+                "description": "A profile selected by Matching for a live personal chat. Treat the receipt as opaque.",
+                "properties": {
+                    "userId": {
+                        "type": "string"
+                    },
+                    "displayName": {
+                        "type": "string"
+                    },
+                    "reason": {
+                        "type": "string"
+                    },
+                    "difference": {
+                        "type": "string"
+                    },
+                    "receipt": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "displayName",
+                    "reason",
+                    "receipt",
+                    "userId"
                 ]
             },
             "ChatSessionDetail": {
@@ -2881,6 +2919,14 @@
             "ProductConnectionChatRequestContent": {
                 "type": "object",
                 "properties": {
+                    "recommendationEvents": {
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        },
+                        "maxItems": 15,
+                        "description": "Optional card interactions from this personal chat. Opaque receipt followed by .open, .dwell or .skip."
+                    },
                     "message": {
                         "type": "string",
                         "description": "Up to `CONTEXT_MAX_INPUT_CHARACTERS` (default 4000) characters; trimmed. Must not be blank unless\n`attachmentIds` is present: files sent without text become the turn \"Please look at the attached\nfiles.\" (saved and shown as the user's message)."

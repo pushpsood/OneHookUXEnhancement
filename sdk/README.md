@@ -888,10 +888,22 @@ Empty response object `{}` returned on `204 No Content`.
 |---|---|---|---|
 | `sessionId` | `string` | Yes | UUID of the saved chat session. |
 
+#### `ChatRecommendation`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `userId` | `string` | Yes | Target of a read-only matching profile preview. |
+| `displayName` | `string` | Yes | Name supplied by Matching. |
+| `reason` | `string` | Yes | Grounded reason for this suggestion. |
+| `difference` | `string` | No | Preferences this profile may fall outside. |
+| `receipt` | `string` | Yes | Opaque reference for this card's interactions. |
+
 #### `ChatNextStep`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `profiles` | `ChatRecommendation[]` | No | At most five ephemeral cards. Show only in the current chat. |
+| `viewPass` | `string` | No | Viewer-bound pass for opening a card before expiry. Never persist or log. |
 | `kind` | `string` | Yes | Current task, e.g. discover, refine or checkIn. |
 | `expiresAt` | `string` | Yes | ISO-8601 deadline. |
 | `topics` | `string[]` | No | Member-reviewed interests. |
@@ -1127,6 +1139,7 @@ The optional boolean `extensionUsed` indicates that the original deadline was ex
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `recommendationEvents` | `string[]` | No | Up to 15 card receipts suffixed with .open, .dwell or .skip on the next personal turn. |
 | `idempotencyKey` | `string` | No | UUID sent as `Idempotency-Key` header; becomes `requestId` so retries store once. |
 | `message` | `string` | Yes | Up to `CONTEXT_MAX_INPUT_CHARACTERS` (default 4000) characters; may be `""` only when `attachmentIds` is non-empty. |
 | `matchId` | `string` | No | Match ID (1 to 256 chars) for connection chat; omit for product chat. |

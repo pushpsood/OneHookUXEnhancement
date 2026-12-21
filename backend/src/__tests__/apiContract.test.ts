@@ -96,7 +96,7 @@ test('(b) SDK calls use IAM except for the member’s three read-only Discover c
   }
   assert.deepEqual(notIam, []);
   // The scan must still see the known calls; an empty result would pass the check above vacuously.
-  for (const operationId of ['GetState', 'GetPreferences', 'GetSuggestions', 'GetAiContextMatch', 'GetInternalMatchingStatus', 'RecordSuggestionInternal',
+  for (const operationId of ['GetState', 'GetPreferences', 'GetSuggestions', 'GetAiContextMatch', 'GetInternalMatchingStatus', 'RecordSuggestionInternal', 'RecommendProfilesInternal',
     'GetInternalMembership', 'ConfirmMrOneHookProHandover', 'GetMessageCertificateKeys']) {
     assert.ok(found.has(operationId), `outbound call ${operationId} not found by the scan`);
   }

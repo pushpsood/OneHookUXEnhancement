@@ -531,3 +531,62 @@ test('standalone search verbs keep their meaning and do not inherit an earlier n
   assert.ok(fresh.nextStep.code);
   assert.deepEqual([counts.calls, counts.writes], [0, 0]);
 });
+
+test('personal recommendations bypass Discover, including on a retry, and never store cards or passes', async () => {
+  const { RecommendationPlanner } = await import('../agent/recommendations');
+  const { MemberMemory } = await import('../agent/memory');
+  const { services, send, counts, container } = fixture(false);
+  services.memory = new MemberMemory(container.asContainer());
+  const model = {complete: async () => '{"order":[0]}'};
+  let lookups = 0;
+  services.recommendations = new RecommendationPlanner(model,model,async request => {
+    assert.equal(request.memberToken,'token');
+    lookups++;
+    return { profiles:[{userId:'target-id',displayName:'Example Name',reason:'Enjoys hiking.',
+      differences:[],interests:['HIKING']}],viewPass:'live-pass' };
+  });
+  const key = randomUUID();
+  const first = await send(key);
+  assert.equal(first.nextStep?.profiles?.[0]?.userId, 'target-id');
+  assert.equal(first.nextStep?.viewPass,'live-pass');
+  assert.equal(first.matchSuggestion,undefined);
+  assert.doesNotMatch([...container.blobs.values()].join(''), /live-pass|target-id|Example Name/);
+  assert.equal((await send(key)).nextStep?.profiles,undefined);
+  assert.equal(lookups,1);
+  assert.equal(counts.writes,0);
+  assert.equal(counts.quota,1);
+});
+
+test('unavailable preference store cannot silently opt a member into history or feedback', async () => {
+  const { RecommendationPlanner } = await import('../agent/recommendations');
+  const { MemberMemory } = await import('../agent/memory');
+  const { services, send, container } = fixture();
+  services.memory = new MemberMemory(container.asContainer());
+  services.memory.read = async () => { throw Error('Unavailable'); };
+  const model = { complete: async () => '{}' };
+  const history: boolean[] = [];
+  services.recommendations = new RecommendationPlanner(model, model, async request => {
+    history.push(!!request.useHistory);
+    return { profiles: [] };
+  });
+  const reply = await send(randomUUID());
+  assert.deepEqual(history, [false]);
+  assert.doesNotMatch(reply.reply, /I learn/);
+  assert.equal([...container.blobs.keys()].some(name => name.startsWith('memory/')), false);
+});
+
+test('remembering a disliked interest goes to the preference editor and does not request profiles', async () => {
+  const { RecommendationPlanner } = await import('../agent/recommendations');
+  const { MemberMemory } = await import('../agent/memory');
+  const { services, send, container } = fixture();
+  services.memory = new MemberMemory(container.asContainer());
+  const model = { complete: async () => '{}' };
+  let calls = 0;
+  services.recommendations = new RecommendationPlanner(model, model, async () => {
+    calls++;
+    return { profiles: [] };
+  });
+  await send(randomUUID(), undefined, 'Remember I don’t like hiking');
+  assert.deepEqual((await services.memory.read('tester'))?.matches?.avoided, ['hiking']);
+  assert.equal(calls, 0);
+});

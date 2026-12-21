@@ -124,83 +124,48 @@ async function run() {
       await poll(() => request(i, prefs, { readyForIntroductions: true }, 'PUT', 'ready'),
         result => Boolean(result?.readyUntil), 'Profile readiness');
     }
-    const preview = async (refine = false) => {
-      const ask = message => chat(0, message, {
-        sessionOptions: { persist: true, sessionId: [...recordedSessions][0] },
-      });
-      if (refine) {
-        const initial = await ask('Find me someone who enjoys icecreams');
-        check(initial.nextStep?.topics?.[0] === 'ice cream', 'Initial interest was lost');
-        const second = await ask('Hiking');
-        check(second.nextStep?.kind === 'refine' && !second.nextStep?.code, 'Missing clarification');
-        check(!await suggestion(), 'Clarification changed matching');
-      }
-      const reply = await ask(refine ? 'Both' : 'Find me someone who enjoys hiking');
-      const id = reply.session?.sessionId;
-      check(uuid.test(id), 'Missing persistent session');
-      recordedSessions.add(id);
-      const code = reply.nextStep?.code;
-      check(reply.nextStep?.topics?.join(',') === (refine ? 'ice cream,hiking' : 'hiking'), 'Wrong review topic');
-      check(code && !await suggestion(), 'Expected review before any change');
-      return code;
-    };
-    // Reuse needs a deliberate personal request. A preview alone must never write.
-    try {
-      await chat(1, 'Remember I like hiking');
-      const reuse = await chat(1, 'Preview my saved interests for Discover');
-      const code = reuse.nextStep?.code;
-      check(reuse.nextStep?.kind === 'browse' && !code && reuse.nextStep?.topics?.[0] === 'hiking',
-        'Must should browse without a save command');
-      check(reuse.reply.includes('Super or Infinity') && reuse.reply.includes('separate Pro subscription'),
-        'Membership and chat Pro were not distinguished');
-      check(!(await request(1, '/matching/suggestions')).oneHook, 'Saved-interest preview changed Discover');
-    } finally {
-      await chat(1, 'Forget my memory');
-    }
-    // A read must work before a confirmation or any saved suggestion. Use the same
-    // profile pass a native or web deck would present. No identity in the request body.
     const preferencePath = '/matching/' + users[0].id + '/preferences';
     // Multi-select preferences are sets. Instances may serialize them in different orders.
     const settings = async () => JSON.stringify(await request(0, preferencePath),
       (_, value) => Array.isArray(value) && value.every(v => typeof v === 'string') ? [...value].sort() : value);
     const beforeSearch = await settings();
-    const search = () => request(0, '/matching/discover', { ...location, topics: ['hiking'] });
-    const temporary = await poll(search, page => {
-      check(page.algorithm === 'SemanticSearch-v1' && page.candidates.every(card =>
-        card.userId === users[1].id && !card.suggestionId), 'Unexpected search member or attribution');
-      return page.count === 1 && page.viewPass;
-    }, 'Temporary search');
-    const opened = await request(0, '/profile/' + users[1].id + '/matching', undefined, 'GET', 200,
-      undefined, temporary.viewPass);
-    check(opened.userId === users[1].id && !await suggestion(), 'Search requires a valid profile and no saved suggestion');
-    check(await settings() === beforeSearch, 'Search changed settings');
-    await request(0, '/matching/discover', { ...location, topics: [] }, 'POST', 400);
-    const first = await preview();
-    const scope = { sessionOptions: { persist: true, sessionId: [...recordedSessions][0] } };
-    await chat(1, 'Confirm ' + first, {}, 409);
-    await chat(0, 'Cancel ' + first, scope);
-    check(!await suggestion(), 'Cancellation changed Discover');
-    const command = 'Confirm ' + await preview(true);
+    check(!await suggestion(), 'Fresh accounts cannot have existing suggestions');
     const key = randomUUID();
-    const confirm = () => chat(0, command, scope, 200, key);
-    const saved = await confirm();
-    check(saved.matchSuggestion?.status === 'RECORDED', 'Preference was not recorded');
-    const replay = await confirm();
-    check(replay.requestId === saved.requestId, 'Retry did not replay the original response');
-    const record = await suggestion();
-    check(record?.reasoning.includes('hiking') && record.reasoning.includes('ice cream'), 'Missing saved reason');
-    await chat(0, command, scope, 409);
-    check((await suggestion()).suggestionId === record.suggestionId, 'Duplicate write');
-
+    const ask = () => chat(0, 'Find me someone who enjoys hiking', { sessionOptions: { persist: true } }, 200, key);
+    const answer = await ask();
+    const sessionId = answer.session?.sessionId;
+    check(uuid.test(sessionId), 'Missing persistent session');
+    recordedSessions.add(sessionId);
+    const step = answer.nextStep;
+    check(step?.kind === 'matches' && !step.code && !answer.matchSuggestion && step.viewPass,
+      'Missing chat recommendations');
+    check(step.profiles?.length === 1 && step.profiles[0].userId === users[1].id,
+      'Expected only the other fixture member');
+    const card = step.profiles[0];
+    check(card.reason && uuid.test(card.receipt), 'Missing match evidence or receipt');
+    const opened = await request(0, '/profile/' + users[1].id + '/matching', undefined, 'GET', 200,
+      undefined, step.viewPass);
+    check(opened.userId === card.userId && opened.displayName === card.displayName, 'Wrong preview');
+    const replay = await ask();
+    check(replay.requestId === answer.requestId && !replay.nextStep?.profiles && !replay.nextStep?.viewPass,
+      'Replay exposed an expired preview or created another turn');
+    const response = await chat(0, 'Not my type', { sessionOptions: { persist: true, sessionId },
+      recommendationEvents: [card.receipt + '.open', card.receipt + '.skip'] });
+    check(!response.nextStep?.profiles && !response.nextStep?.viewPass, 'Rejection pushed more matches');
+    const saved = await chat(0, 'Show my memory');
+    check(/match learning/i.test(saved.reply), 'No preference memory after feedback');
+    await chat(0, 'Forget my memory');
+    check(await settings() === beforeSearch && !await suggestion(), 'Chat changed Matching settings');
     const review = await chat(0, 'Review my matches');
-    check(/preference is saved.*3 km/s.test(review.reply), 'Review failed to verify preference and radius');
+    check(/3 km/.test(review.reply), 'Review failed to verify radius');
 
+    // Separate setup for the connection tests. Only ordinary deck passes are used to like the fixture peer.
     const pages = await poll(() => both(i => request(i, '/matching/discover?' + new URLSearchParams(location))),
       pages => pages.every((page, i) => {
-        check(page.candidates.every(c => c.userId === users[1 - i].id), 'Unexpected member in QA discovery');
-        return page.candidates.length === 1 && page.viewPass && (i || (page.candidates[0].matchFinder === 'MR_ONEHOOK'
-          && page.candidates[0].suggestionId === record.suggestionId));
-      }), 'Discover attribution');
+        check(page.candidates.every(c => c.userId === users[1 - i].id && !c.suggestionId),
+          'Unexpected member or chat attribution in QA discovery');
+        return page.candidates.length === 1 && page.viewPass;
+      }), 'Pair setup');
     await both(async i => {
       const other = users[1 - i].id;
       const card = await request(i, '/profile/' + other + '/matching', undefined, 'GET', 200, undefined, pages[i].viewPass);
@@ -242,9 +207,7 @@ async function run() {
     if (attemptedPair) await clean(release);
     for (const id of recordedSessions) await clean(() => request(0, chatPath + '/sessions/' + id, null, 'DELETE', 204));
     for (const i of enabled) {
-      if (i === 0) await clean(async () => {
-        if (await suggestion()) await request(0, '/matching/suggestions/onehook', null, 'DELETE', 204);
-      });
+      await clean(() => chat(i, 'Forget my memory'));
       await clean(() => request(i, '/matching/location', location, 'DELETE'));
       await clean(() => request(i, '/state/matching/disable', { confirm: 'ERASE_MATCHING' }, 'POST', 202));
     }
