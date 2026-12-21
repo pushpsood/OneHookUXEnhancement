@@ -23,3 +23,75 @@ test('Triage exposes bounded operational signals and no feedback text or partiti
   assert.doesNotMatch(JSON.stringify(view),/private|zzz|xxx/);
   assert.equal(triage(state,{...row,c:{key:'new'}}, registry).current,false);
 });
+
+import { segregate } from '../triage.mjs';
+import { replayGap } from '../replay-plan.mjs';
+import { advance } from '../engine.mjs';
+import { boardFields, ticketUpdate } from '../cases.mjs';
+
+test('Segregation checks a fresh, terminal, unbound case and keeps the original disposition', async () => {
+  const report = {ref, key:'a'.repeat(64), action:'investigate'};
+  const s = {report, finished:true, last:'investigate',binding:{}, board:99};
+  const writes = [];
+  const row = { c:report, etag:'only-etag', data:{helpful:false,ticket:{status:'open',engineering:{caseKey:report.key}}}, blob:{
+    uploadData:async(data,options)=>writes.push([JSON.parse(data),options])
+  }};
+  for (const patch of [{finished:false},{head:'open'},{binding:{pr:1}},{last:'waiting'},{resolved:true},{baseline:{run:2}}])
+    assert.equal(await segregate({...s,...patch}, row, registry), false);
+  for (const patch of [{etag:null},{c:{key:'stale'}},{data:{...row.data,guidance:{}}}])
+    assert.equal(await segregate(s, {...row,...patch}, registry), false);
+  assert.equal(await segregate(s, row, '{}'),false);
+  assert.equal(writes.length,0);
+  assert.equal(await segregate(s,row,registry),true);
+  const [[data,options]]=writes;
+  assert.equal(data.ticket.status,'synthetic');
+  assert.equal(data.helpful,false);
+  assert.equal(options.conditions.ifMatch,'only-etag');
+  assert.equal(options.metadata.dispatch,'complete');
+  assert.equal(data.resolution,undefined);
+  assert.equal(await segregate(s,{...row,data,c:undefined},registry),true);
+  assert.equal(writes.length,1);
+});
+
+test('Unsupported personal timelines ask for specific evidence without a doomed model or pipeline attempt', async () => {
+  for (const [intent,result,gap] of [['start','answered','expectation'],['change_topic','other','observation'],['other','answered','intent']]) {
+    const c = {scope:'Mr. OneHook', key:'a'.repeat(64), ref, finding:'confusing', action:'fix', scenario:'checkIn',
+      diagnosis:{cause:'prompt',checks:['clarify'],timeline:[{intent,result}]}};
+    assert.equal(replayGap(c),gap);
+    const s={report:c,last:'Investigating',binding:{},board:3};
+    let reflected;
+    const api={valid:async()=>true,board:async()=>{},save:async()=>{},reflect:async()=>{reflected=ticketUpdate({ticket:{}},c,s);return true;}};
+    await advance(s,api);
+    await advance(s,api);
+    assert.equal(s.last,'needs evidence');
+    assert.equal(s.finished,true);
+    assert.equal(s.alert,undefined);
+    assert.equal(s.resolved,undefined);
+    assert.equal(boardFields(c,s)['System.State'],'To Do');
+    assert.match(reflected.ticket.prompt,/synthetic/i);
+  }
+});
+
+import {refreshEvidence} from '../engine.mjs';
+test('reclassifying legacy evidence retains the ledger and cannot override a newer vote, run or guidance',()=>{
+  const c={action:'fix', key:'one', scenario:'repair', scope:'Mr. OneHook',diagnosis:{checks:['grounding'],timeline:[{intent:'refine',result:'other'}]}};
+  const s={binding:{},report:c,paused:true,finished:true,last:'paused',investigation:{reason:'baseline',calls:1}};
+  const row={c,data:{}};
+  assert.equal(refreshEvidence(s,{...row,c:{key:'two'}}),false);
+  assert.equal(refreshEvidence(s,{...row,data:{guidance:{}}}),false);
+  assert.equal(refreshEvidence({...s, baselineJob:{run:1}},row),false);
+  assert.equal(refreshEvidence(s,row),true);
+  assert.equal(s.evidenceGap,'observation');
+  assert.equal(s.investigation.calls,1);
+});
+test('reproduced test defects require a passing replay of the frozen plan on a different live revision', async()=>{
+  const c={key:'a'.repeat(64),ref};
+  const s={binding:{},report:c,board:9,finished:true,last:'paused',baseline:{ticket:c.key,revision:'old'},plan:{turns:[{}]}};
+  let writes=0;
+  const row={c,etag:'old',data:{ticket:{status:'open'}},blob:{uploadData:async()=>{writes++}}};
+  const proof={run:9,current:async()=>'new',verify:async(key,revision,plan)=>key===c.key && revision==='new' && plan===s.plan};
+  for(const p of [undefined,{...proof,current:async()=>'old'},{...proof,verify:async()=>false}])
+    assert.equal(await segregate(s,row,registry,p),false);
+  assert.equal(await segregate(s,row,registry,proof),true);
+  assert.equal(writes,1);
+});
