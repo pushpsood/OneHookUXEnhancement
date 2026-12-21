@@ -131,7 +131,11 @@ before submitting feedback. Missing or invalid registration leaves ordinary revi
 
 The intake worker respects the explanation deadline and receipt binding. It atomically
 replaces registered test evidence with a synthetic rating, preserving thumb restoration.
-Tests consume no model budget and generate no developer requests. Use the isolated
+QA ratings consume no model budget and generate no developer requests. A successful
+CI rating with a positive vote and an explanation triggers a single classifier health
+check on a fixed example. The release requires linked delivery, a successful Luna
+call and no ordinary review, diagnosis or engineering dispatch on the test traces.
+Use the isolated
 exercise for the investigation workflow. Reports without an observable failure or a
 supported replay remain open with a specific evidence request. A failed live replay
 and a confirmed defect continue to use the escalation policy.

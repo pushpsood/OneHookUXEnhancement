@@ -13,7 +13,7 @@ const operations = [
   'attachment.vision', 'attachment.audio', 'attachment.document', 'attachment.frames',
   'pro.read', 'pro.subscribe', 'pro.renewal', 'pro.continuation', 'pro.notice',
   'pro.handover', 'pro.poll', 'pro.renew', 'erasure.poll', 'erasure.process',
-  'feedback.submit', 'feedback.enqueue', 'feedback.deliver', 'feedback.recover', 'feedback.review',
+  'feedback.submit', 'feedback.enqueue', 'feedback.deliver', 'feedback.ci', 'feedback.recover', 'feedback.review',
   'feedback.initialize', 'feedback.admin', 'auth.verify', 'auth.plan', 'member.turn', 'member.context',
   'match.read', 'session.load', 'journal.begin', 'member.control', 'memory.read', 'quota.consume',
   'matching.review', 'matching.apply', 'agent.run', 'agent.route', 'agent.validate', 'agent.repair',

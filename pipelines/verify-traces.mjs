@@ -23,11 +23,14 @@ const query = `MrOneHookTrace_CL
     sol=countif(Service == "api" and Operation == "model.sol" and Outcome == "ok"),
     luna=countif(Service == "api" and Operation == "model.luna" and Outcome == "ok"),
     reviewer=countif(Service == "feedback" and Operation == "model.luna" and Outcome == "ok"),
+    probe=countif(Service == "feedback" and Operation == "feedback.ci" and Outcome == "ok"),
+    engineering=countif(Operation in ("feedback.review","feedback.dispatch","feedback.diagnose")),
     enqueue=make_set_if(SpanId, Operation == "feedback.enqueue" and Outcome == "ok"),
     delivery=make_set_if(ParentId, Service == "feedback" and Operation == "feedback.deliver" and Outcome in ("ok","degraded"))
     by TraceId
 | summarize rejected=sum(publicReject), drafted=countif(member > 0 and sol > 0),
-    quick=countif(member > 0 and luna > 0), homepage=countif(visitor > 0 and luna > 0), triage=sum(reviewer),
+    quick=countif(member > 0 and luna > 0), homepage=countif(visitor > 0 and luna > 0), triage=countif(reviewer > 0 and probe == 1 and array_length(set_intersect(enqueue, delivery)) > 0),
+    leaked=sum(engineering),
     linked=countif(array_length(set_intersect(enqueue, delivery)) > 0)
 | extend scheduled = toscalar(MrOneHookTrace_CL
 | where Revision == "${revision}" and TimeGenerated > ago(15m)
@@ -47,11 +50,11 @@ for (let attempt = 0; attempt < 49; attempt++) {
   }).catch(() => null);
   if (!res || res.status === 429 || res.status >= 500) continue;
   assert.ok(res.ok, 'Gamma Monitor query returned HTTP ' + res.status);
-  const [rejected, drafted, quick, homepage, triage, linked, scheduled] = (await res.json()).tables[0].rows[0];
-  counts = { rejected, drafted, quick, homepage, triage, linked, scheduled };
+  const [rejected, drafted, quick, homepage, triage, leaked, linked, scheduled] = (await res.json()).tables[0].rows[0];
+  counts = { rejected, drafted, quick, homepage, triage, leaked, linked, scheduled };
   // The paired journey includes one icebreaker and three independent short invitations.
-  if (rejected && drafted && quick >= 4 && homepage && triage && linked && scheduled === 3) {
-    console.log('Verified public rejection, Sol advice, Luna homepage, icebreaker and three short drafts, triage, linked feedback delivery and all three independent schedules.');
+  if (rejected && drafted && quick >= 4 && homepage && triage && leaked === 0 && linked && scheduled === 3) {
+    console.log('Verified public rejection, Sol advice, Luna homepage, icebreaker and three short drafts, isolated classifier probe, linked feedback delivery without engineering dispatch and all three independent schedules.');
     process.exit(0);
   }
 }
