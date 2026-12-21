@@ -5,6 +5,7 @@ import { app } from '@azure/functions';
 import { timingSafeEqual, createHash } from 'node:crypto';
 import { controls, classify } from './investigation.mjs';
 import {
+  research,
   modelRequest,
   evidence,
   sendIntervention,
@@ -28,9 +29,10 @@ import { workerQuestion } from './worker-review.mjs';
 import { recoverRelease, audit, publishReview, maintain, answerWorkerReview } from './services.mjs';
 import { validSignature } from './policy.mjs';
 import { envelope } from './api-replay.mjs';
-import { triage, segregate } from './triage.mjs';
+import { researchView } from './research.mjs';
+import { triage, segregate, fixtureOf } from './triage.mjs';
 import { isRef } from './cases.mjs';
-import { initial, links, advance, refreshEvidence, reopenEvidence } from './engine.mjs';
+import { initial, links, advance, revisit, refreshEvidence, reopenEvidence } from './engine.mjs';
 
 // The optional data file is added only by a gamma deployment operator.
 const instruction = new URL('./operator.json', import.meta.url);
@@ -264,6 +266,8 @@ app.http('inspectReview', {
           reminder: s.reminder?.sent ? 'sent' : s.reminder?.failed ? 'failed' : undefined,
           comments: Object.keys(s.discussion ?? {}).length,
           cycle: s.investigation?.cycle,
+          research: researchView(s),
+          runs: s.investigation?.runs,
           attempts: s.investigation?.calls,
           tokens: s.investigation?.tokens,
           interventionEmail: s.alert?.sent
@@ -467,6 +471,8 @@ app.storageQueue('processReview', {
       try {
         const s = await read(client);
         if (event.kind === 'sweep' && !reviewDue(s)) return;
+        if (event.kind === 'reconcile' && s?.finished && (s.last==='needs evidence'||s.research?.outcome==='reproduced'))
+          await revisit(s,await readCase(s.report.ref),{fixture:fixtureOf(s.report.ref),currentRevision:replayIO().currentRevision});
         if (event.kind === 'reconcile' && s?.finished && ['unconfirmed','paused'].includes(s.last))
           refreshEvidence(s, await readCase(s.report.ref));
         if (event.kind === 'reconcile' && s?.last === 'investigate')
@@ -538,6 +544,7 @@ app.storageQueue('processReview', {
               save,
               valid,
               evidence: () => evidence(s, save),
+              ...(!fixtureOf(c.ref) && {research: () => research(s,save)}),
               guidance: async () => (await readCase(c.ref))?.data?.guidance,
               classify: (reason) => classify(s, reason, controls(s, save, modelRequest).azure),
               board: () => board(c, s, save),
@@ -571,6 +578,17 @@ app.storageQueue('processReview', {
           }
           if (!previouslyDone && s.done && watched(s) && !s.related)
             await enqueue({ kind: 'cleanup', key }, 5);
+          // Webhooks normally advance the jobs. Bound the backup poll chain
+          // by job and revision so duplicate deliveries cannot fan out.
+          if (s.last === 'testing hypothesis' && s.research) {
+            const r=s.research;
+            const pending=r.verification?.run??r.probe?.run??r.control?.run??0;
+            if(r.pollJob!==pending){r.pollJob=pending;r.polls=0;r.nextPoll=0;}
+            if(r.polls<30 && (Date.now()>=r.nextPoll || event.kind==='diagnosticPoll' && event.index===r.polls)){
+              r.nextPoll=Date.now()+60000;
+              await enqueue({kind:'diagnosticPoll',key,index:++r.polls},60);
+            }
+          }
           if (s.last === 'retrying')
             await enqueue(
               { kind: 'retry', key },

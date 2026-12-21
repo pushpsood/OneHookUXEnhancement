@@ -98,3 +98,14 @@ export async function linked(s, parent, io) {
   s.baseline ??= parent.baseline;
   return verify(s, parent.merge, io);
 }
+
+// An experiment has a separate job namespace. It cannot become a baseline,
+// satisfy validProof, or be attached to a PR, including on retries.
+export async function experimentRun(s, research, key, plan, mode, io) {
+  const slot = mode === 'reproduce' ? 'baselineJob' : 'replayJob';
+  const probe = { report:s.report, plan, [slot]:research[key] };
+  return check(probe, {...io, save:async()=>{
+    research[key]=probe[slot];
+    await io.save();
+  }}, mode, research.revision);
+}

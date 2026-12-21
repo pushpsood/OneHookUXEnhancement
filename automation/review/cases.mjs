@@ -1,3 +1,4 @@
+import { researchHelp } from './research.mjs';
 import { evidenceHelp } from './replay-plan.mjs';
 import { summary } from './investigation.mjs';
 import { existsSync, readFileSync } from 'node:fs';
@@ -272,6 +273,7 @@ export function readReport(ref, data) {
 
 export function title(c, s) {
   if (s.resolved) return 'Verified in gamma';
+  if (s.last === 'paused' && s.investigation?.reason === 'evidence') return 'Synthetic investigation complete · original report open';
   if (s.last === 'checking revision') return 'Checking revised conversation before publication';
   if (s.last === 'abandoned') return 'Abandoned by reviewer · ticket still open';
   if (s.last === 'fix reverted') return 'Reopened after revert · developer investigation';
@@ -332,6 +334,7 @@ export function ticketUpdate(data, c, s) {
           'Replay only. The cause is uncertain. Check the expected behavior in gamma. A developer must diagnose any confirmed failure. This investigation cannot create a code change.',
       }),
       ...(s.last === 'needs evidence' && { prompt: evidenceHelp[s.evidenceGap] }),
+      ...(s.research && {prompt:researchHelp(s)}),
       ...(s.last === 'handoff' && {
         prompt:
           'Requires changes in ' +
@@ -365,6 +368,9 @@ export function boardFields(c, s) {
     (s.candidateJob?.run === s.proofRun && s.proofRun
       ? build('Regression and candidate API replay', s.proofRun)
       : build('Regression', s.proof ?? s.proofRun)) +
+    build('Diagnostic control', s.research?.control?.run) +
+    build('Diagnostic probe', s.research?.probe?.run) +
+    build('Diagnostic verification', s.research?.verification?.run) +
     build('Validation', s.validationRun) +
     build('Prior failed gamma release', s.priorRelease?.release) +
     build('Gamma', s.release) +
@@ -404,7 +410,7 @@ export function boardFields(c, s) {
       progress +
       '</p><p>' +
       (s.investigation ? summary(s).history.join(' · ') + '</p><p>' : '') +
-      (s.last === 'needs evidence' ? evidenceHelp[s.evidenceGap] : s.last === 'handoff'
+      (s.research ? researchHelp(s) : s.last === 'needs evidence' ? evidenceHelp[s.evidenceGap] : s.last === 'handoff'
         ? 'Requires work outside Mr. OneHook. The agent cannot edit the affected systems.'
         : 'Use only synthetic data to reproduce. Human approval is mandatory before merge.') +
       '</p>',

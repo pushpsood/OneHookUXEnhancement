@@ -450,6 +450,10 @@ async function failureKind(s, failed) {
 }
 
 // Keep the credential-bearing GitHub adapter unreachable from evidence-only runs.
+export function research(s,save) {
+  return {...replayIO(save,s),azure:controls(s,save,azure).azure,
+    transient:async run => (await failureKind({baselineJob:{run}},'baseline'))==='infrastructure'};
+}
 export function evidence(s, save) {
   return {
     save,

@@ -13,7 +13,7 @@ export function fixtureOf(ref, registry = process.env.GAMMA_FEEDBACK_FIXTURES) {
 }
 
 const reasons = new Set(['infrastructure', 'baseline', 'candidate', 'reproduction', 'budget',
-  'draft', 'verification', 'confirmed', 'legacy', 'revision', 'guided']);
+  'draft', 'verification', 'confirmed', 'legacy', 'revision', 'guided', 'evidence']);
 export function triage(s, row, registry) {
   const c = s.report;
   const current = !!row?.c && row.c.key === c.key;
