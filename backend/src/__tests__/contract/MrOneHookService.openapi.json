@@ -1201,7 +1201,7 @@
         },
         "/api/member/product-connection-chat/feedback": {
             "post": {
-                "description": "Rate once. Repeat writes are rejected. There are five minutes for one explanation, plus two minutes once for active typing.\nA rated excerpt can survive chat deletion until review. Never send files or message certificates.",
+                "description": "Rate once. Repeat writes are rejected. There are five minutes for one explanation, plus two minutes once for active typing.\nA rated excerpt can survive chat deletion until the ticket is closed. Never send files or message certificates.",
                 "operationId": "SubmitChatFeedback",
                 "requestBody": {
                     "content": {
@@ -2382,6 +2382,27 @@
             "FeedbackTicket": {
                 "type": "object",
                 "properties": {
+                    "closing": {
+                        "type": "boolean"
+                    },
+                    "evidenceState": {
+                        "type": "string"
+                    },
+                    "board": {
+                        "type": "integer",
+                        "format": "int32"
+                    },
+                    "pullRequest": {
+                        "type": "integer",
+                        "format": "int32"
+                    },
+                    "build": {
+                        "type": "integer",
+                        "format": "int32"
+                    },
+                    "monitoringUntil": {
+                        "type": "string"
+                    },
                     "investigation": {
                         "$ref": "#/components/schemas/FeedbackInvestigation"
                     },
@@ -3201,6 +3222,9 @@
                         "type": "string"
                     },
                     "resolve": {
+                        "type": "string"
+                    },
+                    "reason": {
                         "type": "string"
                     }
                 }

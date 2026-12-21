@@ -108,6 +108,7 @@ structure ReviewChatFeedbackRequest {
         focus: String
         expectation: String
         resolve: String
+        reason: String
 }
 
 structure ReviewChatFeedbackResponse {
@@ -142,6 +143,12 @@ structure FeedbackInvestigation {
 list InvestigationEntries { member: String }
 
 structure FeedbackTicket {
+    closing: Boolean
+    evidenceState: String
+    board: Integer
+    pullRequest: Integer
+    build: Integer
+    monitoringUntil: String
     investigation: FeedbackInvestigation
     @required
     id: String,
@@ -170,7 +177,7 @@ structure FeedbackTicket {
 }
 
 /// Rate once. Repeat writes are rejected. There are five minutes for one explanation, plus two minutes once for active typing.
-/// A rated excerpt can survive chat deletion until review. Never send files or message certificates.
+/// A rated excerpt can survive chat deletion until the ticket is closed. Never send files or message certificates.
 @http(method: "POST", uri: "/api/member/product-connection-chat/feedback")
 operation SubmitChatFeedback {
     input: SubmitChatFeedbackRequest,

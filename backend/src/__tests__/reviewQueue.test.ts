@@ -198,3 +198,63 @@ test('CI verifies the classifier once on a fixed example, with no rating text or
   assert.doesNotMatch(JSON.stringify(calls),/private|personal/);
   assert.equal((await store.read(job.ref))?.data.ticket?.status,'synthetic');
 });
+
+test('open evidence survives delayed review, deletion and corruption of either independent copy',async()=>{
+  let count=0;
+  const {worker,keys,inbox,events,vote,store,memory,tick}=scenario({review:async input=>{
+    assert.equal(input.detail,'sensitive note');count++;return 'confusing';
+  }});
+  await inbox.record('member',{...vote,detail:'sensitive note'});
+  const {ref}=events[0]!.job;
+  tick(2*86400_000);
+  await worker.deliver(events[0]!.job);
+  assert.equal(count,1);
+  const data=(await store.read(ref))!.data;
+  assert.ok(data.ticket);
+  assert.doesNotMatch(JSON.stringify(data),/sensitive note|very private|personal message/);
+  const copies=memory.names(ref+'.evidence/');
+  assert.equal(copies.length,2);
+  const client=memory.getBlockBlobClient(copies[0]!);
+  await client.deleteIfExists();
+  await worker.recover();
+  const encrypted=(await client.downloadToBuffer()).toString();
+  assert.equal(keys.open(ref,encrypted).detail,'sensitive note');
+  await memory.getBlockBlobClient(copies[1]!).uploadData(Buffer.from('corrupt'));
+  await worker.recover();
+  assert.equal(memory.blobs.get(copies[1]!)!.toString(),encrypted);
+  assert.equal(count,1);
+  for(const c of copies)await memory.getBlockBlobClient(c).deleteIfExists();
+  await assert.rejects(worker.recover(),/reconciliation/);
+  assert.equal((await store.read(ref))!.data.ticket?.status,'open');
+  assert.equal(count,1);
+});
+
+test('the protected receipt keeps the original long question and response',()=>{
+  const {inbox,keys}=scenario({review:async()=> 'other'});
+  const question='one more detail '.repeat(220)+'last question';
+  const reply='The next step '.repeat(200)+'last answer';
+  const proof=inbox.issue('member',{requestId:'full',question,reply,connected:false,privateContext:false});
+  assert.equal(keys.open('member',proof).prompt,question);
+  assert.equal(keys.open('member',proof).answer,reply);
+});
+
+test('only synchronized closure releases both vote revisions and preserves the locked rating',async()=>{
+  const {inbox,worker,store,vote,events,memory}=scenario({review:async()=> 'other'});
+  await inbox.record('member',vote);
+  await inbox.record('member',{...vote,detail:'single explanation'});
+  const job=events[1]!.job;
+  await worker.deliver(job);
+  const current=(await store.read(job.ref))!;
+  const copies=memory.names(job.ref+'.evidence/');
+  assert.equal(copies.length,4);
+  current.data.ticket!.status='resolved';
+  await store.write(job.ref,current.data,current.etag);
+  await worker.recover();
+  assert.ok(copies.every(n=>memory.blobs.get(n)!.length>0));
+  const ready=(await store.read(job.ref))!;
+  await store.write(job.ref,{...ready.data,cleanupReady:true},ready.etag);
+  await worker.recover();
+  assert.ok(copies.every(n=>memory.blobs.get(n)!.length===0));
+  assert.equal((await store.read(job.ref))!.data.evidence,undefined);
+  await assert.rejects(inbox.record('member',vote),{code:'FEEDBACK_VOTE_LOCKED'});
+});

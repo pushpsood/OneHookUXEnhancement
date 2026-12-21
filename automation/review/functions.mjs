@@ -1,3 +1,4 @@
+import { settle } from './closure.mjs';
 import { candidateStatus } from './candidate-proof.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import { acceptDiagnosis, resumeInterrupted } from './diagnosis.mjs';
@@ -5,6 +6,8 @@ import { app } from '@azure/functions';
 import { timingSafeEqual, createHash } from 'node:crypto';
 import { controls, classify } from './investigation.mjs';
 import {
+  closureGithub,
+  finalizeProof,
   research,
   modelRequest,
   evidence,
@@ -313,6 +316,10 @@ async function locate(event, cfg) {
     const c = (await readCase(event.ref))?.c;
     if (!c) return;
     const client = blob('cases/' + c.key);
+    // Store only a case reference. A later occurrence always gets its own case.
+    const latest = blob('occurrences/' + c.group);
+    const prev = await read(latest);
+    if (!prev || Date.parse(prev.at) < Date.parse(c.at)) await put(latest, { key: c.key, at: c.at });
     try {
       await put(client, initial(c, cfg), { ifNoneMatch: '*' });
     } catch (e) {
@@ -501,6 +508,23 @@ app.storageQueue('processReview', {
       const keep = setInterval(() => lease.renewLease().catch(() => {}), 20000);
       try {
         const s = await read(client);
+        if (!s) return;
+        const incoming = await readCase(s.report.ref);
+        if (incoming?.data?.closure && incoming.data.ticket?.status === 'open') {
+          let gh;
+          await settle(s, incoming, {
+            github: async (...args) => (gh ??= await closureGithub(cfg, s))(...args),
+            board: (next) => board(s.report, next, async () => {}),
+            save: () =>
+              put(client, s, { leaseId: lease.leaseId }, { watch: 'off', due: '0', recheck: 'off' }),
+          });
+          return;
+        }
+        if (s.adminClosure || incoming?.data?.evidence?.fault) return;
+        if (s.resolved && s.done && incoming?.data?.evidence && !incoming.data.cleanupReady) {
+          await board(s.report, s, async () => {});
+          await finalizeProof(s);
+        }
         if (event.kind === 'sweep' && !reviewDue(s)) return;
         if (
           event.kind === 'recheck' &&
@@ -553,7 +577,7 @@ app.storageQueue('processReview', {
         const valid = async () => {
           const row = await readCase(c.ref);
           return (
-            row?.c?.key === key ||
+            (row?.c?.key === key && !row.data.closure && !row.data.evidence?.fault) ||
             !!(
               row?.data?.resolution?.operation === s.binding.operation &&
               row?.data?.ticket?.status === 'resolved'
@@ -596,6 +620,10 @@ app.storageQueue('processReview', {
               classify: (reason) => classify(s, reason, controls(s, save, modelRequest).azure),
               board: () => board(c, s, save),
               reflect: () => update(c, s),
+              recurred: async () => {
+                const latest = await read(blob('occurrences/' + c.group));
+                return latest && latest.key !== c.key && Date.parse(latest.at) > Date.parse(c.at);
+              },
               related: () => related(s),
               adapters: () => adapters(cfg, s, save),
               replayDuplicate: (parent) => replayDuplicate(s, parent, save),
@@ -623,6 +651,7 @@ app.storageQueue('processReview', {
             const notice = { ...s, alert: s.reminder, paused: true };
             await sendIntervention(cfg, notice, save);
           }
+          if (s.done && s.resolved && !previouslyDone) await finalizeProof(s);
           if (!previouslyDone && s.done && watched(s) && !s.related)
             await enqueue({ kind: 'cleanup', key }, 5);
           // Webhooks normally advance the jobs. Bound the backup poll chain

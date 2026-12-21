@@ -27,16 +27,18 @@ export function eventLink(kind, p) {
   if (branchPattern.test(branch)) return 'branch-' + branch.slice(6);
 }
 export const watched = (s) =>
-  !!s?.binding?.pr &&
-  (!s.related || (s.done && s.binding.base)) &&
-  !s.reverted &&
-  !s.needs?.length &&
-  !['superseded', 'handoff', 'investigate'].includes(s.last);
+  !!s?.monitor ||
+  (!s?.adminClosure &&
+    !!s?.binding?.pr &&
+    (!s.related || (s.done && s.binding.base)) &&
+    !s.reverted &&
+    !s.needs?.length &&
+    !['superseded', 'handoff', 'investigate'].includes(s.last));
 export function reviewDue(s, now = Date.now()) {
   return watched(s) && (!s.nextReview || s.nextReview <= now);
 }
 export function schedule(s, now = Date.now()) {
-  if (!watched(s)) return;
+  if (!watched(s) || s.monitor) return;
   const minutes = s.failure
     ? 10
     : s.done

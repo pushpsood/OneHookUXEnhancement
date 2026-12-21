@@ -279,8 +279,30 @@ export async function investigate(s, io) {
       return finish('verification_failed');
     const outcome = await run('verification', e.probe, 'verify');
     if (outcome) return outcome;
+    // A pre-fix model verdict cannot attest to post-fix behavior.
+    if (!r.postChecked) {
+      r.firstAssessment = r.assessment;
+      delete r.assessment;
+      r.postChecked = true;
+    }
     await assessProof(s, io);
-    return finish('verified');
+    if (
+      r.probePassed &&
+      r.controlPassed &&
+      r.verificationPassed &&
+      ['supported', 'partial'].includes(r.assessment?.evidence) &&
+      r.assessment?.cause !== 'unknown' &&
+      r.assessment?.check &&
+      r.firstAssessment?.cause === r.assessment.cause
+    ) {
+      r.outcome = 'verified';
+      s.monitor = { until: Date.now() + 14 * 86400000, revision: r.revision };
+      s.nextReview = Date.now() + 86400000;
+      delete s.alert;
+      note(s, 'monitoring', { run: r.verification.run });
+      return 'monitoring';
+    }
+    return finish('verified', 'judgment');
   }
   if (!r.controlPassed) {
     const outcome = await run('control', e.control, 'verify');
