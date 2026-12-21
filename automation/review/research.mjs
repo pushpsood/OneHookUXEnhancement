@@ -1,15 +1,16 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { note, pause, Budget } from './investigation.mjs';
+import { envelope } from './api-replay.mjs';
 import { experimentRun } from './replay-gate.mjs';
 import { experiments, experiment } from './experiments.mjs';
 
 // Raw exchanges never reach this process. Derive source paths only from
 // this deployment manifest, never a model, a ticket or a repository URL.
-const modules=['conversation','specialists','followUp','discover','dateIntent','outings','product'];
+const modules=['capabilities','conversation','specialists','followUp','discover','dateIntent','outings','product'];
 function source(scenario) {
   const base=new URL(existsSync(new URL('src/agent/',import.meta.url))?'src/':'../../backend/src/',import.meta.url);
   const names=scenario==='datePlan' ? ['dateIntent','outings','specialists'] :
-    scenario==='discover' ? ['discover','followUp'] : ['conversation','followUp','product'];
+    scenario==='discover' ? ['discover','followUp'] : ['capabilities','conversation','followUp','product'];
   return Object.fromEntries(names.filter(x=>modules.includes(x)).map(name=>{
     const area=['dateIntent','outings','product'].includes(name)?'knowledge':'agent';
     return [name,readFileSync(new URL(area+'/'+name+'.ts',base),'utf8').slice(0,12000)];
@@ -130,7 +131,8 @@ export async function investigate(s,io) {
     await io.save();
   };
   if(r.before) {
-    if(r.before.revision===r.revision)return finish('verification_failed');
+    if(r.before.revision===r.revision || r.before.digest!==envelope(c.key,r.before.revision,'reproduce',e.probe).digest)
+      return finish('verification_failed');
     return await run('verification',e.probe,'verify') ?? finish('verified');
   }
   if(!r.controlPassed){
@@ -138,4 +140,12 @@ export async function investigate(s,io) {
     if(outcome)return outcome;
   }
   return await run('probe',e.probe,'reproduce') ?? finish('reproduced');
+}
+
+export function eligibleRelease(build,id) {
+  return build?.id===id && Number.isSafeInteger(id) && id>0 && build.definition?.id===1 &&
+    build.repository?.id==='pushpsood/OneHookUXEnhancement' && build.sourceBranch==='refs/heads/main' &&
+    build.reason!=='pullRequest' && !build.deleted && build.status==='completed' &&
+    build.result==='succeeded' && /^[0-9a-f]{40}$/.test(build.sourceVersion) &&
+    (build.templateParameters?.release??'gamma')==='gamma';
 }

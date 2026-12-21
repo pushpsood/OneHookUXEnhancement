@@ -29,7 +29,7 @@ import { workerQuestion } from './worker-review.mjs';
 import { recoverRelease, audit, publishReview, maintain, answerWorkerReview } from './services.mjs';
 import { validSignature } from './policy.mjs';
 import { envelope } from './api-replay.mjs';
-import { researchView } from './research.mjs';
+import { eligibleRelease, researchView } from './research.mjs';
 import { triage, segregate, fixtureOf } from './triage.mjs';
 import { isRef } from './cases.mjs';
 import { initial, links, advance, revisit, refreshEvidence, reopenEvidence } from './engine.mjs';
@@ -121,6 +121,7 @@ app.http('azureBuild', {
     )
       return response(204);
     await enqueue({ kind: 'build', build: build.id });
+    if (build.definition.id === 1) await enqueue({kind:'diagnosticRelease',build:build.id});
     return response(202);
   },
 });
@@ -440,6 +441,26 @@ app.storageQueue('processReview', {
         if (keyOk(event.run)) await put(blob('drills/latest'), { run: event.run, ...(await exercise()) });
         return;
       }
+      if (event.kind === 'diagnosticRelease') {
+        // Notifications are wake-ups only. Check the trusted release, live
+        // revision and a successful Gamma stage before scheduling a retest.
+        if (!Number.isSafeInteger(event.build)) return;
+        const path='build/builds/'+event.build;
+        const build=await ado(path);
+        if (!eligibleRelease(build,event.build) ||
+          !(await ado(path+'/timeline')).records.some(r=>r.type==='Stage'&&r.name==='gamma'&&r.result==='succeeded') ||
+          !(await current(build.sourceVersion))) return;
+        const page=state.listBlobsFlat({prefix:'cases/',includeMetadata:true})
+          .byPage({maxPageSize:500,continuationToken:event.cursor});
+        const {value}=await page.next();
+        for(const item of value?.segment?.blobItems??[]){
+          const key=item.name.slice(6,-5);
+          if (item.metadata?.recheck==='on' && keyOk(key))
+            await enqueue({kind:'recheck',key,revision:build.sourceVersion});
+        }
+        if(value?.continuationToken)await enqueue({...event,cursor:value.continuationToken});
+        return;
+      }
       if (event.kind === 'main') {
         const page = state
           .listBlobsFlat({ prefix: 'cases/', includeMetadata: true })
@@ -471,7 +492,8 @@ app.storageQueue('processReview', {
       try {
         const s = await read(client);
         if (event.kind === 'sweep' && !reviewDue(s)) return;
-        if (event.kind === 'reconcile' && s?.finished && (s.last==='needs evidence'||s.research?.outcome==='reproduced'))
+        if(event.kind==='recheck' && (!s?.finished || s.research?.outcome!=='reproduced' || !(await current(event.revision))))return;
+        if (['reconcile','recheck'].includes(event.kind) && s?.finished && (s.last==='needs evidence'||s.research?.outcome==='reproduced'))
           await revisit(s,await readCase(s.report.ref),{fixture:fixtureOf(s.report.ref),currentRevision:replayIO().currentRevision});
         if (event.kind === 'reconcile' && s?.finished && ['unconfirmed','paused'].includes(s.last))
           refreshEvidence(s, await readCase(s.report.ref));
@@ -493,7 +515,8 @@ app.storageQueue('processReview', {
             client,
             s,
             { leaseId: lease.leaseId },
-            { watch: watched(s) ? 'on' : 'off', due: String(s.nextReview ?? 0) },
+            { watch: watched(s) ? 'on' : 'off', due: String(s.nextReview ?? 0),
+                recheck: s.finished && s.research?.outcome==='reproduced' && s.paused ? 'on' : 'off' },
           );
           for (const link of links(s)) {
             if (!s.indexed?.includes(link)) {

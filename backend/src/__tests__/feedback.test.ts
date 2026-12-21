@@ -250,3 +250,17 @@ test('concurrent explanations select one winner and even an identical note is re
   await inbox.drain();
   assert.equal(seen.length,1);
 });
+
+test('a delayed delivery cannot spend on stale evidence and preserves the submitted vote', async()=>{
+  let calls=0;
+  const {inbox,vote,tick,row}=fixture({review:async()=>{calls++;return 'confusing';}});
+  await inbox.submit('a',{...vote,detail:'sensitive stale explanation'});
+  tick(3600000);
+  await inbox.drain();
+  const saved=row();
+  assert.equal(calls,0);
+  assert.equal(saved.helpful,false);
+  assert.equal(saved.ticket.hasDetail,true);
+  assert.equal(saved.ticket.engineering.action,'investigate');
+  assert.doesNotMatch(JSON.stringify(saved),/sealed|pending|sensitive stale explanation|private test/);
+});

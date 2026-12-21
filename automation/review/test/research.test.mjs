@@ -94,3 +94,13 @@ test('all catalog probes are valid synthetic conversations, never substituted as
   }
   for(const scenario of ['memory','commonGround','files'])assert.deepEqual(experiments({scenario}),[]);
 });
+
+import {eligibleRelease} from '../research.mjs';
+test('diagnostic verification accepts only a successful Gamma main release',()=>{
+  const build={id:33,definition:{id:1},repository:{id:'pushpsood/OneHookUXEnhancement'},sourceBranch:'refs/heads/main',
+    status:'completed',result:'succeeded',sourceVersion:'a'.repeat(40)};
+  assert.equal(eligibleRelease(build,33),true);
+  for(const bad of [{templateParameters:{release:'production'}},{templateParameters:{release:'validate'}},
+    {reason:'pullRequest'},{deleted:true},{id:31},{repository:{}},{status:'inProgress'},{result:'failed'}])
+    assert.equal(eligibleRelease({...build,...bad},33),false);
+});

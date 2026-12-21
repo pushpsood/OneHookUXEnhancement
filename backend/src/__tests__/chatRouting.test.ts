@@ -163,3 +163,29 @@ test('replay slots preserve ordered filters and reject original values or mismat
   for (const invalid of [[],[['city'],['1731']], [['private'],[]], [['city','city'],[]]])
     await assert.rejects(inspect(invalid), /Invalid diagnosis/);
 });
+
+test('ambiguous quality gets one independent Astra review before erasure and retains only typed evidence', async()=>{
+  const input:Evidence={scenario:'checkIn',helpful:false,connected:false,prompt:'Synthetic question',answer:'Synthetic answer',detail:'sensitive marker'};
+  const a:Assessment={finding:'confusing',components:['mr'],symptom:'follow_up'};
+  for(const gap of ['answered','unknown','other','unknown_constraint','unavailable']){
+    const calls:string[]=[];
+    const model=(stage:string)=>({complete:async (_:string,body:string)=>{
+      calls.push(stage);
+      const {sources,exchange,first}=JSON.parse(body);
+      assert.ok(sources.conversation);
+      assert.deepEqual(exchange,input);
+      if(stage==='astra') {
+        assert.ok(first);
+        if(gap==='unavailable') throw new Error('Model unavailable');
+      }
+      return JSON.stringify({cause:gap==='unknown'&&stage==='sol'?'unknown':'prompt',module:'conversation',checks:['clarify'],
+        timeline:[{intent:'start',result:stage==='astra'?'assumed_context':gap==='other'?'other':gap==='unknown_constraint'?'ignored_constraint':'answered'}],
+        slots:[[gap==='unknown_constraint'?'unknown_constraint':'check_in']]});
+    }});
+    const diagnosis=await new DiagnosisAgent(model('sol'),model('astra'),async()=>'source').inspect(input,a,'Ask neutrally');
+    assert.deepEqual(calls,['sol','astra']);
+    assert.equal(diagnosis?.cause,gap==='unavailable'?'unknown':'prompt');
+    if(gap!=='unavailable') assert.equal(diagnosis?.timeline[0]?.result,'assumed_context');
+    assert.doesNotMatch(JSON.stringify(diagnosis),/sensitive|Synthetic|source/);
+  }
+});
