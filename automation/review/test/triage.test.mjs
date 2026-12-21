@@ -95,3 +95,14 @@ test('reproduced test defects require a passing replay of the frozen plan on a d
   assert.equal(await segregate(s,row,registry,proof),true);
   assert.equal(writes,1);
 });
+
+test('A successor must be a later version of the same rating with a bound Board item',()=>{
+  const report={ref,at:'2026-12-01T00:00:00Z',key:'old',id:'x'.repeat(43)};
+  const s={board:1,report};
+  const c={...report,at:'2026-12-01T00:00:01Z',key:'new'};
+  const data={ticket:{engineering:{caseKey:c.key,board:2}}};
+  assert.equal(triage(s,{c,data}).successor,2);
+  for(const change of [{key:'old'},{at:report.at},{ref:ref.replace('z','a')},{id:'unrelated'}])
+    assert.equal(triage(s,{c:{...c,...change},data}).successor,undefined);
+  assert.equal(triage(s,{c,data:{ticket:{engineering:{caseKey:'other',board:2}}}}).successor,undefined);
+});

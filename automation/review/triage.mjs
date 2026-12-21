@@ -17,12 +17,19 @@ const reasons = new Set(['infrastructure', 'baseline', 'candidate', 'reproductio
 export function triage(s, row, registry) {
   const c = s.report;
   const current = !!row?.c && row.c.key === c.key;
+  const next = row?.c;
+  const binding = row?.data?.ticket?.engineering;
+  const successor = !current && next && next.ref === c.ref && next.id === c.id &&
+    Date.parse(next.at) > Date.parse(c.at) && binding?.caseKey === next.key &&
+    Number.isSafeInteger(binding.board) && binding.board > 0 && binding.board !== s.board
+    ? binding.board : undefined;
   const t = current ? row.data.ticket : undefined;
   const reason = s.investigation?.reason;
   const revision = row?.data?.delivery?.revision;
   return {
     fixture: fixtureOf(c.ref, registry),
     current,
+    successor,
     isolated: row?.data?.ticket?.status === 'synthetic',
     adminClosed: row?.data?.ticket?.status === 'resolved' && !row.data.resolution &&
       row.data.ticket.at === c.at && row.data.ticket.id === c.id,
