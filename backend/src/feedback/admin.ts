@@ -46,8 +46,18 @@ function investigation(ticket: Ticket): FeedbackInvestigation | undefined {
   const e = ticket.engineering;
   if (e?.status === 'needs evidence') return;
   if (!e || !e.caseKey || !/^[a-f0-9]{64}$/.test(e.caseKey)) return;
-  if (e.action !== 'fix' && !(e.action === 'investigate' && e.replayOnly === true &&
-    e.components.length === 1 && e.components[0] === 'mr' && ticket.scope === 'personal' && !ticket.helpful)) return;
+  if (
+    e.action !== 'fix' &&
+    !(
+      e.action === 'investigate' &&
+      e.replayOnly === true &&
+      e.components.length === 1 &&
+      e.components[0] === 'mr' &&
+      ticket.scope === 'personal' &&
+      !ticket.helpful
+    )
+  )
+    return;
   const j = e.investigation;
   if (!j && e.action === 'fix' && e.status === 'unconfirmed')
     return {
@@ -63,7 +73,7 @@ function investigation(ticket: Ticket): FeedbackInvestigation | undefined {
     };
   if (
     !j ||
-    !['paused', 'queued', 'running', 'exhausted'].includes(j.phase) ||
+    !['paused', 'queued', 'running', 'exhausted', 'monitoring'].includes(j.phase) ||
     !/^[a-z_]{1,32}$/.test(j.reason) ||
     !Array.isArray(j.history) ||
     ![j.cycle, j.calls, j.tokens, j.tokenLimit, j.runs].every((n) => Number.isSafeInteger(n) && n >= 0)
@@ -107,7 +117,9 @@ export class TicketDesk implements AdminInbox {
       !body ||
       typeof body !== 'object' ||
       Array.isArray(body) ||
-      Object.keys(body).some((key) => !['cursor', 'resolve', 'resume', 'focus', 'expectation'].includes(key))
+      Object.keys(body).some(
+        (key) => !['cursor', 'resolve', 'reason', 'resume', 'focus', 'expectation'].includes(key),
+      )
     )
       throw new ReviewProblem(400);
     if ('resume' in body || 'focus' in body || 'expectation' in body) {
@@ -141,6 +153,8 @@ export class TicketDesk implements AdminInbox {
         row.etag !== etag ||
         !ticket ||
         ticket.status !== 'open' ||
+        row.data.closure ||
+        row.data.evidence?.fault ||
         row.data.guidance ||
         row.data.pending
       )
@@ -173,18 +187,61 @@ export class TicketDesk implements AdminInbox {
       }
       return { tickets: [] };
     }
-    const { cursor, resolve } = body as { cursor?: unknown; resolve?: unknown };
-    if (resolve !== undefined) {
-      if (cursor !== undefined) throw new ReviewProblem(400);
+    const { cursor, resolve, reason } = body as { cursor?: unknown; resolve?: unknown; reason?: unknown };
+    if (resolve !== undefined || reason !== undefined) {
+      if (
+        !actor ||
+        Object.keys(body).length !== 2 ||
+        typeof reason !== 'string' ||
+        !['verified_manually', 'duplicate', 'expected_behavior', 'withdrawn', 'acknowledged'].includes(reason)
+      )
+        throw new ReviewProblem(400);
       const { path, etag } = this.decode('resolve', resolve);
       const row = await this.store.read(path);
-      if (!row?.data.ticket || row.etag !== etag || row.data.ticket.status !== 'open')
+      const request = stableReference(JSON.stringify([path, etag, actor, reason]));
+      if (row?.data.closure?.request === request) return { tickets: [] };
+      if (
+        !row?.data.ticket ||
+        row.etag !== etag ||
+        row.data.ticket.status !== 'open' ||
+        row.data.closure ||
+        row.data.pending ||
+        row.data.evidence?.fault
+      )
         throw new ReviewProblem(409);
-      const active = investigation(row.data.ticket);
-      if (active && active.phase !== 'exhausted') throw new ReviewProblem(409);
-      const ticket = { ...row.data.ticket, status: 'resolved' };
-      if (!(await this.store.write(path, { ...row.data, ticket }, etag))) throw new ReviewProblem(409);
-      console.info('Admin resolved feedback');
+      const closure = {
+        id: randomUUID(),
+        reason,
+        request,
+        actor: stableReference(actor),
+        at: new Date().toISOString(),
+      };
+      const t = row.data.ticket;
+      // Only praise is guaranteed never to have an in-flight engineering job.
+      const local = t.finding === 'useful' && t.engineering.action === 'praise' && !t.engineering.caseKey;
+      if (reason === 'acknowledged' && !local) throw new ReviewProblem(400);
+      const ticket = {
+        ...t,
+        status: local ? 'resolved' : 'open',
+        review: local ? 'Acknowledged' : 'Closing · synchronizing linked work',
+        engineering: { ...t.engineering, status: local ? 'administratively closed' : 'closing' },
+      };
+      const { guidance: _cancelled, ...rest } = row.data;
+      if (
+        !(await this.store.write(
+          path,
+          { ...rest, ticket, closure, ...(local && { cleanupReady: true }) },
+          etag,
+        ))
+      ) {
+        if ((await this.store.read(path))?.data.closure?.request !== request) throw new ReviewProblem(409);
+      } else if (!local) {
+        try {
+          await this.queue?.send(eventFor(path, closure.id), Date.now());
+        } catch {
+          /* A durable intent is redelivered by the recovery timer. */
+        }
+      }
       return { tickets: [] };
     }
     const continuationToken = cursor === undefined ? undefined : this.decode('cursor', cursor).value;
@@ -203,10 +260,34 @@ export class TicketDesk implements AdminInbox {
           const record = await this.store.read(name);
           const ticket = record?.data.ticket;
           if (ticket?.status !== 'open' || !record) return;
-          const { id, at, scenario, scope, finding, review, priority, reproduce, prompt, helpful, hasDetail } =
-            ticket;
-          const progress = investigation(ticket);
+          const {
+            id,
+            at,
+            scenario,
+            scope,
+            finding,
+            review,
+            priority,
+            reproduce,
+            prompt,
+            helpful,
+            hasDetail,
+          } = ticket;
+          const closing = !!record.data.closure;
+          const progress = closing ? undefined : investigation(ticket);
+          const e = ticket.engineering;
+          const evidenceState = record.data.evidence?.fault
+            ? 'repairing'
+            : record.data.evidence
+              ? 'retained'
+              : 'legacy';
           return {
+            closing,
+            evidenceState,
+            ...(e.board && { board: e.board }),
+            ...(e.pr && { pullRequest: e.pr }),
+            ...((e.replayBuild || e.baselineBuild) && { build: e.replayBuild || e.baselineBuild! }),
+            ...(e.monitoringUntil && { monitoringUntil: e.monitoringUntil }),
             ...(progress && { investigation: progress }),
             id,
             at,

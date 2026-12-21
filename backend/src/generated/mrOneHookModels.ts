@@ -271,6 +271,12 @@ export interface FeedbackInvestigation {
 }
 
 export interface FeedbackTicket {
+  closing?: boolean;
+  evidenceState?: string;
+  board?: number;
+  pullRequest?: number;
+  build?: number;
+  monitoringUntil?: string;
   investigation?: FeedbackInvestigation;
   id: string;
   at: string;
@@ -568,6 +574,7 @@ export interface ReviewChatFeedbackRequestContent {
   focus?: string;
   expectation?: string;
   resolve?: string;
+  reason?: string;
 }
 
 export interface ReviewChatFeedbackResponseContent {

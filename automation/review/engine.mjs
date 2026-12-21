@@ -164,7 +164,24 @@ export async function revisit(s, row, io) {
 
 export async function advance(s, api) {
   const c = s.report;
-  if (s.reverted || s.done) return;
+  if (s.reverted || s.done || s.adminClosure) return;
+  if (s.monitor) {
+    if (!(await api.valid())) return;
+    if ((await api.recurred?.()) || Date.now() >= s.monitor.until) {
+      const reason = Date.now() >= s.monitor.until ? 'review_due' : 'recurrence';
+      delete s.monitor;
+      delete s.nextReview;
+      s.last = pause(s, reason);
+      s.finished = true;
+      await api.save();
+      await api.reflect();
+      await api.board();
+    } else {
+      s.nextReview = Math.min(s.monitor.until, Date.now() + 86400000);
+      await api.save();
+    }
+    return;
+  }
   if (watched(s) && s.finished && !s.paused && ['closed', 'blocked'].includes(s.last)) {
     s.finished = false;
     s.needsReview = true;

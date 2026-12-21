@@ -27,7 +27,7 @@ export function boards(ado) {
       }
       await save();
     }
-    if (s.fields === JSON.stringify(fields)) return;
+    if (!s.adminClosure && s.fields === JSON.stringify(fields)) return;
     const path = 'wit/workitems/' + s.board;
     const item = await ado(path);
     if (
@@ -36,6 +36,15 @@ export function boards(ado) {
     )
       throw Error('Board item changed');
     await ado(path, 'PATCH', [{ op: 'test', path: '/rev', value: item.rev }, ...operations], headers);
+    if (s.adminClosure) {
+      const check = await ado(path);
+      if (
+        check.fields['System.State'] !== 'Done' ||
+        check.fields['System.AreaPath'] !== fields['System.AreaPath'] ||
+        !check.fields['System.Title'].includes(marker)
+      )
+        throw Error('Board close incomplete');
+    }
     s.fields = JSON.stringify(fields);
     await save();
   };

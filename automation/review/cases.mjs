@@ -272,9 +272,16 @@ export function readReport(ref, data) {
 }
 
 export function title(c, s) {
-  if (s.adminClosure) return 'Administrative closure · '+s.adminClosure.reason;
+  if (s.adminClosure) return 'Administrative closure · ' + s.adminClosure.reason;
   if (s.resolved) return 'Verified in gamma';
-  if (s.last === 'paused' && s.investigation?.reason === 'evidence') return 'Synthetic investigation complete · original report open';
+  if (s.monitor) return 'Probable resolution · monitoring';
+  if (s.last === 'paused' && ['review_due', 'recurrence'].includes(s.investigation?.reason))
+    return (
+      'Developer intervention required · ' +
+      (s.investigation.reason === 'recurrence' ? 'reported again' : 'review due')
+    );
+  if (s.last === 'paused' && s.investigation?.reason === 'evidence')
+    return 'Synthetic investigation complete · original report open';
   if (s.last === 'checking revision') return 'Checking revised conversation before publication';
   if (s.last === 'abandoned') return 'Abandoned by reviewer · ticket still open';
   if (s.last === 'fix reverted') return 'Reopened after revert · developer investigation';
@@ -299,7 +306,23 @@ export function title(c, s) {
 }
 
 export function ticketUpdate(data, c, s) {
-  const review = title(c, s) + ' · ' + c.scope + ' · Azure Boards #' + s.board;
+  const intervention = [
+    'handoff',
+    'investigate',
+    'paused',
+    'needs evidence',
+    'unconfirmed',
+    'blocked',
+  ].includes(s.last);
+  const review =
+    (intervention && !title(c, s).startsWith('Developer intervention')
+      ? 'Developer intervention required · '
+      : '') +
+    title(c, s) +
+    ' · ' +
+    c.scope +
+    ' · Azure Boards #' +
+    s.board;
   const engineering = {
     ...data.ticket.engineering,
     ...(s.investigation && { investigation: summary(s) }),
@@ -314,6 +337,8 @@ export function ticketUpdate(data, c, s) {
     ...(s.mergeKind && { mergeKind: s.mergeKind }),
     ...(s.binding?.pr && { pr: s.binding.pr }),
   };
+  if (s.monitor) engineering.monitoringUntil = new Date(s.monitor.until).toISOString();
+  else delete engineering.monitoringUntil;
   if (s.developerDiagnosis) {
     const previous = engineering.diagnosis;
     const { constraints, ...safe } = c.diagnosis;
@@ -334,8 +359,12 @@ export function ticketUpdate(data, c, s) {
         prompt:
           'Replay only. The cause is uncertain. Check the expected behavior in gamma. A developer must diagnose any confirmed failure. This investigation cannot create a code change.',
       }),
+      ...(s.monitor && {
+        prompt:
+          'The same synthetic check failed before the change and passed afterward. Monitor for another occurrence. Reassess before closing.',
+      }),
       ...(s.last === 'needs evidence' && { prompt: evidenceHelp[s.evidenceGap] }),
-      ...(s.research && {prompt:researchHelp(s)}),
+      ...(s.research && !s.monitor && { prompt: researchHelp(s) }),
       ...(s.last === 'handoff' && {
         prompt:
           'Requires changes in ' +
@@ -411,9 +440,15 @@ export function boardFields(c, s) {
       progress +
       '</p><p>' +
       (s.investigation ? summary(s).history.join(' · ') + '</p><p>' : '') +
-      (s.adminClosure ? 'Closed by an authorized operator. Excluded from automated fix metrics.' : s.research ? researchHelp(s) : s.last === 'needs evidence' ? evidenceHelp[s.evidenceGap] : s.last === 'handoff'
-        ? 'Requires work outside Mr. OneHook. The agent cannot edit the affected systems.'
-        : 'Use only synthetic data to reproduce. Human approval is mandatory before merge.') +
+      (s.adminClosure
+        ? 'Closed by an authorized operator. Excluded from automated fix metrics.'
+        : s.research
+          ? researchHelp(s)
+          : s.last === 'needs evidence'
+            ? evidenceHelp[s.evidenceGap]
+            : s.last === 'handoff'
+              ? 'Requires work outside Mr. OneHook. The agent cannot edit the affected systems.'
+              : 'Use only synthetic data to reproduce. Human approval is mandatory before merge.') +
       '</p>',
     'Microsoft.VSTS.Common.Priority': c.finding === 'unsafe' ? 1 : 2,
   };

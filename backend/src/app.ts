@@ -71,7 +71,7 @@ export function createApp(options: AppOptions): Express {
   const chatTurnBody = express.json({ limit: '256kb' });
   app.use((req: Request, res: Response, next: NextFunction) => {
     if (isAttachmentUpload(req)) return next();
-    return (isChatTurn(req) ? chatTurnBody : jsonBody)(req, res, next);
+    return (isChatTurn(req) || req.path === '/api/member/product-connection-chat/feedback' ? chatTurnBody : jsonBody)(req, res, next);
   });
 
   if (contextualConfig.stage === 'gamma') {

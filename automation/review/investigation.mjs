@@ -3,7 +3,15 @@ import { randomUUID } from 'node:crypto';
 // Limits belong to the rating revision. Never refill on delivery, restart or developer guidance.
 export const limits = Object.freeze({ calls: 18, tokens: 240000, runs: 18, cycles: 3, infra: 3 });
 const names = { 'gpt-6-luna': 'luna', 'gpt-6.2-sol': 'sol', 'gpt-6.3-astra': 'astra' };
-const focuses = ['reproduction', 'infrastructure', 'validation', 'routing', 'state', 'matching', 'concurrency'];
+const focuses = [
+  'reproduction',
+  'infrastructure',
+  'validation',
+  'routing',
+  'state',
+  'matching',
+  'concurrency',
+];
 const expectations = [
   'grounding',
   'respect_boundary',
@@ -53,9 +61,9 @@ export function summary(s) {
     j.reason !== 'budget'
   );
   return {
-    phase: s.paused ? (canResume ? 'paused' : 'exhausted') : 'running',
+    phase: s.monitor ? 'monitoring' : s.paused ? (canResume ? 'paused' : 'exhausted') : 'running',
     canResume,
-    reason: j.reason ?? 'started',
+    reason: s.monitor ? 'probable_resolution' : (j.reason ?? 'started'),
     cycle: j.cycle,
     calls: j.calls,
     tokens: j.tokens,
@@ -264,4 +272,52 @@ export async function classify(s, reason, az) {
   } catch {
     return 'unknown';
   }
+}
+
+// Shared across replicas. A single conditional write reserves both UTC
+// buckets. Lost responses remain charged, including retries after a restart.
+export async function reserveCapacity(client, body, now = new Date()) {
+  const day = now.toISOString().slice(0, 10),
+    month = day.slice(0, 7);
+  const model = names[body.model];
+  const tokens = Buffer.byteLength(JSON.stringify(body)) + 2048 + body.max_completion_tokens;
+  if (!Object.hasOwn(names, body.model) || !Number.isSafeInteger(tokens) || !(body.max_completion_tokens > 0))
+    throw new Budget();
+  for (let i = 0; i < 8; i++) {
+    let etag,
+      data = {};
+    try {
+      const r = await client.download();
+      if (!r.etag) throw Error('No ledger revision');
+      etag = r.etag;
+      data = JSON.parse(Buffer.concat(await Array.fromAsync(r.readableStreamBody)).toString());
+    } catch (e) {
+      if (e.statusCode !== 404) throw e;
+    }
+    for (const [key, window, units] of [
+      ['day', day, 20],
+      ['month', month, 200],
+    ]) {
+      if (data[key]?.window > window) throw new Budget('Clock mismatch');
+      if (data[key]?.window !== window)
+        data[key] = { window, calls: 0, tokens: 0, luna: 0, sol: 0, astra: 0 };
+      const bucket = data[key];
+      if (
+        ![bucket.calls, bucket.tokens, bucket[model]].every((v) => Number.isSafeInteger(v) && v >= 0) ||
+        ++bucket.calls > limits.calls * units ||
+        (bucket.tokens += tokens) > limits.tokens * units
+      )
+        throw new Budget('Shared model limit reached');
+      bucket[model]++;
+    }
+    try {
+      await client.uploadData(Buffer.from(JSON.stringify(data)), {
+        conditions: etag ? { ifMatch: etag } : { ifNoneMatch: '*' },
+      });
+      return;
+    } catch (e) {
+      if (![409, 412].includes(e.statusCode)) throw e;
+    }
+  }
+  throw Error('Rate ledger contention');
 }
