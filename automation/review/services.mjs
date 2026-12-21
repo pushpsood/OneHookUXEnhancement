@@ -234,6 +234,7 @@ export async function update(c, s, proof) {
     !!proof ||
     [
       'handoff',
+      'needs evidence',
       'investigate',
       'unconfirmed',
       'paused',

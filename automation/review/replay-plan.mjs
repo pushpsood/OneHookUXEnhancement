@@ -37,6 +37,32 @@ async function generate(azure, evidence) {
   }
 }
 
+// Separate an absent test oracle from a failed API run. Only the latter
+// can improve with a retry. Preserve the reviewed fixed Discover sequence.
+export function replayGap(c) {
+  if (c.scenario === 'discover' && c.symptom === 'both_please' && c.journey === 'both_please') return;
+  const d = c.diagnosis;
+  if (!d?.timeline?.length) return 'timeline';
+  if (d.constraints?.flat().includes('unsupported')) return 'constraint';
+  if (d.timeline.some(t => t.intent === 'other')) return 'intent';
+  const last = d.timeline.at(-1).result;
+  if (last === 'answered') return 'expectation';
+  if (last === 'other') return 'observation';
+  if (['timed_out', 'duplicate', 'wrong_order'].includes(last) ||
+      d.checks.some(k => ['isolate_sessions', 'deduplicate', 'retry_safe', 'timeout'].includes(k))) return 'harness';
+  if (c.finding === 'lost_context' && d.timeline.length < 2) return 'history';
+}
+
+export const evidenceHelp = {
+  timeline: 'Supply the synthetic steps that lead to the issue.',
+  constraint: 'Add a safe synthetic equivalent of the missing constraint to the replay vocabulary.',
+  intent: 'Identify the intended task for each synthetic turn and where the topic changed.',
+  expectation: 'The reply was classified as answered. Specify what the synthetic response should have said or done differently.',
+  observation: 'Specify the observable failure and expected result on the last synthetic turn.',
+  harness: 'Use an isolated synthetic test for timing, ordering or session isolation.',
+  history: 'Provide the preceding synthetic turn and the fact the follow-up should retain.',
+};
+
 export async function planFor(c, azure, investigation) {
   const evidenceOnly = c.action === 'investigate' && c.replayOnly === true;
   if (
@@ -75,16 +101,7 @@ export async function planFor(c, azure, investigation) {
     });
   }
   const d = c.diagnosis;
-  if (
-    !d?.timeline?.length ||
-    d.constraints?.flat().includes('unsupported') ||
-    (d.cause === 'unknown' && !evidenceOnly) ||
-    d.timeline.some((t) => t.intent === 'other') ||
-    ['answered', 'other', 'timed_out', 'duplicate', 'wrong_order'].includes(d.timeline.at(-1).result) ||
-    d.checks.some((k) => ['isolate_sessions', 'deduplicate', 'retry_safe', 'timeout'].includes(k)) ||
-    (c.finding === 'lost_context' && d.timeline.length < 2)
-  )
-    return;
+  if (replayGap(c) || (d.cause === 'unknown' && !evidenceOnly)) return;
   const plan = await generate(azure, {
     scenario: c.scenario,
     finding: c.finding,

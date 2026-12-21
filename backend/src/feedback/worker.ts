@@ -11,7 +11,19 @@ export class FeedbackWorker {
     private readonly reviewer: Reviewer, private readonly queue: ReviewQueue,
     private readonly now: () => number = Date.now, private readonly revision = 'local',
     private readonly dispatch?: (ref:string) => Promise<void>,
-    private readonly diagnosis?: DiagnosisAgent) {}
+    private readonly diagnosis?: DiagnosisAgent, private readonly fixtures?: string) {}
+
+  private fixture(path: string) {
+    // parseReview validated the path. Only the authenticated partition matters.
+    // Neither a caller flag nor a note can opt a member out of review.
+    if (!this.fixtures) return;
+    try {
+      const kind = JSON.parse(this.fixtures)?.[path.split('/')[1]!];
+      if (kind === 'ci' || kind === 'qa') return kind;
+    } catch {
+      console.warn('Invalid feedback fixture registry');
+    }
+  }
 
   async deliver(raw: unknown, dequeueCount = 1) {
     const job = parseReview(raw);
@@ -38,6 +50,23 @@ export class FeedbackWorker {
       // Do not turn an encryption/configuration fault into data loss. Keep
       // the evidence for repair and let the host surface the failed delivery.
       throw Error('Feedback evidence unavailable');
+    }
+    const fixture = this.fixture(path);
+    if (fixture) {
+      // Keep the immutable rating and restore state. Discard the sealed exchange
+      // in the same conditional write, without inference or engineering events.
+      const ticket = report(path.split('/').at(-1)!.slice(0, -5), pending.at, event,
+        event.helpful ? 'useful' : 'other', false);
+      ticket.status = 'synthetic';
+      ticket.review = 'Gamma test';
+      ticket.engineering.action = 'synthetic';
+      ticket.prompt = ticket.reproduce = '';
+      const delivery = { attempts: pending.attempts + 1, dequeueCount, revision: this.revision };
+      const saved = await this.store.write(path,
+        { version: 1, helpful: event.helpful, ticket, delivery }, current.etag);
+      if (!saved && (await this.store.read(path))?.etag === current.etag) throw Error('Fixture commit unavailable');
+      if (saved) console.info('Gamma test rating isolated', { fixture, revision: this.revision });
+      return;
     }
     const leased = { ...pending, due: now + (this.diagnosis ? 60000 : 30000), attempts: pending.attempts + 1 };
     if (!await this.store.write(path, { ...current.data, pending: leased }, current.etag)) {

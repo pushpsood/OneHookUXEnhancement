@@ -119,3 +119,30 @@ A successful proof belongs to one Azure run, repository, ticket, baseline, candi
 After merge, the authenticated gamma replay runs again on the deployed revision. Only that replay and a successful release can resolve a ticket.
 
 A failure in the live release suite leaves the original ticket open. A short-lived deployment instruction may bind a single correction to that failed build, approved merge, unchanged ticket and exact owned retry branch. The worker verifies the live revision, branch, regression path and changed modules before it reserves another proof. The prior approval and validation cannot authorize that correction. The follow-up runner keeps the first regression intact and checks a separate test against the failed release. The same conversation must pass again before another PR can open. Once resolution is verified, cleanup rechecks both approvals, merge trees and branch heads. Branches still in use or changed since review are preserved.
+
+## Gamma feedback provenance
+
+Register dedicated Gamma CI and QA identities on both Functions with the operator-managed
+`GAMMA_FEEDBACK_FIXTURES` JSON map. Each key is the unpadded base64url SHA-256 of the
+verified Gamma Cognito subject. Values are `ci` or `qa`. Keep this map out of Git, logs
+and release artifacts. Re-register before using a replacement identity or a disposable
+test account. The live release verifies both CI identities against the intake registry
+before submitting feedback. Missing or invalid registration leaves ordinary review enabled.
+
+The intake worker respects the explanation deadline and receipt binding. It atomically
+replaces registered test evidence with a synthetic rating, preserving thumb restoration.
+Tests consume no model budget and generate no developer requests. Use the isolated
+exercise for the investigation workflow. Reports without an observable failure or a
+supported replay remain open with a specific evidence request. A failed live replay
+and a confirmed defect continue to use the escalation policy.
+
+An authenticated GET of `review/status?probe=triage` pages through bounded operational
+fields. An optional temporary `GAMMA_FEEDBACK_CENSUS` contains comma-separated SHA-256
+hex digests of active non-test partition keys for positive account verification. It
+grants no authority. Remove it after the audit. Neither endpoint returns account keys.
+For an audited terminal fixture, an operator can POST `review/fixture?key=…` using admin
+authentication. The Function checks the registry and ticket version under a case lease.
+It refuses active work and requires an exact passing verification build on the current
+Gamma revision for a confirmed baseline. Supply that build number in `run`. This
+separates the rating from the Admin queue and retains the original diagnosis and ledger.
+Keep the corresponding Boards item in the private Gamma QA area for historical review.

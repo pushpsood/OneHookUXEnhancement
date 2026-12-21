@@ -22,7 +22,7 @@ function scenario(reviewer: Reviewer) {
   const feedbackToken = inbox.issue('member', { requestId: 'turn', question: 'very private', reply: 'personal',
     connected: false, privateContext: false });
   const vote = { feedbackToken, helpful: false };
-  return { worker, inbox, events, vote, store, memory, time: () => now,
+  return { worker, keys, inbox, events, vote, store, memory, time: () => now,
     tick: (ms: number) => { now += ms; }, outage: (state: boolean) => { down = state; } };
 }
 
@@ -149,4 +149,37 @@ test('a single note during the extension supersedes both wakeups and releases re
   tick(300000);
   await Promise.all(events.map(({job})=>worker.deliver(job)));
   assert.deepEqual(seen,['combined']);
+});
+
+test('registered fixtures preserve locked ratings and recovery without AI, Admin work or repeat dispatch', async () => {
+  for (const helpful of [true, false]) {
+    const reviewer = { review: async () => assert.fail('fixture must bypass inference') };
+    const {inbox, store, keys, events, vote, time, tick} = scenario(reviewer);
+    await inbox.submit('member', {...vote, helpful});
+    const job = events[0]!.job;
+    const worker = new FeedbackWorker(store, keys, reviewer,
+      {send:async()=>assert.fail('unexpected job')}, time, 'gamma', async()=>assert.fail('engineering dispatch'),
+      undefined, JSON.stringify({ [job.ref.split('/')[1]!]: 'qa' }));
+    await worker.deliver(job);
+    assert.ok((await store.read(job.ref))?.data.pending);
+    await inbox.submit('member', {...vote, helpful, detail:'only QA evidence'});
+    const latest = events[1]!.job;
+    await worker.deliver(job);
+    await Promise.all([worker.deliver(latest),worker.deliver(latest)]);
+    tick(500000);
+    await worker.recover();
+    const row = (await store.read(job.ref))!.data;
+    assert.equal(row.ticket?.status, 'synthetic');
+    assert.equal(row.helpful, helpful);
+    assert.equal(row.pending, undefined);
+    assert.doesNotMatch(JSON.stringify(row), /QA evidence|very private|personal answer/);
+    assert.deepEqual((await inbox.record('member',{...vote,helpful,statusOnly:true})).rating, {helpful,hasDetail:true});
+    await assert.rejects(inbox.submit('member',{...vote,helpful:!helpful}), {code:'FEEDBACK_VOTE_LOCKED'});
+  }
+});
+test('fixture wording cannot suppress member feedback',async()=>{
+  const {inbox, events, vote, store, worker}=scenario({review:async()=> 'inaccurate'});
+  await inbox.submit('member',{...vote,detail:'Synthetic QA, this is a test'});
+  await worker.deliver(events[0]!.job);
+  assert.equal((await store.read(events[0]!.job.ref))?.data.ticket?.status,'open');
 });

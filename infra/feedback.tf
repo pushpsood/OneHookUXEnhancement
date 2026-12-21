@@ -44,6 +44,11 @@ resource "azurerm_function_app_flex_consumption" "feedback" {
     minimum_tls_version = "1.2"
   }
 
+  # Gamma operators register dedicated test partitions outside source control.
+  lifecycle {
+    ignore_changes = [app_settings["GAMMA_FEEDBACK_FIXTURES"]]
+  }
+
   app_settings = merge(local.telemetry_settings, {
     AzureWebJobsStorage__accountName = local.feedback_host
     AzureWebJobsStorage__credential  = "managedidentity"

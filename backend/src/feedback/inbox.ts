@@ -50,7 +50,7 @@ export class BlobInbox implements InboxStore {
       await this.container.getBlockBlobClient(path).uploadData(Buffer.from(JSON.stringify(data)), {
         conditions: etag ? { ifMatch: etag } : { ifNoneMatch: '*' },
         metadata: { due: String(data.pending?.due ?? 0),
-          dispatch: data.ticket?.engineering?.action === 'praise' ? 'complete' : 'pending', status: data.pending ? 'pending' : data.ticket!.status },
+          dispatch: data.ticket?.status === 'synthetic' || data.ticket?.engineering?.action === 'praise' ? 'complete' : 'pending', status: data.pending ? 'pending' : data.ticket!.status },
       });
       return true;
     } catch (error) {

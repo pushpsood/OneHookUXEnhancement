@@ -19,6 +19,7 @@ import {
   current,
   replayDuplicate,
   inspectReplay,
+  replayIO,
   appIdentity,
 } from './services.mjs';
 import { eventLink, reviewDue, schedule, watched } from './lifecycle.mjs';
@@ -26,8 +27,10 @@ import { exercise } from './exercise.mjs';
 import { workerQuestion } from './worker-review.mjs';
 import { recoverRelease, audit, publishReview, maintain, answerWorkerReview } from './services.mjs';
 import { validSignature } from './policy.mjs';
+import { envelope } from './api-replay.mjs';
+import { triage, segregate } from './triage.mjs';
 import { isRef } from './cases.mjs';
-import { initial, links, advance, reopenEvidence } from './engine.mjs';
+import { initial, links, advance, refreshEvidence, reopenEvidence } from './engine.mjs';
 
 // The optional data file is added only by a gamma deployment operator.
 const instruction = new URL('./operator.json', import.meta.url);
@@ -134,6 +137,38 @@ if (existsSync(manifest))
       return pr ? { jsonBody: { pr } } : response(409);
     },
   });
+// Archival is operator-only. Never accept account references, labels or evidence
+// from the request. A reproduced defect needs its exact passing Gamma replay.
+app.http('segregateFixture', {
+  route: 'review/fixture',
+  methods: ['POST'],
+  authLevel: 'admin',
+  handler: async (req) => {
+    const key = req.query.get('key');
+    if (!keyOk(key) || process.env.ONEHOOK_STAGE !== 'gamma') return response(400);
+    const client = blob('cases/' + key);
+    const lease = client.getBlobLeaseClient();
+    try {
+      await lease.acquireLease(60);
+      try {
+        const s = await read(client);
+        if (!s || s.report.key !== key) return response(409);
+        const run = Number(req.query.get('run'));
+        const proof = Number.isSafeInteger(run) && run > 0 ? {
+          run,
+          current: replayIO().currentRevision,
+          verify: (ticket, revision, plan) => inspectReplay(run, envelope(ticket, revision, 'verify', plan).digest),
+        } : undefined;
+        return response(await segregate(s, await readCase(s.report.ref), undefined, proof) ? 204 : 409);
+      } finally {
+        await lease.releaseLease();
+      }
+    } catch (error) {
+      return response([409, 412].includes(error.statusCode) ? 409 : 503);
+    }
+  },
+});
+
 app.http('inspectReview', {
   route: 'review/status',
   methods: ['GET', 'POST'],
@@ -196,6 +231,10 @@ app.http('inspectReview', {
       const add = async (token) => {
         const s = await read(blob('cases/' + token));
         if (!s) return;
+        if (req.method === 'GET' && req.query.get('probe') === 'triage') {
+          cases.push({ board: s.board, ...triage(s, await readCase(s.report.ref)) });
+          return;
+        }
         cases.push({
           key: token,
           board: s.board,
@@ -428,6 +467,8 @@ app.storageQueue('processReview', {
       try {
         const s = await read(client);
         if (event.kind === 'sweep' && !reviewDue(s)) return;
+        if (event.kind === 'reconcile' && s?.finished && ['unconfirmed','paused'].includes(s.last))
+          refreshEvidence(s, await readCase(s.report.ref));
         if (event.kind === 'reconcile' && s?.last === 'investigate')
           reopenEvidence(s, (await readCase(s.report.ref))?.c);
         if (

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { Budget, pause, recover, resume, note } from './investigation.mjs';
 import { screen } from './workflow.mjs';
 import { watched } from './lifecycle.mjs';
+import { replayGap } from './replay-plan.mjs';
 import { route } from './cases.mjs';
 
 // One case per rating version, independent of PR numbers and branch names.
@@ -61,6 +62,28 @@ export function reopenEvidence(s, latest) {
   return true;
 }
 
+function gapFor(s) {
+  const c = s.report;
+  if (s.plan || s.head || s.baselineJob || s.baseline || s.binding.pr || s.proposal || s.merge ||
+      s.resolved || s.related || s.needs?.length || c.connected || !c.diagnosis ||
+      c.scope !== 'Mr. OneHook' || !(c.action === 'fix' || c.replayOnly) ||
+      ['memory', 'files', 'commonGround'].includes(c.scenario)) return;
+  return replayGap(c);
+}
+
+// An operator can refresh the explanation on an old, never-run case. Keep
+// the ledger, ignore superseded rows and never consume queued guidance.
+export function refreshEvidence(s, row) {
+  if (!s.finished || !['unconfirmed','paused'].includes(s.last) ||
+      (s.paused && s.investigation?.reason !== 'baseline') ||
+      row?.c?.key !== s.report.key || row.data.guidance) return false;
+  const gap = gapFor(s);
+  if (!gap) return false;
+  s.evidenceGap = gap;
+  s.paused = s.finished = false;
+  return true;
+}
+
 export async function advance(s, api) {
   const c = s.report;
   if (s.reverted || s.done) return;
@@ -95,7 +118,11 @@ export async function advance(s, api) {
   if (!s.board) await api.board();
   let outcome = s.paused ? 'paused' : c.action;
   try {
-    if (!s.paused && c.action === 'investigate' && c.replayOnly && !s.needs?.length) {
+    const gap = s.evidenceGap || (!s.paused && !s.investigation && gapFor(s));
+    if (gap) {
+      s.evidenceGap = gap;
+      outcome = 'needs evidence';
+    } else if (!s.paused && c.action === 'investigate' && c.replayOnly && !s.needs?.length) {
       const io = api.evidence();
       const result = await io.baseline();
       if (result === null) outcome = 'reproducing in gamma';
@@ -217,6 +244,6 @@ export async function advance(s, api) {
     return;
   }
   s.finished =
-    !!s.done || ['handoff', 'investigate', 'closed', 'unconfirmed', 'superseded', 'blocked'].includes(s.last);
+    !!s.done || ['handoff', 'investigate', 'needs evidence', 'closed', 'unconfirmed', 'superseded', 'blocked'].includes(s.last);
   await api.save();
 }

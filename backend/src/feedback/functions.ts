@@ -43,7 +43,7 @@ async function initialize() {
   return new FeedbackWorker(new BlobInbox(container), keys, agent,
     new AzureReviewQueue(required('FEEDBACK_QUEUE_ACCOUNT'), credential), Date.now, revision, async ref => {
       await engineering.sendMessage(JSON.stringify({ kind:'intake', ref }), { abortSignal: AbortSignal.timeout(4000) });
-    }, diagnosis);
+    }, diagnosis, process.env.GAMMA_FEEDBACK_FIXTURES);
 }
 
 let active: Promise<FeedbackWorker> | undefined;

@@ -1,3 +1,4 @@
+import { evidenceHelp } from './replay-plan.mjs';
 import { summary } from './investigation.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 const shipped = new URL('./reviewScope.json', import.meta.url);
@@ -280,6 +281,7 @@ export function title(c, s) {
     return 'Gamma replay failed · developer guidance required';
   if (s.mergeKind === 'manual' && !s.paused) return 'Manual merge · ' + s.last;
   if (s.reminder && ['waiting', 'waiting for review'].includes(s.last)) return 'Human review overdue';
+  if (s.last === 'needs evidence') return 'Reproduction details needed';
   if (s.last === 'handoff') return 'External change required';
   if (s.last === 'investigate') return 'Developer investigation';
   if (s.last === 'paused' && s.investigation?.reason === 'confirmed')
@@ -329,6 +331,7 @@ export function ticketUpdate(data, c, s) {
         prompt:
           'Replay only. The cause is uncertain. Check the expected behavior in gamma. A developer must diagnose any confirmed failure. This investigation cannot create a code change.',
       }),
+      ...(s.last === 'needs evidence' && { prompt: evidenceHelp[s.evidenceGap] }),
       ...(s.last === 'handoff' && {
         prompt:
           'Requires changes in ' +
@@ -370,6 +373,7 @@ export function boardFields(c, s) {
   const status = s.resolved
     ? 'Done'
     : s.last === 'Investigating' ||
+        s.last === 'needs evidence' ||
         s.last === 'handoff' ||
         s.last === 'investigate' ||
         s.last === 'paused' ||
@@ -400,7 +404,7 @@ export function boardFields(c, s) {
       progress +
       '</p><p>' +
       (s.investigation ? summary(s).history.join(' · ') + '</p><p>' : '') +
-      (s.last === 'handoff'
+      (s.last === 'needs evidence' ? evidenceHelp[s.evidenceGap] : s.last === 'handoff'
         ? 'Requires work outside Mr. OneHook. The agent cannot edit the affected systems.'
         : 'Use only synthetic data to reproduce. Human approval is mandatory before merge.') +
       '</p>',
