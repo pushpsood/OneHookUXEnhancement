@@ -39,6 +39,15 @@ url=$(terraform output -raw chatbot_url)
 if [[ "$stage" == gamma ]]; then
   worker=$(terraform output -raw feedback_function_name)
   [[ "$worker" == mr-onehook-feedback-gamma-ag8rob ]]
+  # Let the live checks verify the signed-in CI partitions before submitting
+  # a rating. Keep the short-lived allowlist out of logs and test artifacts.
+  (
+    umask 077
+    az functionapp config appsettings list -g "$group" -n "$worker" \
+      --query "[?name=='GAMMA_FEEDBACK_FIXTURES'].value | [0]" -o tsv |
+      jq -ce 'to_entries | map(select(.value == "ci") | .key) | select(length >= 2)' \
+      > "${AGENT_TEMPDIRECTORY:?}/gamma-ci-partitions.json"
+  )
   # AzureRM 4.81 injects an empty-key connection string on Flex writes.
   # A single connection string shadows the identity-based host settings.
   settings=$(az functionapp config appsettings list -g "$group" -n "$worker" --query '[].name' -o tsv)

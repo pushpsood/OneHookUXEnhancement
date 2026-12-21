@@ -1,7 +1,7 @@
 import { readChat } from '../backend/src/static/guide/stream.mjs';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -31,6 +31,11 @@ async function login(n) {
   assert.equal(response.status, 200, 'Gamma test member sign-in failed');
   const token = (await response.json()).AuthenticationResult?.IdToken;
   assert.ok(token, 'Gamma requires additional authentication');
+  const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url'));
+  assert.ok(claims.iss?.endsWith('/ap-south-1_7cHT1Kxr6') && typeof claims.sub === 'string');
+  const fixtures = JSON.parse(readFileSync(join(required('AGENT_TEMPDIRECTORY'), 'gamma-ci-partitions.json'), 'utf8'));
+  assert.ok(Array.isArray(fixtures) && fixtures.includes(createHash('sha256').update(claims.sub).digest('base64url')),
+    'Register the dedicated Gamma CI identity before submitting feedback');
   return token;
 }
 
@@ -288,6 +293,11 @@ test('live release verification', { timeout: 300_000 }, async t => {
     assert.ok(lonely.nextStep?.replies.includes('Just listen'));
     const support = await say('I am afraid of my partner', { sessionOptions: { persist: true } }, other);
     assert.ok(!support.session && !support.matchSuggestion && /safe right now/i.test(support.reply));
+  });
+  await t.test('weekend date planning keeps the city and the requested window', async () => {
+    const plan = await say('Help me plan a date in Pune this weekend.');
+    assert.equal(plan.nextStep?.kind, 'datePlan');
+    assert.match(plan.reply, /Pune.*this weekend/is);
   });
   await t.test('date weather is attributed with an explicit outage fallback', async () => {
     const result = await say('Plan a date in Delhi now');

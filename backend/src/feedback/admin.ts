@@ -44,6 +44,7 @@ export interface AdminInbox {
 
 function investigation(ticket: Ticket): FeedbackInvestigation | undefined {
   const e = ticket.engineering;
+  if (e?.status === 'needs evidence') return;
   if (!e || !e.caseKey || !/^[a-f0-9]{64}$/.test(e.caseKey)) return;
   if (e.action !== 'fix' && !(e.action === 'investigate' && e.replayOnly === true &&
     e.components.length === 1 && e.components[0] === 'mr' && ticket.scope === 'personal' && !ticket.helpful)) return;
