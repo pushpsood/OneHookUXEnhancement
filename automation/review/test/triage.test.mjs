@@ -106,3 +106,16 @@ test('A successor must be a later version of the same rating with a bound Board 
     assert.equal(triage(s,{c:{...c,...change},data}).successor,undefined);
   assert.equal(triage(s,{c,data:{ticket:{engineering:{caseKey:'other',board:2}}}}).successor,undefined);
 });
+
+test('Only the current ticket can disclose validated diagnosis codes and synthetic facts',()=>{
+  const report={ref,key:'a'};
+  const diagnosis={focus:'datePlan',module:'dates',cause:'unknown',depth:'standard',checks:['clarify'],
+    timeline:[{intent:'start',result:'other'}],slots:[['city']],note:'private'};
+  const row={c:report,data:{ticket:{engineering:{diagnosis}}}};
+  const view=triage({report},row);
+  assert.deepEqual(view.diagnosis.constraints,[['Pune']]);
+  assert.doesNotMatch(JSON.stringify(view),/private/);
+  assert.equal(triage({report},{...row,c:{key:'b'}}).diagnosis,undefined);
+  diagnosis.slots=[['private']];
+  assert.equal(triage({report},row).diagnosis,undefined);
+});
