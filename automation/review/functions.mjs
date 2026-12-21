@@ -26,6 +26,7 @@ import { exercise } from './exercise.mjs';
 import { workerQuestion } from './worker-review.mjs';
 import { recoverRelease, audit, publishReview, maintain, answerWorkerReview } from './services.mjs';
 import { validSignature } from './policy.mjs';
+import { triage } from './triage.mjs';
 import { isRef } from './cases.mjs';
 import { initial, links, advance, reopenEvidence } from './engine.mjs';
 
@@ -196,6 +197,10 @@ app.http('inspectReview', {
       const add = async (token) => {
         const s = await read(blob('cases/' + token));
         if (!s) return;
+        if (req.method === 'GET' && req.query.get('probe') === 'triage') {
+          cases.push({ board: s.board, ...triage(s, await readCase(s.report.ref)) });
+          return;
+        }
         cases.push({
           key: token,
           board: s.board,
