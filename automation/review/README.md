@@ -2,7 +2,7 @@
 
 [Shared developer queue](https://dev.azure.com/onehookclub/OneHook/_queries/query/0ec08d28-bd84-40c3-9f93-2ebee65dfee8/) · [OneHook Admin](https://admin.onehook.club/onehook/gamma/_feedback)
 
-The intake Function evaluates the rating before deleting its encrypted evidence. Its output is a finding, a list of affected components and a symptom selected from controlled vocabularies. The independent engineering Function receives an opaque record reference on Azure Queue Storage. A private Azure Boards issue tracks each actionable case. Readers, Contributors and OneHook Team can see the area without access to the Admin portal.
+The intake Function evaluates the rating and retains [encrypted evidence](../../docs/feedback-resolution.md) until synchronized closure. Its output is a finding, a list of affected components and a symptom selected from controlled vocabularies. The independent engineering Function receives an opaque record reference on Azure Queue Storage. A private Azure Boards issue tracks each actionable case. Readers, Contributors and OneHook Team can see the area without access to the Admin portal.
 
 ```mermaid
 flowchart TD
@@ -47,7 +47,7 @@ flowchart TD
 
 ## Incomplete feedback
 
-The intake worker processes an encrypted, redacted receipt and at most two prior exchanges. It excludes connection and private-context transcripts. The first pass uses Luna for classification and Sol for ordinary diagnosis. Ambiguous observations, unsupported details and newly identified architectural issues get at most one Astra pass before the conditional write replaces the evidence. A direct deep diagnosis uses Astra once. After one hour the worker skips decryption and inference on delayed deliveries and publishes only a fallback rating when processing resumes. The one-hour cutoff limits use. Physical deletion depends on the worker and storage being available.
+The intake worker processes an encrypted, redacted receipt and at most two prior exchanges. It excludes connection and private-context transcripts. The first pass uses Luna for classification and Sol for ordinary diagnosis. Ambiguous observations, unsupported details and newly identified architectural issues get at most one Astra pass before the conditional write publishes a sanitized projection. A direct deep diagnosis uses Astra once. Delayed deliveries use the same bound revision and attempt budget as fresh ones.
 
 [Diagnostic research](research.mjs) receives typed categories, synthetic values and selected source packaged with the worker. The model can select only [reviewed product tests](experiments.mjs) and enumerated results. Each cycle can spend one Sol request and one Astra request on competing explanations. After a proven failure one additional metered Astra assessment can identify the likely module, cause and check. A missing opinion never invalidates the measured result. A model cannot supply arbitrary commands, prompts, URLs or assertions to this runner. The tests check relevance, factual accuracy, empathy and continuity through observable behaviors. A control must pass before the probe. A failed pipeline alone never proves a defect.
 
@@ -65,7 +65,7 @@ A stopped investigation stays open. The worker updates the existing Azure Boards
 
 ## Ownership and evidence
 
-- [Intake](../../backend/src/feedback/worker.ts) commits the sanitized report and deletes raw evidence atomically. Praise alone stays in the Admin inbox. A missed dispatch, stalled case or existing open report is discovered by the intake recovery pass. Older tickets without reliable ownership go to developer investigation.
+- [Intake](../../backend/src/feedback/worker.ts) commits the sanitized report while retaining the protected exchange. Praise alone stays in the Admin inbox. A missed dispatch, stalled case or existing open report is discovered by the intake recovery pass. Older tickets without reliable ownership go to developer investigation.
 - [Case routing](cases.mjs) accepts only current Mr OneHook reports from gamma. The worker re-reads authoritative state on every delivery. The record path, timestamp and fingerprint identify a rating version. Matching evidence can share an investigation while it is active. A new report after closure can start a new investigation.
 - [Azure Boards](board.mjs) projects the case into the private Mr OneHook Feedback area. A stable marker repairs a lost create response. The title and Admin review field show the status, affected components and work item reference. No message, member identifier, feedback token or original note goes on the board or GitHub. An external handoff stays open for the owning developers. Editing the board cannot authorize a PR, deployment or resolution.
 - [Proposal generation](proposal.mjs) consumes a typed diagnosis, a synthetic reproduction and relevant public source files. The model receives no secrets or tools. Only the listed behavior modules in this repository can change. Each proposal adds one independent regression. Tests already in the repository, other repositories, authentication, pipelines, infrastructure and deployment configuration are excluded from automated edits.

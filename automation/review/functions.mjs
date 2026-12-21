@@ -512,12 +512,30 @@ app.storageQueue('processReview', {
         const incoming = await readCase(s.report.ref);
         if (incoming?.data?.closure && incoming.data.ticket?.status === 'open') {
           let gh;
-          await settle(s, incoming, {
-            github: async (...args) => (gh ??= await closureGithub(cfg, s))(...args),
-            board: (next) => board(s.report, next, async () => {}),
-            save: () =>
-              put(client, s, { leaseId: lease.leaseId }, { watch: 'off', due: '0', recheck: 'off' }),
-          });
+          let step = 'binding';
+          const persist = () =>
+            put(client, s, { leaseId: lease.leaseId }, { watch: 'off', due: '0', recheck: 'off' });
+          try {
+            delete s.failure;
+            await settle(s, incoming, {
+              github: async (...args) => {
+                step = 'github';
+                return (gh ??= await closureGithub(cfg, s))(...args);
+              },
+              board: async (next) => {
+                step = 'board';
+                await board(s.report, next, async () => {});
+              },
+              save: async () => {
+                step = 'commit';
+                await persist();
+              },
+            });
+          } catch (error) {
+            s.failure = 'closure ' + step + ' ' + diagnostic(error);
+            await persist();
+            throw error;
+          }
           return;
         }
         if (s.adminClosure || incoming?.data?.evidence?.fault) return;

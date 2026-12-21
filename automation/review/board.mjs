@@ -21,9 +21,15 @@ export function boards(ado) {
       if (!Array.isArray(items) || items.length > 1) throw Error('Board identity conflict');
       if (items.length) s.board = items[0].id;
       else {
-        const item = await ado('wit/workitems/$Issue', 'POST', operations, headers);
+        // A closure can arrive before the first engineering delivery. Azure
+        // requires a new issue to start in its initial state. Transition by
+        // revision only after we have a verified binding.
+        const create = s.adminClosure
+          ? operations.filter((op) => op.path !== '/fields/System.State')
+          : operations;
+        const item = await ado('wit/workitems/$Issue', 'POST', create, headers);
         s.board = item.id;
-        s.fields = JSON.stringify(fields);
+        if (!s.adminClosure) s.fields = JSON.stringify(fields);
       }
       await save();
     }
