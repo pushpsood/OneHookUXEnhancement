@@ -147,3 +147,21 @@ test('a request for distance survives a short discussion and suppresses joint ac
     assert.doesNotMatch(result.answer.reply, /Kyoto|invite/i);
   }
 });
+
+test('weekend plans keep the city and time through changes without using current weather', async () => {
+  const original = 'Help me plan a date in Pune this weekend.';
+  for (const args of [turn(original), turn('Indoors', original), turn('Pune this weekend', 'Plan a date'),
+    turn('This weekend', 'Plan a date in Pune')]) {
+    const result = await agent.run(args);
+    assert.equal(result.step?.kind, 'datePlan');
+    assert.match(result.answer.reply, /Pune.*this weekend/is);
+    assert.doesNotMatch(result.answer.reply, /couldn’t identify|forecast for that hour|°C/);
+  }
+  const revised = await agent.run(turn('Next weekend', original));
+  assert.match(revised.answer.reply, /Pune.*next weekend/is);
+  assert.doesNotMatch(revised.answer.reply, /this weekend/i);
+  const changed = await agent.run(turn('Tomorrow', original));
+  assert.doesNotMatch(changed.answer.reply, /this weekend/i);
+  const weather = await planner.answer('Weather in Pune this weekend');
+  assert.match(weather ?? '', /Pune.*day.*time/is);
+});

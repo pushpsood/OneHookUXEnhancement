@@ -137,9 +137,15 @@ export class CityForecast {
         'I couldn’t identify that location. Try a city or town with its region and country, or a nearby larger town. I haven’t checked a forecast.' };
     }
     const city = request.city.city;
-    const moment = target(details, city.zone, this.now());
+    // A weekend is a range, not an hourly forecast. Keep it until the member
+    // chooses a different day, even when a later turn only changes the venue.
+    const day = details.toLowerCase().match(/\b(?:(?:this|next) weekend|today|tonight|tomorrow|now|this (?:morning|afternoon|evening))\b/g)?.at(-1);
+    const weekend = day?.endsWith('weekend') ? day : undefined;
+    if (weekend && kind === 'weather')
+      return { turns, reply: 'For ' + city.name + ' ' + weekend + ', which day and local time should I check?' };
+    const moment = target(weekend ? '' : details, city.zone, this.now());
     if (!moment) return { turns, reply: 'What upcoming local time in ' + city.name + ' should I use? Try “tomorrow at 6 pm”.' };
-    const timed = kind === 'weather' || /\b(?:now|tonight|today|tomorrow|at \d|this evening|this morning|this afternoon)\b/i.test(details);
+    const timed = !weekend && (kind === 'weather' || /\b(?:now|tonight|today|tomorrow|at \d|this evening|this morning|this afternoon)\b/i.test(details));
     const report = timed ? await this.current(city) : undefined;
     const slot = report?.hours.find(h => h.at <= moment.epoch && moment.epoch < h.at + hour);
     const fresh = slot && report && report.updated <= this.now() + 60000 && this.now() - report.updated <= 9 * hour;
@@ -156,7 +162,7 @@ export class CityForecast {
     const credit = 'GeoNames · https://www.geonames.org/' + city.id +
       (fresh ? '\nAdapted from MET Norway · updated ' + time.format(report.updated) + ' local time\nhttps://api.met.no/weatherapi/locationforecast/2.0/documentation' : '') +
       '\nCC BY 4.0 · https://creativecommons.org/licenses/by/4.0/';
-    return { turns, reply: [[label(city), sky].filter(Boolean).join(' · '), plan, credit].filter(Boolean).join('\n\n') };
+    return { turns, reply: [[label(city), weekend, sky].filter(Boolean).join(' · '), plan, credit].filter(Boolean).join('\n\n') };
   }
 
   async answer(question: string) {
