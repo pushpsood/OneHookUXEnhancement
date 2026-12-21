@@ -1,3 +1,4 @@
+import { archiveLegacy } from './closure.mjs';
 import { candidateStatus } from './candidate-proof.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import { acceptDiagnosis, resumeInterrupted } from './diagnosis.mjs';
@@ -501,6 +502,7 @@ app.storageQueue('processReview', {
       const keep = setInterval(() => lease.renewLease().catch(() => {}), 20000);
       try {
         const s = await read(client);
+        if (s?.adminClosure) return;
         if (event.kind === 'sweep' && !reviewDue(s)) return;
         if (
           event.kind === 'recheck' &&
@@ -582,6 +584,8 @@ app.storageQueue('processReview', {
             (await recoverRelease(cfg, s, permit, save))
           )
             await save();
+          if (event.kind==='reconcile' && permit?.remedy==='archive_legacy' && permit.cases?.[key]===s.board &&
+              await archiveLegacy(s,await readCase(c.ref),permit,{board:next=>board(c,next,async()=>{}),save})) return;
           const previouslyDone = s.done;
           if (s.done && watched(s)) {
             await board(c, s, save);

@@ -9,7 +9,7 @@ npm test
 node --check functions.mjs
 node --check services.mjs
 zip -qr "$dest" package.json package-lock.json host.json node_modules \
-  functions.mjs research.mjs experiments.mjs triage.mjs services.mjs feedback-merge.mjs candidate-proof.mjs worker-review.mjs lifecycle.mjs discussion.mjs exercise.mjs diagnosis.mjs revision.mjs investigation.mjs policy.mjs workflow.mjs board.mjs cases.mjs proposal.mjs engine.mjs repository.mjs api-replay.mjs replay-gate.mjs replay-plan.mjs
+  functions.mjs closure.mjs research.mjs experiments.mjs triage.mjs services.mjs feedback-merge.mjs candidate-proof.mjs worker-review.mjs lifecycle.mjs discussion.mjs exercise.mjs diagnosis.mjs revision.mjs investigation.mjs policy.mjs workflow.mjs board.mjs cases.mjs proposal.mjs engine.mjs repository.mjs api-replay.mjs replay-gate.mjs replay-plan.mjs
 zip -qj "$dest" ../../backend/src/feedback/reviewScope.json
 (cd ../../backend && zip -q "$dest" src/agent/{capabilities,conversation,specialists,followUp,discover}.ts src/knowledge/{dateIntent,outings,product}.ts)
 

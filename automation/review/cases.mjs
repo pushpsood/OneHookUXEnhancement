@@ -272,6 +272,7 @@ export function readReport(ref, data) {
 }
 
 export function title(c, s) {
+  if (s.adminClosure) return 'Administrative closure · '+s.adminClosure.reason;
   if (s.resolved) return 'Verified in gamma';
   if (s.last === 'paused' && s.investigation?.reason === 'evidence') return 'Synthetic investigation complete · original report open';
   if (s.last === 'checking revision') return 'Checking revised conversation before publication';
@@ -410,7 +411,7 @@ export function boardFields(c, s) {
       progress +
       '</p><p>' +
       (s.investigation ? summary(s).history.join(' · ') + '</p><p>' : '') +
-      (s.research ? researchHelp(s) : s.last === 'needs evidence' ? evidenceHelp[s.evidenceGap] : s.last === 'handoff'
+      (s.adminClosure ? 'Closed by an authorized operator. Excluded from automated fix metrics.' : s.research ? researchHelp(s) : s.last === 'needs evidence' ? evidenceHelp[s.evidenceGap] : s.last === 'handoff'
         ? 'Requires work outside Mr. OneHook. The agent cannot edit the affected systems.'
         : 'Use only synthetic data to reproduce. Human approval is mandatory before merge.') +
       '</p>',
