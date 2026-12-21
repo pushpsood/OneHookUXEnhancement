@@ -1,4 +1,4 @@
-import { investigate } from './research.mjs';
+import { assessProof, investigate } from './research.mjs';
 import { proved } from './candidate-proof.mjs';
 import { randomUUID } from 'node:crypto';
 import { Budget, pause, recover, resume, note } from './investigation.mjs';
@@ -35,7 +35,15 @@ export function links(s) {
     s.binding.pr && s.binding.branch && 'branch-' + s.binding.branch.slice(6),
     s.head && 'sha-' + s.head,
     s.merge && 'sha-' + s.merge,
-    ...[s.proofRun, s.validationRun, s.baselineJob?.run, s.replayJob?.run, s.research?.control?.run, s.research?.probe?.run, s.research?.verification?.run]
+    ...[
+      s.proofRun,
+      s.validationRun,
+      s.baselineJob?.run,
+      s.replayJob?.run,
+      s.research?.control?.run,
+      s.research?.probe?.run,
+      s.research?.verification?.run,
+    ]
       .filter(Boolean)
       .map((n) => 'run-' + n),
   ];
@@ -65,19 +73,38 @@ export function reopenEvidence(s, latest) {
 
 function gapFor(s) {
   const c = s.report;
-  if (s.plan || s.head || s.baselineJob || s.baseline || s.binding.pr || s.proposal || s.merge ||
-      s.resolved || s.related || s.needs?.length || c.connected || !c.diagnosis ||
-      c.scope !== 'Mr. OneHook' || !(c.action === 'fix' || c.replayOnly) ||
-      ['memory', 'files', 'commonGround'].includes(c.scenario)) return;
+  if (
+    s.plan ||
+    s.head ||
+    s.baselineJob ||
+    s.baseline ||
+    s.binding.pr ||
+    s.proposal ||
+    s.merge ||
+    s.resolved ||
+    s.related ||
+    s.needs?.length ||
+    c.connected ||
+    !c.diagnosis ||
+    c.scope !== 'Mr. OneHook' ||
+    !(c.action === 'fix' || c.replayOnly) ||
+    ['memory', 'files', 'commonGround'].includes(c.scenario)
+  )
+    return;
   return replayGap(c);
 }
 
 // An operator can refresh the explanation on an old, never-run case. Keep
 // the ledger, ignore superseded rows and never consume queued guidance.
 export function refreshEvidence(s, row) {
-  if (!s.finished || !['unconfirmed','paused'].includes(s.last) ||
-      (s.paused && s.investigation?.reason !== 'baseline') ||
-      row?.c?.key !== s.report.key || row.data.guidance) return false;
+  if (
+    !s.finished ||
+    !['unconfirmed', 'paused'].includes(s.last) ||
+    (s.paused && s.investigation?.reason !== 'baseline') ||
+    row?.c?.key !== s.report.key ||
+    row.data.guidance
+  )
+    return false;
   const gap = gapFor(s);
   if (!gap) return false;
   s.evidenceGap = gap;
@@ -87,30 +114,51 @@ export function refreshEvidence(s, row) {
 
 // Reopen once, with the lease held. Guidance never authorizes a write.
 // A second experiment on another release is allowed only for a proven miss.
-export async function revisit(s,row,io) {
-  const c=row?.c;
-  if(!s.finished || !c || c.key!==s.report.key || c.ref!==s.report.ref ||
-    c.action!==s.report.action || row.data.guidance || row.data.ticket?.helpful!==false ||
-    row.data.ticket?.scope!=='personal' || row.data.ticket?.status!=='open' ||
-    row.data.ticket?.engineering?.caseKey!==c.key || io.fixture ||
-    s.done || s.reverted || s.prepared || !gapFor(s))return false;
-  if(!s.research && s.last==='needs evidence' && !s.paused) {
-    s.report=c;
-    s.evidenceGap=gapFor(s);
-    if(!s.evidenceGap)return false;
+export async function revisit(s, row, io) {
+  const c = row?.c;
+  if (
+    !s.finished ||
+    !c ||
+    c.key !== s.report.key ||
+    c.ref !== s.report.ref ||
+    c.action !== s.report.action ||
+    row.data.guidance ||
+    row.data.ticket?.helpful !== false ||
+    row.data.ticket?.scope !== 'personal' ||
+    row.data.ticket?.status !== 'open' ||
+    row.data.ticket?.engineering?.caseKey !== c.key ||
+    io.fixture ||
+    s.done ||
+    s.reverted ||
+    s.prepared ||
+    !gapFor(s)
+  )
+    return false;
+  if (!s.research && s.last === 'needs evidence' && !s.paused) {
+    s.report = c;
+    s.evidenceGap = gapFor(s);
+    if (!s.evidenceGap) return false;
   } else {
-    const r=s.research;
-    if(s.last!=='paused'||!s.paused||s.investigation?.reason!=='evidence'||
-      r?.outcome!=='reproduced'||!r.probePassed||r.before||r.verification)return false;
-    const revision=await io.currentRevision();
-    if(revision===r.revision)return false;
-    r.before={revision:r.revision,run:r.probe.run,digest:r.probe.digest};
-    r.revision=revision;
+    const r = s.research;
+    if (
+      s.last !== 'paused' ||
+      !s.paused ||
+      s.investigation?.reason !== 'evidence' ||
+      r?.outcome !== 'reproduced' ||
+      !r.probePassed ||
+      r.before ||
+      r.verification
+    )
+      return false;
+    const revision = await io.currentRevision();
+    if (revision === r.revision) return false;
+    r.before = { revision: r.revision, run: r.probe.run, digest: r.probe.digest };
+    r.revision = revision;
     delete r.outcome;
-    s.paused=false;
+    s.paused = false;
   }
-  s.finished=false;
-  s.last='Investigating';
+  s.finished = false;
+  s.last = 'Investigating';
   return true;
 }
 
@@ -151,14 +199,18 @@ export async function advance(s, api) {
     const gap = s.evidenceGap || (!s.paused && !s.investigation && gapFor(s));
     if (gap && !s.paused) {
       s.evidenceGap = gap;
-      outcome = api.research && gapFor(s) && !['harness','timeline','history'].includes(gap)
-        ? await investigate(s,{...api.research(),valid:api.valid}) : 'needs evidence';
+      outcome =
+        api.research && gapFor(s) && !['harness', 'timeline', 'history'].includes(gap)
+          ? await investigate(s, { ...api.research(), valid: api.valid })
+          : 'needs evidence';
     } else if (!s.paused && c.action === 'investigate' && c.replayOnly && !s.needs?.length) {
       const io = api.evidence();
       const result = await io.baseline();
       if (result === null) outcome = 'reproducing in gamma';
-      else if (result) outcome = pause(s, 'confirmed');
-      else outcome = await recover(s, (await io.failureKind?.('baseline')) ?? 'baseline', io);
+      else if (result) {
+        if (api.research) await assessProof(s, { ...api.research(), valid: api.valid });
+        outcome = pause(s, 'confirmed');
+      } else outcome = await recover(s, (await io.failureKind?.('baseline')) ?? 'baseline', io);
     } else if (!s.paused && c.action === 'fix' && !s.needs?.length) {
       const parent = await api.related();
       if (parent) {
@@ -275,6 +327,9 @@ export async function advance(s, api) {
     return;
   }
   s.finished =
-    !!s.done || ['handoff', 'investigate', 'needs evidence', 'closed', 'unconfirmed', 'superseded', 'blocked'].includes(s.last);
+    !!s.done ||
+    ['handoff', 'investigate', 'needs evidence', 'closed', 'unconfirmed', 'superseded', 'blocked'].includes(
+      s.last,
+    );
   await api.save();
 }
