@@ -183,3 +183,18 @@ test('fixture wording cannot suppress member feedback',async()=>{
   await worker.deliver(events[0]!.job);
   assert.equal((await store.read(events[0]!.job.ref))?.data.ticket?.status,'open');
 });
+
+test('CI verifies the classifier once on a fixed example, with no rating text or engineering effects', async () => {
+  const calls: unknown[] = [];
+  const reviewer: Reviewer = {review:async sample=>{calls.push(sample);return 'useful';}};
+  const {inbox, store, keys, events, vote, time} = scenario(reviewer);
+  await inbox.submit('member', {...vote, helpful:true, detail:'private rating'});
+  const job=events[0]!.job;
+  const worker=new FeedbackWorker(store, keys, reviewer, {send:async()=>assert.fail('extra job')}, time,
+    'gamma',async()=>assert.fail('unexpected dispatch'),undefined,JSON.stringify({[job.ref.split('/')[1]!]:'ci'}));
+  await Promise.all([worker.deliver(job),worker.deliver(job)]);
+  await worker.deliver(job);
+  assert.equal(calls.length,1);
+  assert.doesNotMatch(JSON.stringify(calls),/private|personal/);
+  assert.equal((await store.read(job.ref))?.data.ticket?.status,'synthetic');
+});

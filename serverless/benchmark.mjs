@@ -1,3 +1,4 @@
+import { requireQaRegistration } from '../scripts/gamma-fixture.mjs';
 import { randomUUID } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -17,6 +18,7 @@ if (file) {
   const claims = JSON.parse(Buffer.from(fixture.token.split('.')[1],'base64url'));
   assert.ok(fixture.feedbackOnly && claims.iss.endsWith('/ap-south-1_7cHT1Kxr6') &&
     /^mr-onehook-qa-[a-f0-9]{26}$/.test(claims['cognito:username']));
+  requireQaRegistration(claims.sub);
   token=fixture.token;
 }
 const times = {};

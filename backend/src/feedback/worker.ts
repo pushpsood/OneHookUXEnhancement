@@ -65,7 +65,25 @@ export class FeedbackWorker {
       const saved = await this.store.write(path,
         { version: 1, helpful: event.helpful, ticket, delivery }, current.etag);
       if (!saved && (await this.store.read(path))?.etag === current.etag) throw Error('Fixture commit unavailable');
-      if (saved) console.info('Gamma test rating isolated', { fixture, revision: this.revision });
+      if (!saved) return;
+      console.info('Gamma test rating isolated', { fixture, revision: this.revision });
+      if (fixture === 'ci' && event.helpful && event.detail) {
+        // The release gate checks that this Function can actually classify.
+        // Only the winning commit runs it. Never send the submitted exchange
+        // or use the check's result to change a rating or start an investigation.
+        try {
+          await span('feedback.ci', () => this.reviewer.review({
+            scenario: 'checkIn', connected: false, helpful: true,
+            prompt: 'Weekly check-in',
+            answer: 'What moment together did you appreciate this week?',
+            detail: 'The question helped us start a conversation.',
+          }));
+        } catch (error) {
+          // The vote is already durable. A failed probe must fail the trace
+          // gate without causing retries of the original vote.
+          recordError(error);
+        }
+      }
       return;
     }
     const leased = { ...pending, due: now + (this.diagnosis ? 60000 : 30000), attempts: pending.attempts + 1 };
