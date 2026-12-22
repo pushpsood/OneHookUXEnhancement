@@ -89,11 +89,12 @@ resource "azurerm_storage_management_policy" "session_retention" {
     enabled = true
 
     filters {
-      prefix_match = [
+      # Gamma feedback has a separate lifecycle. A timer erases the encrypted
+      # copies only after the ticket, Board and any owned PR agree on closure.
+      prefix_match = concat([
         "${azurerm_storage_container.session_container.name}/sessions/",
         "${azurerm_storage_container.session_container.name}/memory/",
-        "${azurerm_storage_container.session_container.name}/feedback/",
-      ]
+      ], var.stage == "gamma" ? [] : ["${azurerm_storage_container.session_container.name}/feedback/"])
       blob_types = ["blockBlob"]
     }
 

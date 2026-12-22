@@ -135,3 +135,35 @@ test('shared caps survive retries, UTC day rollover and model changes', async ()
   assert.equal(JSON.parse(value).month.astra, 2);
   assert.equal(JSON.parse(value).day.calls, 1);
 });
+
+import { boards } from '../board.mjs';
+test('a closure before initial intake creates in the default state, transitions by revision and reads Done back', async () => {
+  const { s, row, io } = setup();
+  delete s.binding.pr;
+  Object.assign(row.c, {
+    scenario: 'general',
+    finding: 'confusing',
+    scope: 'Mr. OneHook',
+    repro: 'Test',
+    expected: 'Explain',
+  });
+  let item,
+    reads = 0;
+  const board = boards(async (path, method, ops) => {
+    if (path === 'wit/wiql') return { workItems: [] };
+    if (path === 'wit/workitems/$Issue') {
+      assert.ok(!ops.some((op) => op.path === '/fields/System.State'));
+      item = { id: 100, rev: 1, fields: Object.fromEntries(ops.map((op) => [op.path.slice(8), op.value])) };
+      return item;
+    }
+    assert.equal(path, 'wit/workitems/100');
+    if (method === 'PATCH') {
+      assert.equal(ops[0].value, 1);
+      item.fields['System.State'] = ops.find((op) => op.path === '/fields/System.State').value;
+    } else reads++;
+    return item;
+  });
+  await settle(s, row, { ...io, board: (next) => board(row.c, next, async () => {}) });
+  assert.equal(reads, 2);
+  assert.equal(item.fields['System.State'], 'Done');
+});
