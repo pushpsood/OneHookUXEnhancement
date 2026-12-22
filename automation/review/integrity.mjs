@@ -3,11 +3,13 @@ import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 
 const require = createRequire(import.meta.url);
-const { verifyEvidence, EvidenceIncident } = require(
+const { verifyEvidence, EvidenceIncident, legacyPraise } = require(
   existsSync(new URL('./integrity.cjs', import.meta.url))
     ? './integrity.cjs'
     : '../../backend/src/feedback/integrity.cjs',
 );
+
+export { legacyPraise };
 
 // This worker never gets the receipt key. Check the sealed bytes against the
 // digest recorded by the intake worker, including every legacy object.
@@ -33,14 +35,14 @@ export async function reportLoss(ref, row, code, send) {
     .digest('hex')
     .replace(/^(.{8})(.{4}).(.{3}).(.{3})(.{12}).*$/, '$1-$2-4$3-a$4-$5');
   if (!row?.etag) return send(operation);
-  if (row.data.incident?.notified) return;
+  if (row.data.incident?.notified || row.data.incident?.retryAt > Date.now()) return;
   const incident = row.data.incident ?? { code, at };
-  const write = (etag, notified) =>
+  const write = (etag, notified, retryAt = 0) =>
     row.blob.uploadData(
       Buffer.from(
         JSON.stringify({
           ...row.data,
-          incident: { ...incident, notified },
+          incident: { ...incident, notified, retryAt },
         }),
       ),
       {
@@ -49,19 +51,26 @@ export async function reportLoss(ref, row, code, send) {
           status: row.data.ticket?.status ?? 'pending',
           integrity: notified ? 'blocked' : 'notify',
           dispatch: 'complete',
-          due: '0',
+          due: String(retryAt),
         },
       },
     );
   // Block first, even when the mail provider or the network is down.
   const etag = row.data.incident ? row.etag : (await write(row.etag, false)).etag;
-  if (await send(operation)) await write(etag, true);
+  let next = 0;
+  if (
+    await send(operation, (at) => {
+      next = at;
+    })
+  )
+    await write(etag, true);
+  else if (next) await write(etag, false, next);
 }
 
 // Store delivery progress separately from evidence. A lost response retries
 // the same operation ID. A burst of workers can claim a single provider request
 // per minute. The intake sweep drives retries without poisoning review events.
-export async function incidentMail(slot, send, poll, now = Date.now()) {
+export async function incidentMail(slot, send, poll, now = Date.now(), defer = () => {}) {
   let current = {},
     etag;
   try {
@@ -72,7 +81,10 @@ export async function incidentMail(slot, send, poll, now = Date.now()) {
     if (e.statusCode !== 404) throw e;
   }
   if (current.complete) return true;
-  if (current.next > now) return false;
+  if (current.next > now) {
+    defer(current.next);
+    return false;
+  }
   async function save(value) {
     const result = await slot.uploadData(Buffer.from(JSON.stringify(value)), {
       conditions: etag ? { ifMatch: etag } : { ifNoneMatch: '*' },
@@ -80,6 +92,7 @@ export async function incidentMail(slot, send, poll, now = Date.now()) {
     etag = result.etag;
   }
   const claim = { accepted: current.accepted === true, next: now + 60000 };
+  defer(claim.next);
   try {
     await save(claim);
   } catch (e) {
@@ -90,9 +103,24 @@ export async function incidentMail(slot, send, poll, now = Date.now()) {
   try {
     status = await (claim.accepted ? poll() : send());
   } catch (error) {
-    if (claim.accepted && error.statusCode === 404) await save({ ...claim, accepted: false });
-    else if (!error.statusCode || [408, 429].includes(error.statusCode) || error.statusCode >= 500) {
-      console.warn('Gamma incident mail temporarily unavailable');
+    if (
+      (claim.accepted && error.statusCode === 404) ||
+      !error.statusCode ||
+      [408, 429].includes(error.statusCode) ||
+      error.statusCode >= 500
+    ) {
+      // One failed status check must never cause a second send. Share
+      // the retry time across both the delivery slot and affected ratings.
+      const failures = Math.min((current.failures ?? 0) + 1, 7);
+      const delay = Math.min(3600000, Math.max(60000 * 2 ** (failures - 1), error.retryAfterMs || 0));
+      const next = now + delay;
+      await save({ ...claim, failures, next });
+      defer(next);
+      console.warn('Gamma incident mail temporarily unavailable', {
+        operation: claim.accepted ? 'status' : 'send',
+        status: error.statusCode || 0,
+        delay,
+      });
     } else throw error;
     return false;
   }

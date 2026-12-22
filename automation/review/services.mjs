@@ -1,4 +1,4 @@
-import { requireEvidence, reportLoss, incidentMail } from './integrity.mjs';
+import { requireEvidence, reportLoss, incidentMail, legacyPraise } from './integrity.mjs';
 import { submitFeedbackMerge } from './feedback-merge.mjs';
 import {
   historicalProof,
@@ -91,6 +91,8 @@ async function request(url, token, method = 'GET', body, headers = {}) {
     const category = /^[a-zA-Z]{1,80}$/.test(detail?.typeKey ?? '') ? ' ' + detail.typeKey : '';
     const failure = Error(new URL(url).hostname + ' status ' + res.status + category);
     failure.statusCode = res.status;
+    const retryAfter = Number(res.headers.get('retry-after'));
+    if (Number.isFinite(retryAfter) && retryAfter > 0) failure.retryAfterMs = retryAfter * 1000;
     failure.operation = deniedOperation(url, method, detail);
     throw failure;
   }
@@ -192,7 +194,7 @@ export function ticket(b) {
   );
 }
 export const board = boards(ado);
-async function evidenceAlert(operation) {
+async function evidenceAlert(operation, defer) {
   const slot = state.getBlockBlobClient('maintenance/incident-mail/' + operation + '.json');
   const configForMail = async () => 'https://' + (await config()).endpoint;
   const scope = 'https://communication.azure.com/.default';
@@ -225,6 +227,8 @@ async function evidenceAlert(operation) {
       );
       return op.status;
     },
+    Date.now(),
+    defer,
   );
 }
 export async function readCase(ref, expectedOpen = false) {
@@ -253,6 +257,7 @@ export async function readCase(ref, expectedOpen = false) {
       ).toString(),
     reportIncident: (code) => reportLoss(ref, row, code, evidenceAlert),
   };
+  if (legacyPraise(data)) return { ...row, c: undefined };
   if (data.incident && !data.incident.notified) await row.reportIncident(data.incident.code);
   if (
     data.incident ||

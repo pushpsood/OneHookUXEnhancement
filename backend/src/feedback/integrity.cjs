@@ -48,4 +48,26 @@ async function verifyEvidence(data, load) {
   );
   return sealed || values[0];
 }
-module.exports = { verifyEvidence, EvidenceIncident };
+// A historical praise record is still a member rating. Do not drop a
+// linked case, suppress a new incident or infer praise from message text.
+function legacyPraise(data) {
+  const t = data.ticket,
+    e = t?.engineering;
+  return (
+    data.helpful === true &&
+    t?.helpful === true &&
+    t.finding === 'useful' &&
+    t.status === 'open' &&
+    (!e || e.action === 'praise') &&
+    !e?.caseKey &&
+    !e?.board &&
+    !e?.pr &&
+    !data.evidence &&
+    !data.pending &&
+    !data.closure &&
+    !data.guidance &&
+    !data.resolution &&
+    (!data.incident || (data.incident.notified === true && data.incident.channel === 'monitor'))
+  );
+}
+module.exports = { verifyEvidence, EvidenceIncident, legacyPraise };

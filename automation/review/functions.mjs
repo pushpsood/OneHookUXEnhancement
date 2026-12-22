@@ -442,6 +442,13 @@ app.storageQueue('processReview', {
   connection: 'Events',
   handler: async (event, context) => {
     try {
+      // Delivery of an evidence alert is never authority to start an investigation.
+      // Even a delayed event with a now-healthy record must stop here.
+      if (event.kind === 'evidenceIncident') {
+        if (!isRef(event.ref)) throw Error('Invalid ticket');
+        await readCase(event.ref);
+        return;
+      }
       const cfg = await config();
       if (!cfg.enable) throw Error('Disabled');
       if (event.kind === 'workerQuestion') {

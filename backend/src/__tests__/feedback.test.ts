@@ -129,11 +129,11 @@ test('mixed ownership, unclear feedback and safety concerns cannot authorize a c
   for (const [finding, components, action] of [
     ['wrong_intent', ['mr','ios'], 'handoff'], ['confusing', ['web'], 'handoff'],
     ['unsafe', ['mr'], 'investigate'], ['other', ['unknown'], 'investigate'],
-    ['lost_context', ['mr'], 'fix'], ['useful', ['mr'], 'praise'],
+    ['lost_context', ['mr'], 'fix'],
   ] as const) {
     const {inbox,vote,row} = fixture(new FeedbackAgent({ complete: async () =>
       JSON.stringify({finding,components,symptom:'follow_up'}) }));
-    await inbox.submit('a', { ...vote, helpful: finding === 'useful', detail: 'synthetic example' });
+    await inbox.submit('a', { ...vote, helpful: false, detail: 'synthetic example' });
     await inbox.drain();
     assert.equal(row().ticket.engineering.action, action);
   }

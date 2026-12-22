@@ -149,6 +149,7 @@ export function readReport(ref, data) {
     !Number.isFinite(Date.parse(t.at)) ||
     typeof t.helpful !== 'boolean' ||
     t.helpful !== data.helpful ||
+    (t.helpful && !t.engineering?.caseKey) ||
     t.finding === 'useful'
   )
     return;

@@ -28,8 +28,15 @@ interface Retention {
   previous?: string;
   fault?: boolean;
 }
+interface PositiveRating {
+  at: number;
+  explainUntil?: number;
+  extensionUsed?: boolean;
+  note?: string;
+}
 interface Record {
-  incident?: { code: string; at: string; notified?: boolean };
+  positive?: PositiveRating;
+  incident?: { code: string; at: string; notified?: boolean; retryAt?: number };
   evidence?: Retention;
   cleanupReady?: boolean;
   closure?: { id: string; reason: string; actor: string; at: string; request: string };
@@ -86,14 +93,15 @@ export class BlobInbox implements InboxStore {
         metadata: {
           ...(data.cleanupReady && data.evidence && { cleanup: 'pending' }),
           ...(data.incident && { integrity: data.incident.notified ? 'blocked' : 'notify' }),
-          due: String(data.pending?.due ?? 0),
+          due: String(data.incident?.retryAt ?? data.pending?.due ?? 0),
           dispatch:
+            data.positive ||
             data.ticket?.status === 'synthetic' ||
             data.ticket?.engineering?.action === 'praise' ||
             (!!data.ticket?.engineering?.caseKey && !data.closure && !data.guidance && !data.evidence?.fault)
               ? 'complete'
               : 'pending',
-          status: data.pending ? 'pending' : data.ticket!.status,
+          status: data.positive ? 'positive' : data.pending ? 'pending' : data.ticket!.status,
         },
       });
       return true;
@@ -154,7 +162,7 @@ export class BlobInbox implements InboxStore {
       !data.cleanupReady ||
       data.incident ||
       data.evidence?.fault ||
-      !['resolved', 'synthetic'].includes(data.ticket?.status ?? '')
+      (!data.positive && !['resolved', 'synthetic'].includes(data.ticket?.status ?? ''))
     )
       return;
     if (data.evidence) {
@@ -229,12 +237,14 @@ export class VoteLocked extends Error {
   }
 }
 function project(data: Record, now: number): ReplyRating {
-  const p = data.pending;
-  const hasDetail = data.ticket?.hasDetail ?? p?.hasDetail ?? false;
+  const p = data.positive ?? data.pending;
+  const hasDetail = data.positive
+    ? !!data.positive.note
+    : (data.ticket?.hasDetail ?? data.pending?.hasDetail ?? false);
   return {
     helpful: data.helpful,
     hasDetail,
-    ...(!hasDetail && p && !p.attempts && p.explainUntil && now < p.explainUntil
+    ...(!hasDetail && p && !data.pending?.attempts && p.explainUntil && now < p.explainUntil
       ? {
           explainUntil: new Date(p.explainUntil).toISOString(),
           ...(p.extensionUsed && { extensionUsed: true }),
@@ -333,6 +343,40 @@ export class FeedbackInbox implements FeedbackPort {
       try {
         const existing = await this.store.read(path);
         const now = this.now();
+        // Positive feedback completes in the request. Never persist the
+        // exchange or enqueue an investigation for it. Older, already pending
+        // votes use the worker's guarded transition below.
+        if (helpful && (!existing || existing.data.positive)) {
+          const prior = existing?.data;
+          const positive = prior?.positive;
+          if (!prior && (statusOnly || extend)) throw new VoteLocked('FEEDBACK_VOTE_REQUIRED');
+          if (prior && positive) {
+            const rating = project(prior, now);
+            if (statusOnly) return { reviewed: false, rating };
+            if (!extend && !detail) throw new VoteLocked('FEEDBACK_VOTE_LOCKED', rating);
+            if (positive.note) throw new VoteLocked('FEEDBACK_DETAIL_LOCKED', rating);
+            if (!rating.explainUntil) throw new VoteLocked('FEEDBACK_WINDOW_EXPIRED', rating);
+            if (extend) {
+              if (positive.extensionUsed) throw new VoteLocked('FEEDBACK_EXTENSION_USED', rating);
+              if (now < positive.at + explanationWindowMs - extensionThresholdMs)
+                throw new VoteLocked('FEEDBACK_EXTENSION_TOO_EARLY', rating);
+            }
+          }
+          const start = positive?.at ?? now;
+          const data: Record = {
+            version: 1,
+            helpful: true,
+            positive: event.detail
+              ? { at: start, note: this.receipts.seal('positive:' + path, { detail: event.detail }) }
+              : {
+                  at: start,
+                  explainUntil: start + explanationWindowMs + (extend ? typingExtensionMs : 0),
+                  ...(extend && { extensionUsed: true }),
+                },
+          };
+          if (!(await this.store.write(path, data, existing?.etag))) continue;
+          return { reviewed: false, rating: project(data, this.now()) };
+        }
         let evidence = event;
         if (!existing) {
           if (extend || statusOnly) throw new VoteLocked('FEEDBACK_VOTE_REQUIRED');

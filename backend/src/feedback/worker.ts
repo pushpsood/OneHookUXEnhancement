@@ -1,3 +1,4 @@
+import { legacyPraise } from './integrity.cjs';
 import type { DiagnosisAgent } from './diagnosis';
 import { stableReference } from '../plaintextChatSessionStore';
 import { recordError, span } from '../telemetry';
@@ -14,7 +15,7 @@ export class FeedbackWorker {
     private readonly queue: ReviewQueue,
     private readonly now: () => number = Date.now,
     private readonly revision = 'local',
-    private readonly dispatch?: (ref: string) => Promise<void>,
+    private readonly dispatch?: (ref: string, kind?: 'intake' | 'evidenceIncident') => Promise<void>,
     private readonly diagnosis?: DiagnosisAgent,
     private readonly fixtures?: string,
   ) {}
@@ -35,8 +36,10 @@ export class FeedbackWorker {
     const job = parseReview(raw);
     const path = job.ref;
     const current = await this.store.read(path);
+    if (current && legacyPraise(current.data)) return;
     if (current?.data.incident) {
-      if (!current.data.incident.notified) await this.dispatch?.(path);
+      if (!current.data.incident.notified && (current.data.incident.retryAt ?? 0) <= this.now())
+        await this.dispatch?.(path, 'evidenceIncident');
       return;
     }
     if (current?.data.ticket?.status === 'open' && (current.data.guidance || current.data.closure))
@@ -69,17 +72,32 @@ export class FeedbackWorker {
       return;
     }
     const event: Evidence = this.receipts.open(path, sealed);
+    // A pre-upgrade thumbs-up may still be in the queue. Authenticate it
+    // before releasing the exchange. Keep its original note and locked vote.
+    if (event.helpful) {
+      const saved = await this.store.write(
+        path,
+        {
+          version: 1,
+          helpful: true,
+          positive: {
+            at: pending.at,
+            ...(event.detail && { note: this.receipts.seal('positive:' + path, { detail: event.detail }) }),
+          },
+          evidence: current.data.evidence!,
+          cleanupReady: true,
+        },
+        current.etag,
+      );
+      if (!saved && (await this.store.read(path))?.etag === current.etag)
+        throw Error('Rating commit unavailable');
+      return;
+    }
     const fixture = this.fixture(path);
     if (fixture) {
       // Keep the immutable rating and restore state. Discard the sealed exchange
       // in the same conditional write, without inference or engineering events.
-      const ticket = report(
-        path.split('/').at(-1)!.slice(0, -5),
-        pending.at,
-        event,
-        event.helpful ? 'useful' : 'other',
-        false,
-      );
+      const ticket = report(path.split('/').at(-1)!.slice(0, -5), pending.at, event, 'other', false);
       ticket.status = 'synthetic';
       ticket.review = 'Gamma test';
       ticket.engineering.action = 'synthetic';
@@ -100,7 +118,7 @@ export class FeedbackWorker {
         throw Error('Fixture commit unavailable');
       if (!saved) return;
       console.info('Gamma test rating isolated', { fixture, revision: this.revision });
-      if (fixture === 'ci' && event.helpful && event.detail) {
+      if (fixture === 'ci' && event.detail) {
         // The release gate checks that this Function can actually classify.
         // Only the winning commit runs it. Never send the submitted exchange
         // or use the check's result to change a rating or start an investigation.
@@ -232,8 +250,10 @@ export class FeedbackWorker {
           const row = await this.store.read(path);
           if (!row) return;
           const current = row.data;
+          if (legacyPraise(current)) return;
           if (current.incident) {
-            if (!current.incident.notified) await this.dispatch?.(path);
+            if (!current.incident.notified && (current.incident.retryAt ?? 0) <= this.now())
+              await this.dispatch?.(path, 'evidenceIncident');
             return;
           }
           if (current.cleanupReady) {

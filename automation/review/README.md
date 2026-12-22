@@ -2,7 +2,7 @@
 
 [Shared developer queue](https://dev.azure.com/onehookclub/OneHook/_queries/query/0ec08d28-bd84-40c3-9f93-2ebee65dfee8/) · [OneHook Admin](https://admin.onehook.club/onehook/gamma/_feedback)
 
-The intake Function evaluates the rating and retains [encrypted evidence](../../docs/feedback-resolution.md) until synchronized closure. Its output is a finding, a list of affected components and a symptom selected from controlled vocabularies. The independent engineering Function receives an opaque record reference on Azure Queue Storage. A private Azure Boards issue tracks each actionable case. Readers, Contributors and OneHook Team can see the area without access to the Admin portal.
+A thumbs-up stays with the member rating and optional encrypted note. Only a thumbs-down enters review. The intake Function evaluates the negative rating and retains [encrypted evidence](../../docs/feedback-resolution.md) until synchronized closure. Its output is a finding, a list of affected components and a symptom selected from controlled vocabularies. The independent engineering Function receives an opaque record reference on Azure Queue Storage. A private Azure Boards issue tracks each actionable case. Readers, Contributors and OneHook Team can see the area without access to the Admin portal.
 
 ```mermaid
 flowchart TD
@@ -147,7 +147,7 @@ before submitting feedback. Missing or invalid registration leaves ordinary revi
 The intake worker respects the explanation deadline and receipt binding. It atomically
 replaces registered test evidence with a synthetic rating, preserving thumb restoration.
 QA ratings consume no model budget and generate no developer requests. A successful
-CI rating with a positive vote and an explanation triggers a single classifier health
+CI rating with a negative vote and an explanation triggers a single classifier health
 check on a fixed example. The release requires linked delivery, a successful Luna
 call and no ordinary review, diagnosis or engineering dispatch on the test traces.
 Use the isolated

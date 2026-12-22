@@ -318,3 +318,7 @@ test('an inconclusive diagnosis can collect synthetic evidence without authority
   assert.equal(s.resolved, undefined);
   assert.equal(reopenEvidence(s, c), false);
 });
+
+test('a thumbs-up cannot start a work item even with an unexpected historical classification',()=>{
+  assert.equal(readReport(ref,{...row,helpful:true,ticket:{...row.ticket,helpful:true}}),undefined);
+});

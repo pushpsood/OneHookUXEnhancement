@@ -164,7 +164,7 @@ test('Azurite: a lost exchange blocks Admin and redelivery, raises one private i
   } finally {await container.delete();}
 });
 
-test('Azurite: a pre-retention ticket without an engineering section is blocked and listed exactly once',async()=>{
+test('Azurite: a pre-retention negative ticket without an engineering section is blocked and listed exactly once',async()=>{
   const container=BlobServiceClient.fromConnectionString(process.env.AZURITE_CONNECTION_STRING!).getContainerClient('legacy'+Date.now());
   await container.create();
   try{
@@ -174,9 +174,9 @@ test('Azurite: a pre-retention ticket without an engineering section is blocked 
     const path='feedback/'+'a'.repeat(43)+'/'+'b'.repeat(43)+'.json';
     const blob=container.getBlockBlobClient(path);
     const ticket={id:'b'.repeat(43),at:new Date().toISOString(),status:'open',stage:'gamma',
-      source:'Mr OneHook',finding:'useful',helpful:true,scenario:'general',review:'triaged',priority:'low',
+      source:'Mr OneHook',finding:'confusing',helpful:false,scenario:'general',review:'triaged',priority:'low',
       scope:'personal',prompt:'',reproduce:'',hasDetail:false};
-    await blob.uploadData(Buffer.from(JSON.stringify({version:1,ticket,helpful:true})),{metadata:{status:'open'}});
+    await blob.uploadData(Buffer.from(JSON.stringify({version:1,ticket,helpful:false})),{metadata:{status:'open'}});
     const desk=new TicketDesk(container,db,keys,queue);
     const item=(await desk.review({},'tester')).tickets[0]!;
     assert.equal(item.evidenceState,'blocked');
@@ -185,5 +185,44 @@ test('Azurite: a pre-retention ticket without an engineering section is blocked 
     assert.equal((await db.read(path))!.data.incident?.code,'missing');
     await assert.rejects(desk.review({resolve:item.handle,reason:'acknowledged'},'tester'),/FEEDBACK_EVIDENCE_UNAVAILABLE/);
     assert.equal((await db.read(path))!.data.ticket?.status,'open');
+  }finally{await container.delete();}
+});
+
+test('Azurite: positive ratings survive reload and chat deletion without reaching Admin or review',async()=>{
+  const container=BlobServiceClient.fromConnectionString(process.env.AZURITE_CONNECTION_STRING!).getContainerClient('positive'+Date.now());
+  await container.create();
+  try{
+    const keys=await receiptKey(container);
+    const queue={send:async()=>assert.fail('unexpected queue delivery')};
+    const db=new BlobInbox(container,queue);
+    const inbox=new FeedbackInbox(db,keys,queue);
+    const sessions=new PlaintextChatSessionStore(container),subject=randomUUID(),exchangeId=randomUUID();
+    await sessions.appendExchange({subject,exchangeId,userMessage:'private question',assistantMessage:'private response',assistantMood:'Neutral',policy:{maxSessions:1,maxMessages:10,retentionDays:1}});
+    const session=(await sessions.get(subject,exchangeId))!;
+    const token=restoredFeedback(inbox,subject,false,session.messages,1);
+    const vote={...token,helpful:true,detail:'useful note'};
+    await inbox.record(subject,vote);
+    await sessions.delete(subject,exchangeId);
+    const restored=new FeedbackInbox(db,keys,queue);
+    const read=await restored.record(subject,{...token,helpful:true,statusOnly:true});
+    assert.deepEqual(read.rating,{helpful:true,hasDetail:true});
+    assert.equal(read.reviewed,false);
+    await assert.rejects(restored.record(subject,{...token,helpful:false}),{code:'FEEDBACK_VOTE_LOCKED'});
+    const worker=new FeedbackWorker(db,keys,{review:async()=>assert.fail('inference')},queue);
+    await worker.recover();
+    const desk=new TicketDesk(container,db,keys,queue);
+    assert.equal((await desk.review({},'tester')).tickets.length,0);
+    const rows=[];
+    for await(const item of container.listBlobsFlat({prefix:'feedback/',includeMetadata:true})){
+      rows.push(item);
+      const row=(await db.read(item.name))!;
+      assert.equal(item.metadata?.status,'positive');
+      assert.equal(item.metadata?.dispatch,'complete');
+      assert.equal(row.data.ticket,undefined);
+      assert.equal(row.data.pending,undefined);
+      assert.equal(row.data.evidence,undefined);
+      assert.doesNotMatch(JSON.stringify(row),/useful note|private question|private response/);
+    }
+    assert.equal(rows.length,1);
   }finally{await container.delete();}
 });
