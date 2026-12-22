@@ -77,11 +77,11 @@ export interface ChatAttachmentRef {
   source: AttachmentSource;
 }
 
-/**
- * Server-owned, optional, short-lived presentation hints. Replies are suggestions,
- * never auto-executed. Only a single-use code can confirm a Discover write.
- */
+/** Server-owned short-lived presentation hints. Send suggested replies only after a member selects one. */
 export interface ChatNextStep {
+  /** Live response only. Never restored from saved sessions. */
+  profiles?: ChatRecommendation[];
+  viewPass?: string;
   kind: string;
   expiresAt: string;
   topics?: string[];
@@ -90,6 +90,15 @@ export interface ChatNextStep {
   browseOnly?: boolean;
   code?: string;
   replies?: string[];
+}
+
+/** A profile selected by Matching for a live personal chat. Treat the receipt as opaque. */
+export interface ChatRecommendation {
+  userId: string;
+  displayName: string;
+  reason: string;
+  difference?: string;
+  receipt: string;
 }
 
 export interface ChatSessionDetail {
@@ -271,6 +280,12 @@ export interface FeedbackInvestigation {
 }
 
 export interface FeedbackTicket {
+  closing?: boolean;
+  evidenceState?: string;
+  board?: number;
+  pullRequest?: number;
+  build?: number;
+  monitoringUntil?: string;
   investigation?: FeedbackInvestigation;
   id: string;
   at: string;
@@ -460,6 +475,8 @@ export interface ProSubscription {
 export type ProSubscriptionStatus = "PENDING" | "SCHEDULED" | "ACTIVE" | "GRACE" | "ENDED";
 
 export interface ProductConnectionChatRequestContent {
+  /** Optional card interactions from this personal chat. Opaque receipt followed by .open, .dwell or .skip. */
+  recommendationEvents?: string[];
   /**
    * Up to `CONTEXT_MAX_INPUT_CHARACTERS` (default 4000) characters; trimmed. Must not be blank unless
    * `attachmentIds` is present: files sent without text become the turn "Please look at the attached
@@ -568,6 +585,7 @@ export interface ReviewChatFeedbackRequestContent {
   focus?: string;
   expectation?: string;
   resolve?: string;
+  reason?: string;
 }
 
 export interface ReviewChatFeedbackResponseContent {

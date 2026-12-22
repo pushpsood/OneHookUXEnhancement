@@ -22,7 +22,7 @@ import {
   mergedTree,
   ownedBranch,
 } from './lifecycle.mjs';
-import { controls, classify, summary } from './investigation.mjs';
+import { controls, classify, summary, reserveCapacity } from './investigation.mjs';
 import { createHash } from 'node:crypto';
 import { ManagedIdentityCredential } from '@azure/identity';
 import { BlockBlobClient, ContainerClient } from '@azure/storage-blob';
@@ -97,7 +97,10 @@ async function request(url, token, method = 'GET', body, headers = {}) {
 async function azure(url, scope, ...args) {
   return request(url, (await identity.getToken(scope)).token, ...args);
 }
-export const modelRequest = azure;
+export async function modelRequest(url, scope, method, body) {
+  await reserveCapacity(state.getBlockBlobClient('maintenance/model-reservations.json'), body);
+  return azure(url, scope, method, body);
+}
 const kv = (path, ...args) =>
   azure(vault + path + '?api-version=7.4', 'https://vault.azure.net/.default', ...args);
 export async function config() {
@@ -202,6 +205,30 @@ export async function readCase(ref) {
   return { blob, data, c, etag: response.etag };
 }
 
+export async function closureGithub(cfg, s) {
+  if (!cfg.enable || s.binding.bot !== cfg.binding.bot || s.binding.repo !== cfg.binding.repo)
+    throw Error('Binding mismatch');
+  return github(cfg, 'pull_requests');
+}
+
+export async function finalizeProof(s) {
+  const row = await readCase(s.report.ref);
+  if (!row?.data.evidence || row.data.cleanupReady || row.data.closure || row.data.evidence.fault) return;
+  const item = await ado('wit/workitems/' + s.board);
+  if (
+    row.data.ticket?.status !== 'resolved' ||
+    row.data.resolution?.operation !== s.binding.operation ||
+    item.fields['System.State'] !== 'Done' ||
+    item.fields['System.AreaPath'] !== 'OneHook\\Mr OneHook Feedback' ||
+    !item.fields['System.Title'].includes('MR-' + s.report.key.slice(0, 20))
+  )
+    throw Error('Closure verification pending');
+  await row.blob.uploadData(Buffer.from(JSON.stringify({ ...row.data, cleanupReady: true })), {
+    conditions: { ifMatch: row.etag },
+    metadata: { status: 'resolved', dispatch: 'complete', due: '0', cleanup: 'pending' },
+  });
+}
+
 export async function update(c, s, proof) {
   if (proof && (!validProof(s, proof) || !(await current(proof.revision)))) return false;
   const row = await readCase(c.ref);
@@ -211,6 +238,7 @@ export async function update(c, s, proof) {
       row.data.resolution.revision === proof.revision &&
       row.data.resolution.replay?.digest === proof.replay.digest
     );
+  if (row?.data.closure || row?.data.evidence?.fault) throw Error('Case changed');
   if (!row?.c || row.c.key !== c.key || !row.etag) return false;
   // An admin submitted guidance after this delivery took its snapshot.
   if (row.data.guidance?.cycle >= (s.investigation?.cycle ?? 1)) throw Error('Guidance changed');
@@ -369,7 +397,7 @@ export async function sendIntervention(cfg, s, save, send = azure) {
 }
 
 export function replayIO(save, s) {
-  const meter = s && controls(s, save, azure);
+  const meter = s && controls(s, save, modelRequest);
   return {
     pins,
     save,
@@ -453,7 +481,7 @@ async function failureKind(s, failed) {
 export function research(s, save) {
   return {
     ...replayIO(save, s),
-    azure: controls(s, save, azure).azure,
+    azure: controls(s, save, modelRequest).azure,
     async satisfied(build, name) {
       const path = 'build/builds/' + build.id;
       const { records } = await ado(path + '/timeline');
@@ -477,17 +505,20 @@ export function evidence(s, save) {
   return {
     save,
     baseline: () => before(s, replayIO(save, s)),
-    classify: (reason) => classify(s, reason, controls(s, save, azure).azure),
+    classify: (reason) => classify(s, reason, controls(s, save, modelRequest).azure),
     failureKind: (failed) => failureKind(s, failed),
   };
 }
 
 export async function adapters(cfg, s, save) {
-  const meter = controls(s, save, azure);
+  const meter = controls(s, save, modelRequest);
   const binding = s.binding;
   const c = s.report;
 
-  const live = async () => (await readCase(c.ref))?.c?.key === c.key;
+  const live = async () => {
+    const row = await readCase(c.ref);
+    return row?.c?.key === c.key && !row.data.closure && !row.data.evidence?.fault;
+  };
   if (
     binding.repo !== cfg.binding.repo ||
     binding.bot !== cfg.binding.bot ||

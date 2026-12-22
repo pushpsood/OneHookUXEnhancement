@@ -608,7 +608,7 @@ List open gamma tickets. Supply an opaque revision handle to resolve one. Config
 - **HTTP:** `POST /api/admin/mr-onehook/feedback` · **Auth:** `cognito` · **Success:** `200`
 - **Command:** `ReviewChatFeedbackCommand`
 - **Aggregated method:** `client.reviewChatFeedback(args, options?)`
-- **Input:** `ReviewChatFeedbackCommandInput` (`ReviewChatFeedbackRequest`) — optional `cursor`, `resolve`, `resume`, `focus`, `expectation`
+- **Input:** `ReviewChatFeedbackCommandInput` (`ReviewChatFeedbackRequest`) — optional `cursor`, `resolve`, `reason`, `resume`, `focus`, `expectation`
 - **Output:** `ReviewChatFeedbackCommandOutput` (`ReviewChatFeedbackResponse` & `__MetadataBearer`) — `tickets`, optional `cursor`
 - **Errors:** `BadRequestError` (`400`), `UnauthorizedError` (`401`), `ForbiddenError` (`403`), `NotFoundError` (`404`), `ConflictError` (`409`), `PayloadTooLargeError` (`413`), `InternalServerError` (`500`), `ServiceUnavailableError` (`503`)
 
@@ -616,7 +616,7 @@ List open gamma tickets. Supply an opaque revision handle to resolve one. Config
 
 ### `SubmitChatFeedback`
 
-The first choice is final. A member may add one explanation to that choice before the server deadline, five minutes after the first vote. When the editor is active with a recent nonblank edit in the final ten seconds, send the same vote with `extend: true` and omit `detail`. The server accepts this only in the last 30 seconds and adds exactly two minutes to the original deadline once. Use the returned `explainUntil` and `extensionUsed` across devices. Never send drafts. Review waits for the explanation or deadline. HTTP 409 returns `FEEDBACK_VOTE_LOCKED` for any second vote, `FEEDBACK_DETAIL_LOCKED` for an existing note, `FEEDBACK_WINDOW_EXPIRED` at or beyond the deadline, `FEEDBACK_EXTENSION_TOO_EARLY` or `FEEDBACK_EXTENSION_USED` for a refused extension, and `FEEDBACK_VOTE_REQUIRED` for a missing vote. Read the current rating from this error or request it with the original choice and `statusOnly: true` without sending a note or extension. Hide editing at expiry even if a request is pending. Restore the saved selection from `rating` on the assistant turn. Show the retention notice before rating. A rated excerpt survives chat deletion until review. Never log the token or note.
+The first choice is final. A member may add one explanation to that choice before the server deadline, five minutes after the first vote. When the editor is active with a recent nonblank edit in the final ten seconds, send the same vote with `extend: true` and omit `detail`. The server accepts this only in the last 30 seconds and adds exactly two minutes to the original deadline once. Use the returned `explainUntil` and `extensionUsed` across devices. Never send drafts. Review waits for the explanation or deadline. HTTP 409 returns `FEEDBACK_VOTE_LOCKED` for any second vote, `FEEDBACK_DETAIL_LOCKED` for an existing note, `FEEDBACK_WINDOW_EXPIRED` at or beyond the deadline, `FEEDBACK_EXTENSION_TOO_EARLY` or `FEEDBACK_EXTENSION_USED` for a refused extension, and `FEEDBACK_VOTE_REQUIRED` for a missing vote. Read the current rating from this error or request it with the original choice and `statusOnly: true` without sending a note or extension. Hide editing at expiry even if a request is pending. Restore the saved selection from `rating` on the assistant turn. Show the retention notice before rating. A rated excerpt survives chat deletion until the ticket is closed. Never log the token or note.
 
 - **HTTP:** `POST /api/member/product-connection-chat/feedback` · **Auth:** `cognito` · **Success:** `200`
 - **Command:** `SubmitChatFeedbackCommand`
@@ -888,10 +888,22 @@ Empty response object `{}` returned on `204 No Content`.
 |---|---|---|---|
 | `sessionId` | `string` | Yes | UUID of the saved chat session. |
 
+#### `ChatRecommendation`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `userId` | `string` | Yes | Target of a read-only matching profile preview. |
+| `displayName` | `string` | Yes | Name supplied by Matching. |
+| `reason` | `string` | Yes | Grounded reason for this suggestion. |
+| `difference` | `string` | No | Preferences this profile may fall outside. |
+| `receipt` | `string` | Yes | Opaque reference for this card's interactions. |
+
 #### `ChatNextStep`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `profiles` | `ChatRecommendation[]` | No | At most five ephemeral cards. Show only in the current chat. |
+| `viewPass` | `string` | No | Viewer-bound pass for opening a card before expiry. Never persist or log. |
 | `kind` | `string` | Yes | Current task, e.g. discover, refine or checkIn. |
 | `expiresAt` | `string` | Yes | ISO-8601 deadline. |
 | `topics` | `string[]` | No | Member-reviewed interests. |
@@ -1009,7 +1021,8 @@ Empty response object `{}` returned on `204 No Content`.
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `cursor` | `string` | No | Continue a listing. |
-| `resolve` | `string` | No | Current ticket handle to acknowledge. |
+| `resolve` | `string` | No | Current ticket handle for a manual closure request. |
+| `reason` | `string` | No | Required with resolve. Use verified_manually, duplicate, expected_behavior, withdrawn or acknowledged for praise. |
 | `resume` | `string` | No | Current handle for a paused investigation. |
 | `focus` | `string` | No | Required investigation area with resume. |
 | `expectation` | `string` | No | Required behavioral check with resume. |
@@ -1039,6 +1052,12 @@ Empty response object `{}` returned on `204 No Content`.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `closing` | `boolean` | No | Waiting for engineering synchronization. |
+| `evidenceState` | `string` | No | Retained, repairing or legacy. |
+| `board` | `number` | No | Azure Boards work item number. |
+| `pullRequest` | `number` | No | Linked pull request number. |
+| `build` | `number` | No | Gamma verification run. |
+| `monitoringUntil` | `string` | No | UTC reassessment deadline for a probable resolution. |
 | `investigation` | `FeedbackInvestigation` | No | Current gamma investigation. |
 | `id` | `string` | Yes | Opaque ticket ID |
 | `at` | `string` | Yes | UTC event time |
@@ -1127,6 +1146,7 @@ The optional boolean `extensionUsed` indicates that the original deadline was ex
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `recommendationEvents` | `string[]` | No | Up to 15 card receipts suffixed with .open, .dwell or .skip on the next personal turn. |
 | `idempotencyKey` | `string` | No | UUID sent as `Idempotency-Key` header; becomes `requestId` so retries store once. |
 | `message` | `string` | Yes | Up to `CONTEXT_MAX_INPUT_CHARACTERS` (default 4000) characters; may be `""` only when `attachmentIds` is non-empty. |
 | `matchId` | `string` | No | Match ID (1 to 256 chars) for connection chat; omit for product chat. |

@@ -122,11 +122,19 @@ test('legacy recovery is current, one-shot and excludes fixtures, guidance and s
   assert.equal(jobs[1].templateParameters.script, jobs[2].templateParameters.script);
   assert.equal(jobs[2].templateParameters.mode, 'verify');
   assert.equal(summary(s).runs, 3);
-  assert.equal(summary(s).calls, 3);
+  assert.equal(summary(s).calls, 4);
+  assert.equal(s.last, 'monitoring');
   assert.equal(s.research.assessment.module, 'conversation');
   assert.equal(s.research.assessment.check, 'clarify');
   assert.equal(s.resolved, undefined);
   assert.equal(await revisit(s, row, io), false);
+  await advance(s, api);
+  assert.equal(s.last, 'monitoring');
+  s.monitor.until = Date.now() - 1;
+  await advance(s, api);
+  assert.equal(s.last, 'paused');
+  assert.equal(s.investigation.reason, 'review_due');
+  assert.equal(s.resolved, undefined);
 });
 test('failed control, invalid completion and exhausted budget never spend on a candidate', async () => {
   const { s, api, jobs } = fixture();

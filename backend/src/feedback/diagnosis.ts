@@ -65,7 +65,7 @@ export class DiagnosisAgent {
     const diagnose = async (focus: Focus, useDeep: boolean, first?: Diagnosis) => {
       const files = scopes[focus];
       const sources = Object.fromEntries(await Promise.all(files.map(async name => [name, await this.read(name)])));
-      // No durable copy of the exchange. Escalation receives only the bounded
+      // The model has no storage access. Escalation receives only the bounded
       // receipt, selected shipped handlers, and the validated first pass.
       const payload = JSON.stringify({ exchange: input, finding: assessment.finding, symptom: assessment.symptom, expected, sources, first });
       if (Buffer.byteLength(payload) > 128_000) throw Error('Diagnosis scope too large');

@@ -45,9 +45,12 @@ export async function saveTurn(
     ...(input.sessionId ? { sessionId: input.sessionId } : {}),
     exchangeId: requestId,
     userMessage: input.message,
-    assistantMessage: result.reply,
+    assistantMessage: nextStep?.kind === 'matches' && nextStep.profiles?.length
+      ? 'Those profile previews were temporary. Ask me for fresh matches.' : result.reply,
     assistantMood: result.mood,
-    ...(nextStep && { nextStep }),
+    // Profile cards and bearer passes are live-only. Keep the conversational act on replay.
+    ...(nextStep && { nextStep: nextStep.kind === 'matches'
+      ? { kind: nextStep.kind, expiresAt: nextStep.expiresAt } : nextStep }),
     ...(userAttachments.length > 0 ? { userAttachments } : {}),
     policy: sessionPolicy!,
   });

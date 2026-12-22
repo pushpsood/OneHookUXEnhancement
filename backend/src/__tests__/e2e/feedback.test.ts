@@ -53,6 +53,7 @@ test('Azurite: a vote survives deletion and a fresh chat, two restarted workers 
   assert.equal(count, 1);
   const rows = [];
   for await (const blob of container.listBlobsFlat({ prefix: 'feedback/' })) {
+    if (!blob.name.endsWith('.json')) continue;
     rows.push((await new BlobInbox(container).read(blob.name))!.data);
   }
   assert.equal(rows.length, 1);
@@ -67,9 +68,15 @@ test('Azurite: a vote survives deletion and a fresh chat, two restarted workers 
   const resolve = open.tickets[0]!.handle;
   assert.doesNotMatch(JSON.stringify(open), /synthetic review|Find me a match|sealed|fingerprint/);
   await assert.rejects(desk.review({ resolve: 'fabricated' }, 'test-admin'));
-  await desk.review({ resolve }, 'test-admin');
-  assert.equal((await desk.review({}, 'test-admin')).tickets.length, 0);
-  await assert.rejects(desk.review({ resolve }, 'test-admin'));
+  await assert.rejects(desk.review({resolve},'test-admin'));
+  const command={resolve,reason:'verified_manually'};
+  await desk.review(command, 'test-admin');
+  await desk.review(command, 'test-admin');
+  const waiting=(await desk.review({}, 'test-admin')).tickets[0]!;
+  assert.equal(waiting.closing,true);
+  assert.equal(waiting.evidenceState,'retained');
+  await assert.rejects(desk.review({...command,reason:'duplicate'},'test-admin'));
+  await assert.rejects(desk.review({...command,resolve:waiting.handle},'another-admin'));
   await sessionStore.eraseUser(subject);
   for await (const _ of container.listBlobsFlat({ prefix: 'feedback/' })) assert.fail('retained after account erasure');
 });

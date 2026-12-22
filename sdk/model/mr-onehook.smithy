@@ -108,6 +108,7 @@ structure ReviewChatFeedbackRequest {
         focus: String
         expectation: String
         resolve: String
+        reason: String
 }
 
 structure ReviewChatFeedbackResponse {
@@ -142,6 +143,12 @@ structure FeedbackInvestigation {
 list InvestigationEntries { member: String }
 
 structure FeedbackTicket {
+    closing: Boolean
+    evidenceState: String
+    board: Integer
+    pullRequest: Integer
+    build: Integer
+    monitoringUntil: String
     investigation: FeedbackInvestigation
     @required
     id: String,
@@ -170,7 +177,7 @@ structure FeedbackTicket {
 }
 
 /// Rate once. Repeat writes are rejected. There are five minutes for one explanation, plus two minutes once for active typing.
-/// A rated excerpt can survive chat deletion until review. Never send files or message certificates.
+/// A rated excerpt can survive chat deletion until the ticket is closed. Never send files or message certificates.
 @http(method: "POST", uri: "/api/member/product-connection-chat/feedback")
 operation SubmitChatFeedback {
     input: SubmitChatFeedbackRequest,
@@ -424,6 +431,10 @@ enum Mood {
 }
 
 structure ProductConnectionChatRequest {
+    /// Optional card interactions from this personal chat. Opaque receipt followed by .open, .dwell or .skip.
+    @length(max: 15)
+    recommendationEvents: StringList,
+
     /// A UUID makes the turn idempotent: it becomes the `requestId`, and a repeated turn is stored once.
     /// Anything else is ignored and a new id is minted.
     @httpHeader("Idempotency-Key")
@@ -533,9 +544,29 @@ structure SessionOptions {
     replaceLeastRecent: Boolean
 }
 
-/// Server-owned, optional, short-lived presentation hints. Replies are suggestions,
-/// never auto-executed. Only a single-use code can confirm a Discover write.
+/// A profile selected by Matching for a live personal chat. Treat the receipt as opaque.
+structure ChatRecommendation {
+    @required
+    userId: String
+    @required
+    displayName: String
+    @required
+    reason: String
+    difference: String
+    @required
+    receipt: String
+}
+
+@length(max: 5)
+list ChatRecommendations {
+    member: ChatRecommendation
+}
+
+/// Server-owned short-lived presentation hints. Send suggested replies only after a member selects one.
 structure ChatNextStep {
+    /// Live response only. Never restored from saved sessions.
+    profiles: ChatRecommendations,
+    viewPass: String,
     @required
     kind: String,
     @required

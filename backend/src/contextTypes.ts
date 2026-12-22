@@ -57,6 +57,7 @@ export interface ContextualChatInput {
   sessionId?: string;
   /** Attachment ids (UUIDs) to read for this turn, at most 3, without duplicates. */
   attachmentIds: string[];
+  recommendationEvents?: string[];
   /**
    * Chat certificates (1 to 3, not verified yet) that bind this turn's match-chat files to their messages.
    * Their items bind files only and never become excerpts.
@@ -277,7 +278,13 @@ export function parseContextualChatInput(
   const message = typedMessage || ATTACHMENTS_ONLY_MESSAGE;
   const persistSession = sessionOptions.persist === true || typeof sessionOptions.sessionId === 'string';
 
+  const events = value.recommendationEvents;
+  if (events !== undefined && (matchId || contextRequestId || attachmentIds.length || !Array.isArray(events)
+    || events.length > 15 || events.some(e => typeof e !== 'string' || !/^[a-f0-9-]{36}\.(open|dwell|skip)$/.test(e)))) {
+    throw new Error('Invalid recommendation events');
+  }
   return {
+    ...(events && { recommendationEvents: [...new Set(events)] }),
     ...(matchId ? { matchId } : {}),
     message,
     includeProfile,

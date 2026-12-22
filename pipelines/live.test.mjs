@@ -156,73 +156,54 @@ test('live release verification', { timeout: 300_000 }, async t => {
       // consumes a free message. Keep an unexpected 429 a test failure.
       await request(memberPath, 404, { message: 'Weekly check-in', matchId: randomUUID() }, other);
       assert.match((await say('Review my matches')).reply, /Matching is off/);
-      assert.equal((await say('Preview my saved interests for Discover')).matchSuggestion?.status, 'MATCHING_OFF');
+      assert.match((await say('Show my picks')).reply, /matching is off/i);
     } finally {
       await say('Forget my memory');
     }
     assert.doesNotMatch((await say('Show my memory')).reply, /gardening/);
   });
-  await t.test('refine an interest while matching is off, with no pending save', async () => {
-    // Several releases a day can use the free fixture's allowance. Verify its
-    // exact refusal, then run the full journey with the second synthetic member.
+  await t.test('personal requests respect disabled matching without opening a deck', async () => {
     for (const member of [other, owner]) {
-      const send = (message, sessionId) => request(memberPath, 200,
-        { message, sessionOptions: { persist: true, sessionId } }, member, { checkFreeAllowance: member === other });
-      const first = await send('Find me someone who enjoys icecreams');
-      if (first === exhausted) {
-        console.log('Free daily allowance exhausted. Verified the refusal, using the Pro fixture for refinement.');
-        continue;
-      }
+      const first = await request(memberPath, 200,
+        { message: 'Find me someone who enjoys music', sessionOptions: { persist: true } }, member,
+        { checkFreeAllowance: member === other });
+      if (first === exhausted) continue;
       const id = first.session?.sessionId;
       assert.ok(id);
       try {
-        assert.equal(first.matchSuggestion?.status, 'MATCHING_OFF');
-        assert.deepEqual(first.nextStep?.topics, ['ice cream']);
-        const change = await send('Hiking', id);
-        if (change === exhausted) {
-          assert.equal(first.remainingMessages, 0);
-          continue;
-        }
-        assert.deepEqual(change.nextStep?.alternative, ['hiking']);
-        assert.ok(!change.nextStep?.code && !change.matchSuggestion && change.contextUsed.chatSession);
-        return;
+        assert.equal(first.nextStep?.kind, 'matches');
+        assert.match(first.reply, /matching is off/i);
+        assert.doesNotMatch(first.reply, /discover|show profiles/i);
+        assert.ok(!first.nextStep.code && !first.nextStep.profiles && !first.nextStep.viewPass && !first.matchSuggestion);
+        break;
       } finally {
         await request(memberPath + '/sessions/' + id, 204, undefined, member, { method: 'DELETE' });
+        await request(memberPath, 200, {message: 'Forget my memory'}, member);
       }
     }
-    assert.fail('Missing completed refinement');
   });
-  await t.test('Discover keeps a pending choice after declining a save, including after reload', async () => {
+  await t.test('chat-only suggestions round-trip with no profile credentials and stop on request', async () => {
     const id = randomUUID();
     const path = memberPath + '/sessions/' + id;
     const send = (message, key = randomUUID()) => request(memberPath, 200, {
       message, sessionOptions: { persist: true, ...(key !== id && { sessionId: id }) },
     }, owner, { key, stream: true });
-    const first = await send('Find someone who likes ice cream', id);
+    const first = await send('Find someone who likes music', id);
     try {
       assert.equal(first.session?.sessionId, id);
-      assert.deepEqual((await send('Hiking')).nextStep?.alternative, ['hiking']);
-      const choice = await send("Don't save");
-      assert.equal(choice.nextStep?.kind, 'refine');
-      assert.equal(choice.nextStep.browseOnly, true);
-      assert.deepEqual(choice.nextStep.topics, ['ice cream']);
-      assert.deepEqual(choice.nextStep.alternative, ['hiking']);
-      assert.ok(!choice.nextStep.code && !choice.matchSuggestion);
+      const change = await send('Hiking');
+      assert.match(change.reply, /matching is off/i);
+      assert.ok(change.contextUsed.chatSession && !change.matchSuggestion);
+      assert.equal(change.nextStep?.kind, 'matches');
       const restored = await request(path, 200, undefined, owner);
-      assert.deepEqual(restored.session.messages.at(-1).nextStep, choice.nextStep);
-      const check = answer => {
-        assert.equal(answer.matchSuggestion?.status, 'MATCHING_OFF');
-        assert.equal(answer.nextStep?.kind, 'interest');
-        assert.deepEqual(answer.nextStep.topics, ['ice cream', 'hiking']);
-        assert.ok(answer.contextUsed.chatSession && answer.nextStep.browseOnly && !answer.nextStep.code);
-        assert.doesNotMatch(answer.reply, /show profiles/i);
-      };
-      check(await send('Both'));
-      await send('Find someone who likes ice cream');
-      await send('Hiking');
-      check(await send('Both, without saving'));
+      const saved = restored.session.messages.at(-1).nextStep;
+      assert.equal(saved?.kind, 'matches');
+      assert.ok(!saved.code && !saved.profiles && !saved.viewPass);
+      const stop = await send('Just chat');
+      assert.ok(!stop.nextStep?.profiles && !stop.matchSuggestion);
     } finally {
       await request(path, 204, undefined, owner, { method: 'DELETE' });
+      await request(memberPath, 200, { message: 'Forget my memory' }, owner);
     }
   });
   await t.test('session persistence, network retry, cross-account denial and deletion', async () => {

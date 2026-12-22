@@ -27,7 +27,9 @@ import { type Claim, TurnConflict, type TurnJournal } from './turnJournal';
 import { Refusal, turnContext, type AttachmentServices } from './turnContext';
 import { saveTurn } from './turnStorage';
 
+import type { RecommendationPlanner } from './recommendations';
 export interface TurnServices {
+  recommendations?: RecommendationPlanner;
   feedback?: FeedbackPort;
   chatQuota?: ChatQuota;
   dataClient: Pick<OneHookDataClient, 'getAiVisibleMatch'>;
@@ -124,7 +126,8 @@ export async function runTurn(
       throw new TurnConflict('TURN_ALREADY_COMPLETED');
     }
     const { attachments, excerpts, promptAttachments, verifiedMessageCount } = await span('member.context', () => turnContext(subject, input, match, config, services));
-    const command = decision(input);
+    const legacyDecision = decision(input);
+    const command = services.recommendations ? undefined : legacyDecision;
     if ((input.contextRequestId || command) && !services.actions) throw new Refusal(503, 'ACTIONS_NOT_CONFIGURED');
     if (input.contextRequestId && !match?.messageHistoryAllowed) throw new Refusal(403, 'MESSAGE_CONTEXT_NOT_ALLOWED');
     const personal = !input.matchId && !input.contextRequestId && !input.attachmentIds.length;
@@ -135,13 +138,19 @@ export async function runTurn(
       const { answer, contextUsed } = localAnswer(reply);
       const options = personal && myPlan.test(input.message) ? nextStep('plans', {})
         : personal && reviewQuestion.test(input.message) ? nextStep('review', { replies: ['Find a match', 'Is matching optional?'] })
-        : personal && memoryCommand(input.message) ? nextStep('memory', { replies: ['Show my memory', 'Preview my saved interests for Discover'] }) : undefined;
+        : personal && memoryCommand(input.message) ? nextStep('memory', { replies: ['Show my memory', services.recommendations ? 'Find a match' : 'Preview my saved interests for Discover'] }) : undefined;
       const result = { reply, mood: answer.mood, contextUsed, requestId, plan, ...(options && { nextStep: options }) };
       if (claim) await span('journal.finish', () => claim!.finish(result));
       return result;
     }
-    const requested = discoverRequest(input);
-    const memory = !command && !requested && personal && services.memory ? span('memory.read', () => services.memory!.read(subject)).catch(() => undefined) : undefined;
+    const requested = !services.recommendations && discoverRequest(input);
+    // Distinguish an empty memory from a failed read. The latter may hide an opt-out.
+    let canLearn = true;
+    const memory = !command && !requested && personal && services.memory
+      ? span('memory.read', () => services.memory!.read(subject)).catch(() => {
+        canLearn = false;
+        return undefined;
+      }) : undefined;
     if (!command && plan === 'FREE') {
       const decision = await span('quota.consume', () => quota.consume(subject));
       if (!decision.allowed) throw new Refusal(402, 'MESSAGE_LIMIT_REACHED');
@@ -151,13 +160,21 @@ export async function runTurn(
     if (input.contextRequestId) await span('action.resume', () => services.actions!.resume(subject, input, verifiedMessageCount));
     const start = performance.now();
     const preferences = await memory;
-    const preview = personal && !command && !planAnswer(input.message)
+    const recommendation = personal && services.recommendations && !planAnswer(input.message)
+      ? legacyDecision ? { reply: 'That previous action is no longer available. Ask me for matches here.', calls: 0, usedHistory: false }
+        : await services.recommendations.run(input, subject, memberToken, requestId, prior, preferences, canLearn ? services.memory : undefined)
+          .catch(error => {
+            if (isFilterError(error)) return { reply: withheld, calls: 0, usedHistory: false };
+            throw error;
+          }) : undefined;
+    const preview = !services.recommendations && personal && !command && !planAnswer(input.message)
       ? await span('matching.review', () => reviewInterests(input.message, prior, preferences?.interests, agent.classifyInterests?.bind(agent))) : undefined;
     const suggestion = preview?.suggestion;
     if (personal && !command && !suggestion && prior?.code && prior.code !== preview?.step?.code) {
       await services.actions?.discard(subject, input.sessionId, prior.code);
     }
-    const { answer: draft, contextUsed, calls, step } = command ? localAnswer('Cancelled. Discover is unchanged.')
+    const { answer: draft, contextUsed, calls, step } = recommendation ? { ...localAnswer(recommendation.reply),
+      calls: recommendation.calls, step: 'step' in recommendation ? recommendation.step : undefined } : command ? localAnswer('Cancelled. Discover is unchanged.')
       : preview?.guidance ? localAnswer(preview.guidance) : suggestion ? localAnswer('') : await span('agent.run', () => agent.run({
       preferences, progress,
       input, match, excerpts, attachments: promptAttachments,
@@ -171,7 +188,7 @@ export async function runTurn(
     const corrected = calls > 0 && contradictsPlanRules(safe.reply);
     const answer = corrected ? localAnswer(planRules).answer : safe;
     let options = answer.reply === withheld ? undefined : corrected ? nextStep('plans', {}) : preview?.step ?? step;
-    if (preview?.usedHistory) {
+    if (preview?.usedHistory || recommendation?.usedHistory) {
       contextUsed.chatSession = true;
       contextUsed.sessionMessageCount = 2;
     }
@@ -191,7 +208,10 @@ export async function runTurn(
         }
       }
     } else if (suggestion || proposed) {
-      if (!suggestion) {
+      if (services.recommendations) {
+        text.reply = 'To ask for profiles, use personal chat and say “Find a match”.';
+        options = undefined;
+      } else if (!suggestion) {
         text.reply = input.matchId
           ? 'I haven’t changed Discover. Ask me in a separate chat without a connection if you’d like to update your preferences.'
           : 'I haven’t changed Discover. Tell me directly what you’d like, for example “Find me someone who enjoys hiking.”';
