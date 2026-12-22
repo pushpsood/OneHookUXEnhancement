@@ -280,3 +280,75 @@ test('a burst claims just one immediate send, polls only an accepted send and ba
   assert.equal(await attempt(), true);
   assert.deepEqual([posts, gets], [1, 2]);
 });
+
+test('an accepted alert survives prolonged throttling and a missing status without resending', async () => {
+  let slotBody,
+    sequence = 0,
+    sends = 0,
+    polls = 0,
+    next = 0;
+  const store = {
+    download: async () => {
+      if (!slotBody) throw Object.assign(Error(), { statusCode: 404 });
+      return { readableStreamBody: [slotBody], etag: String(sequence) };
+    },
+    uploadData: async (body) => {
+      slotBody = body;
+      return { etag: String(++sequence) };
+    },
+  };
+  const run = (now) =>
+    incidentMail(
+      store,
+      async () => {
+        sends++;
+        return 'Running';
+      },
+      async () => {
+        polls++;
+        if (polls === 1) throw Object.assign(Error(), { statusCode: 429, retryAfterMs: 180000 });
+        if (polls === 2) throw Object.assign(Error(), { statusCode: 404 });
+        return 'Succeeded';
+      },
+      now,
+      (at) => (next = at),
+    );
+  assert.equal(await run(0), false);
+  await run(60000);
+  assert.equal(next, 240000);
+  await run(180000);
+  assert.equal(polls, 1);
+  await run(240000);
+  assert.equal(next, 360000);
+  assert.equal(await run(360000), true);
+  assert.equal(sends, 1);
+  assert.equal(polls, 3);
+});
+
+import { legacyPraise } from '../integrity.mjs';
+test('legacy praise is excluded without treating a linked case, pending command or unreported loss as praise', () => {
+  const row = { helpful: true, ticket: { status: 'open', helpful: true, finding: 'useful' } };
+  assert.ok(legacyPraise(row));
+  assert.ok(
+    legacyPraise({
+      ...row,
+      ticket: { ...row.ticket, engineering: { action: 'praise' } },
+      incident: { notified: true, channel: 'monitor' },
+    }),
+  );
+  for (const extra of [
+    { evidence: {} },
+    { incident: { code: 'missing' } },
+    { closure: {} },
+    { guidance: {} },
+    { pending: {} },
+    { helpful: false },
+  ])
+    assert.ok(!legacyPraise({ ...row, ...extra }));
+  for (const engineering of [
+    { action: 'praise', board: 1 },
+    { action: 'fix' },
+    { action: 'praise', caseKey: 'a' },
+  ])
+    assert.ok(!legacyPraise({ ...row, ticket: { ...row.ticket, engineering } }));
+});

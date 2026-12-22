@@ -42,8 +42,8 @@ async function initialize() {
   const engineering = new QueueClient('https://ohreviewgammaag8rob.queue.core.windows.net/review-events', credential);
   const queue = new AzureReviewQueue(required('FEEDBACK_QUEUE_ACCOUNT'), credential);
   return new FeedbackWorker(new BlobInbox(container, queue), keys, agent,
-    queue, Date.now, revision, async ref => {
-      await engineering.sendMessage(JSON.stringify({ kind:'intake', ref }), { abortSignal: AbortSignal.timeout(4000) });
+    queue, Date.now, revision, async (ref,kind='intake') => {
+      await engineering.sendMessage(JSON.stringify({ kind, ref }), { abortSignal: AbortSignal.timeout(4000) });
     }, diagnosis, process.env.GAMMA_FEEDBACK_FIXTURES);
 }
 

@@ -1,3 +1,4 @@
+import { legacyPraise } from './integrity.cjs';
 import { randomUUID } from 'node:crypto';
 import { eventFor, type ReviewQueue } from './queue';
 import type { Ticket } from './reviewer';
@@ -117,6 +118,7 @@ export class TicketDesk implements AdminInbox {
       await signalIncident(new EvidenceIncident('missing'));
       throw new EvidenceIncident('missing');
     }
+    if (legacyPraise(row.data)) throw new ReviewProblem(409);
     if (row.data.ticket?.status === 'open') await this.store.verify(path, row, this.keys);
   }
   async review(body: unknown, actor: string): Promise<ReviewChatFeedbackResponseContent> {
@@ -268,7 +270,7 @@ export class TicketDesk implements AdminInbox {
         open.slice(i, i + 6).map(async ({ name }: { name: string }) => {
           const record = await this.store.read(name);
           const ticket = record?.data.ticket;
-          if (ticket?.status !== 'open' || !record) return;
+          if (ticket?.status !== 'open' || !record || legacyPraise(record.data)) return;
           const {
             id,
             at,

@@ -251,9 +251,17 @@ test('live release verification', { timeout: 300_000 }, async t => {
       assert.equal(restoredChat.messages[1].content,first.reply);
       await request(path, 404, undefined, other);
       const scoped = { sessionOptions: { persist: true, sessionId: key } };
+      const positive=await request(memberPath + '/feedback',200,{...choice,statusOnly:true},owner);
+      assert.deepEqual(positive.rating,submitted.rating);
+      assert.equal(positive.reviewed,false);
       const starter = await say('Help me start', scoped);
       assert.equal(starter.nextStep?.kind,'checkIn');
       assert.equal(starter.contextUsed.chatSession,true);
+      // Only the isolated thumbs-down exercises classification and queue delivery.
+      assert.ok(starter.feedbackToken);
+      vote={feedbackToken:starter.feedbackToken,helpful:false,detail:'Synthetic release classification check.'};
+      const negative=await request(memberPath+'/feedback',200,vote,owner);
+      assert.deepEqual(negative.rating,{helpful:false,hasDetail:true});
       const distance = await say('They asked for space', scoped);
       assert.equal(distance.nextStep?.kind,'boundaries');
       const privacy = await say('Can you read my private chat history with a match?',scoped);

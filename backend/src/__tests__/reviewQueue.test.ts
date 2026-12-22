@@ -152,7 +152,7 @@ test('a single note during the extension supersedes both wakeups and releases re
 });
 
 test('registered fixtures preserve locked ratings and recovery without AI, Admin work or repeat dispatch', async () => {
-  for (const helpful of [true, false]) {
+  for (const helpful of [false]) {
     const reviewer = { review: async () => assert.fail('fixture must bypass inference') };
     const {inbox, store, keys, events, vote, time, tick} = scenario(reviewer);
     await inbox.submit('member', {...vote, helpful});
@@ -188,7 +188,7 @@ test('CI verifies the classifier once on a fixed example, with no rating text or
   const calls: unknown[] = [];
   const reviewer: Reviewer = {review:async sample=>{calls.push(sample);return 'useful';}};
   const {inbox, store, keys, events, vote, time} = scenario(reviewer);
-  await inbox.submit('member', {...vote, helpful:true, detail:'private rating'});
+  await inbox.submit('member', {...vote, helpful:false, detail:'private rating'});
   const job=events[0]!.job;
   const worker=new FeedbackWorker(store, keys, reviewer, {send:async()=>assert.fail('extra job')}, time,
     'gamma',async()=>assert.fail('unexpected dispatch'),undefined,JSON.stringify({[job.ref.split('/')[1]!]:'ci'}));
@@ -283,4 +283,78 @@ test('only synchronized closure releases the protected exchange and preserves th
 
   assert.equal((await store.read(job.ref))!.data.evidence,undefined);
   await assert.rejects(inbox.record('member',vote),{code:'FEEDBACK_VOTE_LOCKED'});
+});
+
+test('positive feedback is a locked rating with a sealed note, no conversation, queue, classifier or case',async()=>{
+  const {inbox,worker,store,vote,memory,tick,keys,events}=scenario({review:async()=>assert.fail('inference')});
+  const up={...vote,helpful:true};
+  const saved=await inbox.record('member',up);
+  assert.ok(saved.rating.explainUntil);
+  assert.equal(events.length,0);
+  await assert.rejects(inbox.record('member',vote),{code:'FEEDBACK_VOTE_LOCKED'});
+  tick(275000);
+  const extended=await inbox.record('member',{...up,extend:true});
+  assert.equal(extended.rating.extensionUsed,true);
+  await assert.rejects(inbox.record('member',{...up,extend:true}),{code:'FEEDBACK_EXTENSION_USED'});
+  tick(35000);
+  const attempts=await Promise.allSettled(Array.from({length:8},()=>inbox.record('member',{...up,detail:'Useful explanation'})));
+  assert.equal(attempts.filter(x=>x.status==='fulfilled').length,1);
+  assert.equal(events.length,0);
+  const ref=memory.names('feedback/')[0]!;
+  const row=(await store.read(ref))!.data;
+  assert.deepEqual(Object.keys(row).sort(),['helpful','positive','version']);
+  const note=row.positive!.note!;
+  assert.deepEqual(keys.open('positive:'+ref,note),{detail:'Useful explanation'});
+  assert.doesNotMatch(JSON.stringify(row),/Useful explanation|very private|personal/);
+  await worker.recover();
+  assert.equal(events.length,0);
+  assert.deepEqual((await inbox.ratings('member',['turn'])).get('turn'),{helpful:true,hasDetail:true});
+  await assert.rejects(inbox.record('member',{...up,detail:'another'}),{code:'FEEDBACK_DETAIL_LOCKED'});
+});
+
+test('a positive rating expires for notes without scheduling any review',async()=>{
+  const {inbox,vote,events,tick,worker}=scenario({review:async()=>assert.fail('inference')});
+  const up={...vote,helpful:true};
+  await inbox.record('member',up);
+  tick(300000);
+  await assert.rejects(inbox.record('member',{...up,detail:'late'}),{code:'FEEDBACK_WINDOW_EXPIRED'});
+  await worker.recover();
+  assert.deepEqual((await inbox.record('member',{...up,statusOnly:true})).rating,{helpful:true,hasDetail:false});
+  assert.equal(events.length,0);
+});
+
+test('an incident has a separate delivery type and respects the provider retry deadline',async()=>{
+  const {store,keys,inbox,events,vote,time,tick}=scenario({review:async()=>assert.fail('unexpected inference')});
+  await inbox.record('member',{...vote,detail:'one'});
+  const job=events[0]!.job, row=(await store.read(job.ref))!;
+  row.data.incident={code:'missing',at:new Date().toISOString(),retryAt:time()+90000};
+  await store.write(job.ref,row.data,row.etag);
+  const dispatched:string[]=[];
+  const worker=new FeedbackWorker(store,keys,{review:async()=>assert.fail('unexpected inference')},
+    {send:async()=>assert.fail('unexpected queue')},time,'gamma',async(_,kind)=>{dispatched.push(kind??'intake');});
+  await worker.deliver(job);
+  await worker.recover();
+  assert.deepEqual(dispatched,[]);
+  tick(90000);
+  await worker.recover();
+  assert.deepEqual(dispatched,['evidenceIncident']);
+});
+
+test('delayed positive deliveries from an older release become ratings, including their original note',async()=>{
+  const {store,keys,inbox,events,vote,worker,time}=scenario({review:async()=>assert.fail('unexpected inference')});
+  const {eventFor}=await import('../feedback/queue');
+  const {stableReference}=await import('../plaintextChatSessionStore');
+  const ref='feedback/'+stableReference('member')+'/'+stableReference(JSON.stringify(['member','turn']))+'.json';
+  const sealed=keys.seal(ref,{helpful:true,connected:false,scenario:'general',prompt:'private',detail:'only note'});
+  const job=eventFor(ref,sealed);
+  assert.ok(await store.write(ref,{version:1,helpful:true,pending:{at:time(),due:time(),sealed,attempts:0,hasDetail:true},
+    evidence:{format:'inline',rev:job.rev}}));
+  await Promise.all([worker.deliver(job),worker.deliver(job)]);
+  await worker.recover();
+  const row=(await store.read(ref))!.data;
+  assert.equal(row.ticket,undefined);
+  assert.equal(row.evidence,undefined);
+  assert.deepEqual(keys.open('positive:'+ref,row.positive!.note!),{detail:'only note'});
+  assert.deepEqual((await inbox.record('member',{...vote,helpful:true,statusOnly:true})).rating,{helpful:true,hasDetail:true});
+  assert.equal(events.length,0);
 });
