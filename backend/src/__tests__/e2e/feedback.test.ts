@@ -163,3 +163,27 @@ test('Azurite: a lost exchange blocks Admin and redelivery, raises one private i
     assert.doesNotMatch(JSON.stringify(rows),/private question|sensitive note|feedback\//);
   } finally {await container.delete();}
 });
+
+test('Azurite: a pre-retention ticket without an engineering section is blocked and listed exactly once',async()=>{
+  const container=BlobServiceClient.fromConnectionString(process.env.AZURITE_CONNECTION_STRING!).getContainerClient('legacy'+Date.now());
+  await container.create();
+  try{
+    const keys=await receiptKey(container),jobs:ReviewEvent[]=[];
+    const queue={send:async(job:ReviewEvent)=>{jobs.push(job);}};
+    const db=new BlobInbox(container,queue);
+    const path='feedback/'+'a'.repeat(43)+'/'+'b'.repeat(43)+'.json';
+    const blob=container.getBlockBlobClient(path);
+    const ticket={id:'b'.repeat(43),at:new Date().toISOString(),status:'open',stage:'gamma',
+      source:'Mr OneHook',finding:'useful',helpful:true,scenario:'general',review:'triaged',priority:'low',
+      scope:'personal',prompt:'',reproduce:'',hasDetail:false};
+    await blob.uploadData(Buffer.from(JSON.stringify({version:1,ticket,helpful:true})),{metadata:{status:'open'}});
+    const desk=new TicketDesk(container,db,keys,queue);
+    const item=(await desk.review({},'tester')).tickets[0]!;
+    assert.equal(item.evidenceState,'blocked');
+    assert.equal((await desk.review({},'tester')).tickets[0]?.evidenceState,'blocked');
+    assert.equal(jobs.length,1);
+    assert.equal((await db.read(path))!.data.incident?.code,'missing');
+    await assert.rejects(desk.review({resolve:item.handle,reason:'acknowledged'},'tester'),/FEEDBACK_EVIDENCE_UNAVAILABLE/);
+    assert.equal((await db.read(path))!.data.ticket?.status,'open');
+  }finally{await container.delete();}
+});

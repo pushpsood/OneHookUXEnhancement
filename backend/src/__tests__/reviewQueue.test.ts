@@ -214,7 +214,7 @@ test('delayed review keeps one encrypted exchange and never replaces missing evi
   assert.equal(keys.open(ref,row.data.evidence!.ciphertext!).detail,'sensitive note');
   delete row.data.evidence;
   await store.write(ref,row.data,row.etag);
-  await assert.rejects(worker.recover(),/reconciliation/);
+  await worker.recover();
   const locked=(await store.read(ref))!.data;
   assert.equal(locked.ticket?.status,'open');
   assert.equal(locked.incident?.code,'missing');

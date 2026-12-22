@@ -235,3 +235,48 @@ test('a transient storage failure blocks side effects without declaring a loss',
   await assert.rejects(settle(s, row, io), /timeout/);
   assert.deepEqual(log, []);
 });
+
+import { incidentMail } from '../integrity.mjs';
+test('a burst claims just one immediate send, polls only an accepted send and backs off on throttling', async () => {
+  let saved,
+    etag = 0,
+    now = 1,
+    posts = 0,
+    gets = 0;
+  const blob = {
+    download: async () => {
+      if (!saved) throw Object.assign(Error(), { statusCode: 404 });
+      return { etag: String(etag), readableStreamBody: [saved] };
+    },
+    uploadData: async (bytes, { conditions }) => {
+      if (saved ? conditions.ifMatch !== String(etag) : !conditions.ifNoneMatch)
+        throw Object.assign(Error(), { statusCode: 412 });
+      saved = bytes;
+      return { etag: String(++etag) };
+    },
+  };
+  const attempt = () =>
+    incidentMail(
+      blob,
+      async () => {
+        posts++;
+        return 'Running';
+      },
+      async () => {
+        gets++;
+        if (gets === 1) throw Object.assign(Error('throttle'), { statusCode: 429 });
+        return 'Succeeded';
+      },
+      now,
+    );
+  await Promise.all(Array.from({ length: 53 }, attempt));
+  assert.deepEqual([posts, gets], [1, 0]);
+  now += 61000;
+  assert.equal(await attempt(), false);
+  await attempt();
+  assert.deepEqual([posts, gets], [1, 1]);
+  now += 61000;
+  assert.equal(await attempt(), true);
+  assert.equal(await attempt(), true);
+  assert.deepEqual([posts, gets], [1, 2]);
+});

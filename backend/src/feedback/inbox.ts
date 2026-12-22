@@ -90,7 +90,7 @@ export class BlobInbox implements InboxStore {
           dispatch:
             data.ticket?.status === 'synthetic' ||
             data.ticket?.engineering?.action === 'praise' ||
-            (!!data.ticket?.engineering.caseKey && !data.closure && !data.guidance && !data.evidence?.fault)
+            (!!data.ticket?.engineering?.caseKey && !data.closure && !data.guidance && !data.evidence?.fault)
               ? 'complete'
               : 'pending',
           status: data.pending ? 'pending' : data.ticket!.status,
