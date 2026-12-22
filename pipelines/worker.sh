@@ -12,7 +12,7 @@ cp dist/{plaintextChatSessionStore.js,sealedEnvelope.js,telemetry.js,revision} "
 cp dist/agent/{model,guardrails}.js "$work/dist/agent/"
 # Immutable, selected public source from this build for isolated diagnosis. No repository or shell access.
 mkdir -p "$work/dist/feedback/source"
-cp dist/feedback/reviewScope.json "$work/dist/feedback/"
+cp dist/feedback/integrity.cjs dist/feedback/reviewScope.json "$work/dist/feedback/"
 node - "$work/dist/feedback/source" <<'NODE'
 const { copyFileSync } = require('node:fs');
 const { scopes, knowledge } = require('./dist/feedback/reviewScope.json');

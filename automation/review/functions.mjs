@@ -509,7 +509,7 @@ app.storageQueue('processReview', {
       try {
         const s = await read(client);
         if (!s) return;
-        const incoming = await readCase(s.report.ref);
+        const incoming = await readCase(s.report.ref, !s.resolved && !s.finished);
         if (incoming?.data?.closure && incoming.data.ticket?.status === 'open') {
           let gh;
           let step = 'binding';
@@ -518,6 +518,10 @@ app.storageQueue('processReview', {
           try {
             delete s.failure;
             await settle(s, incoming, {
+              recheck: async (row) => {
+                const latest = await readCase(s.report.ref, true);
+                if (latest.etag !== row.etag) throw Error('Case changed');
+              },
               github: async (...args) => {
                 step = 'github';
                 return (gh ??= await closureGithub(cfg, s))(...args);
@@ -593,7 +597,7 @@ app.storageQueue('processReview', {
         };
         const c = s.report;
         const valid = async () => {
-          const row = await readCase(c.ref);
+          const row = await readCase(c.ref, !s.resolved);
           return (
             (row?.c?.key === key && !row.data.closure && !row.data.evidence?.fault) ||
             !!(
@@ -719,6 +723,7 @@ app.storageQueue('processReview', {
         await lease.releaseLease();
       }
     } catch (error) {
+      if (error.name === 'EvidenceIncident') return;
       context.error('Review event failed', diagnostic(error));
       throw Error('Review event failed');
     }

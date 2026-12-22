@@ -2,7 +2,7 @@ import { recordError, recordStatus, span } from './telemetry';
 import { portalAdmin, ReviewProblem, type AdminInbox } from './feedback/admin';
 import { restoredPlans } from './agent/restoredPlans';
 import { unsafeAssistant, withheld } from './agent/guardrails';
-import { InvalidVote, VoteLocked } from './feedback/inbox';
+import { EvidenceIncident, InvalidVote, VoteLocked } from './feedback/inbox';
 import { reviewHistory, feedbackFields, restoredFeedback } from './feedback/turn';
 import { isPaidSubscriptionTier } from 'onehook-api-client/membership';
 import { Router, type Request } from 'express';
@@ -59,7 +59,8 @@ export function createContextualRouter(
       res.json(await span('feedback.admin', () => services.desk!.review(req.body, actor)));
     } catch (error) {
       recordError(error);
-      if (error instanceof ReviewProblem) res.status(error.status).json({ error: 'INVALID_REVIEW' });
+      if(error instanceof EvidenceIncident)res.status(409).json({error:'FEEDBACK_EVIDENCE_UNAVAILABLE'});
+      else if (error instanceof ReviewProblem) res.status(error.status).json({ error: 'INVALID_REVIEW' });
       else res.status(503).json({ error: 'REVIEW_UNAVAILABLE' });
     }
   });
@@ -102,6 +103,7 @@ export function createContextualRouter(
           const status = await services.feedback!.record(req.auth!.subject, req.body);
           res.json({ accepted: req.body.statusOnly !== true, ...status });
         } catch (error) {
+          if(error instanceof EvidenceIncident){res.status(409).json({error:'FEEDBACK_EVIDENCE_UNAVAILABLE'});return;}
           if (error instanceof VoteLocked || error instanceof InvalidVote) {
             const locked = error instanceof VoteLocked;
             recordStatus(locked ? 409 : 400);

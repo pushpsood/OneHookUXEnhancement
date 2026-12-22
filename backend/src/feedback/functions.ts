@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { OpenAI } from 'openai';
 import { DiagnosisAgent } from './diagnosis';
 import { AzureChatModel } from '../agent/model';
-import { BlobInbox } from './inbox';
+import { BlobInbox, EvidenceIncident } from './inbox';
 import { AzureReviewQueue, deliveryContext } from './queue';
 import { receiptKey } from './receipt';
 import { FeedbackAgent } from './reviewer';
@@ -40,8 +40,9 @@ async function initialize() {
   const diagnosis = new DiagnosisAgent(new AzureChatModel(client, 'gpt-6.2-sol'), new AzureChatModel(client, 'gpt-6.3-astra'));
   const agent = new FeedbackAgent(new AzureChatModel(client, deployment));
   const engineering = new QueueClient('https://ohreviewgammaag8rob.queue.core.windows.net/review-events', credential);
-  return new FeedbackWorker(new BlobInbox(container), keys, agent,
-    new AzureReviewQueue(required('FEEDBACK_QUEUE_ACCOUNT'), credential), Date.now, revision, async ref => {
+  const queue = new AzureReviewQueue(required('FEEDBACK_QUEUE_ACCOUNT'), credential);
+  return new FeedbackWorker(new BlobInbox(container, queue), keys, agent,
+    queue, Date.now, revision, async ref => {
       await engineering.sendMessage(JSON.stringify({ kind:'intake', ref }), { abortSignal: AbortSignal.timeout(4000) });
     }, diagnosis, process.env.GAMMA_FEEDBACK_FIXTURES);
 }
@@ -64,7 +65,8 @@ app.storageQueue('reviewFeedback', {
       await job('feedback.deliver', async () =>
         (await worker()).deliver(event, Number.isSafeInteger(count) ? count : 1), parent);
     }
-    catch {
+    catch (error) {
+      if (error instanceof EvidenceIncident) return;
       // Do not echo SDK errors, event contents, member references or notes into logs.
       context.error('Feedback delivery failed', { dequeueCount: count });
       throw Error('Feedback delivery failed');
@@ -73,7 +75,7 @@ app.storageQueue('reviewFeedback', {
 });
 
 app.timer('recoverFeedback', {
-  schedule: '0 */5 * * * *', useMonitor: true,
+  schedule: '0 * * * * *', useMonitor: true,
   handler: async () => {
     try { await job('feedback.recover', async () => (await worker()).recover()); }
     catch { throw Error('Feedback recovery failed'); }

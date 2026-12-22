@@ -47,6 +47,13 @@ resource errors 'Microsoft.Insights/metricAlerts@2018-03-01' = if (gammaOnly) {
 
 var signals = [
   {
+    name: 'feedback-evidence'
+    severity: 0
+    description: 'Gamma feedback evidence missing or corrupt. Closure blocked. Inspect Gamma Admin and storage audit logs. Never reconstruct evidence.'
+    query: '''MrOneHookTrace_CL
+| where Operation == "feedback.evidence" and Outcome == "failed" and Fault in ("evidence.missing", "evidence.corrupt")'''
+  }
+  {
     name: 'operations'
     severity: 1
     description: 'Gamma request, asynchronous task or telemetry export failed. Group failures by Operation and Fault, then follow TraceId.'

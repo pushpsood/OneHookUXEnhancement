@@ -165,3 +165,5 @@ It refuses active work and requires an exact passing verification build on the c
 Gamma revision for a confirmed baseline. Supply that build number in `run`. This
 separates the rating from the Admin queue and retains the original diagnosis and ledger.
 Keep the corresponding Boards item in the private Gamma QA area for historical review.
+
+Before acting on an open rating, the service checks the digest of the retained encrypted exchange, including all referenced legacy objects. See [evidence incidents](../../docs/feedback-resolution.md) for blocked closures, delivery retries and the critical alert.

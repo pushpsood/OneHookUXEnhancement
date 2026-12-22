@@ -7,7 +7,7 @@ import { createRemoteJWKSet, jwtVerify } from 'jose';
 import type { ContainerClient } from '@azure/storage-blob';
 import type { FeedbackTicket, ReviewChatFeedbackResponseContent } from '../generated/mrOneHookModels';
 import type { Receipts } from './receipt';
-import type { InboxStore } from './inbox';
+import { EvidenceIncident, signalIncident, type InboxStore } from './inbox';
 import { stableReference } from '../plaintextChatSessionStore';
 
 // These are public identifiers from OneHook Admin's config.json. Member pool
@@ -112,6 +112,13 @@ export class TicketDesk implements AdminInbox {
       throw new ReviewProblem(400);
     }
   }
+  private async guard(path: string, row: Awaited<ReturnType<InboxStore['read']>>) {
+    if (!row) {
+      await signalIncident(new EvidenceIncident('missing'));
+      throw new EvidenceIncident('missing');
+    }
+    if (row.data.ticket?.status === 'open') await this.store.verify(path, row, this.keys);
+  }
   async review(body: unknown, actor: string): Promise<ReviewChatFeedbackResponseContent> {
     if (
       !body ||
@@ -147,6 +154,7 @@ export class TicketDesk implements AdminInbox {
         throw new ReviewProblem(400);
       const { path, etag } = this.decode('resolve', resume);
       const row = await this.store.read(path);
+      await this.guard(path, row);
       const ticket = row?.data.ticket;
       if (
         !row ||
@@ -198,6 +206,7 @@ export class TicketDesk implements AdminInbox {
         throw new ReviewProblem(400);
       const { path, etag } = this.decode('resolve', resolve);
       const row = await this.store.read(path);
+      await this.guard(path, row);
       const request = stableReference(JSON.stringify([path, etag, actor, reason]));
       if (row?.data.closure?.request === request) return { tickets: [] };
       if (
@@ -273,14 +282,17 @@ export class TicketDesk implements AdminInbox {
             helpful,
             hasDetail,
           } = ticket;
-          const closing = !!record.data.closure;
-          const progress = closing ? undefined : investigation(ticket);
+          let blocked = false;
+          try {
+            await this.guard(name, record);
+          } catch (error) {
+            if (!(error instanceof EvidenceIncident)) throw error;
+            blocked = true;
+          }
+          const closing = !blocked && !!record.data.closure;
+          const progress = closing || blocked ? undefined : investigation(ticket);
           const e = ticket.engineering;
-          const evidenceState = record.data.evidence?.fault
-            ? 'repairing'
-            : record.data.evidence
-              ? 'retained'
-              : 'legacy';
+          const evidenceState = blocked ? 'blocked' : 'retained';
           return {
             closing,
             evidenceState,
@@ -294,7 +306,7 @@ export class TicketDesk implements AdminInbox {
             scenario,
             scope,
             finding,
-            review,
+            review: blocked ? 'Closure blocked · evidence integrity incident' : review,
             priority,
             reproduce,
             prompt,

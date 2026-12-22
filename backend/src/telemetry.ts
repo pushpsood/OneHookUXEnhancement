@@ -14,7 +14,7 @@ const operations = [
   'pro.read', 'pro.subscribe', 'pro.renewal', 'pro.continuation', 'pro.notice',
   'pro.handover', 'pro.poll', 'pro.renew', 'erasure.poll', 'erasure.process',
   'feedback.submit', 'feedback.enqueue', 'feedback.deliver', 'feedback.ci', 'feedback.recover', 'feedback.review',
-  'feedback.initialize', 'feedback.admin', 'auth.verify', 'auth.plan', 'member.turn', 'member.context',
+  'feedback.evidence', 'feedback.initialize', 'feedback.admin', 'auth.verify', 'auth.plan', 'member.turn', 'member.context',
   'match.read', 'session.load', 'journal.begin', 'member.control', 'memory.read', 'quota.consume',
   'matching.review', 'matching.apply', 'agent.run', 'agent.route', 'agent.validate', 'agent.repair',
   'product.search', 'product.refresh', 'forecast.fetch', 'model.call', 'model.sol', 'model.luna', 'model.astra', 'feedback.diagnose', 'feedback.dispatch', 'model.decode', 'model.retry',
@@ -27,7 +27,7 @@ const faults = [
   'exception', 'http', 'timeout', 'abort', 'rejected', 'malformed', 'retry', 'fallback', 'unavailable',
   'output.json', 'output.context', 'output.tool', 'output.reply', 'output.mood', 'throttle',
   'type', 'range', 'syntax', 'network', 'dns', 'reset', 'refused', 'access', 'conflict', 'storage',
-  'quota', 'certificate', 'entitlement', 'match.context', 'attachment', 'export', 'filter', 'deployment', 'invalid.schema', 'provider.auth',
+  'evidence.missing','evidence.corrupt','quota', 'certificate', 'entitlement', 'match.context', 'attachment', 'export', 'filter', 'deployment', 'invalid.schema', 'provider.auth',
 ] as const;
 type Fault = typeof faults[number];
 type Outcome = 'ok' | 'failed' | 'rejected' | 'degraded' | 'aborted';

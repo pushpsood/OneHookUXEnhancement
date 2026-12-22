@@ -199,7 +199,7 @@ test('CI verifies the classifier once on a fixed example, with no rating text or
   assert.equal((await store.read(job.ref))?.data.ticket?.status,'synthetic');
 });
 
-test('open evidence survives delayed review, deletion and corruption of either independent copy',async()=>{
+test('delayed review keeps one encrypted exchange and never replaces missing evidence', async()=>{
   let count=0;
   const {worker,keys,inbox,events,vote,store,memory,tick}=scenario({review:async input=>{
     assert.equal(input.detail,'sensitive note');count++;return 'confusing';
@@ -208,25 +208,51 @@ test('open evidence survives delayed review, deletion and corruption of either i
   const {ref}=events[0]!.job;
   tick(2*86400_000);
   await worker.deliver(events[0]!.job);
-  assert.equal(count,1);
-  const data=(await store.read(ref))!.data;
-  assert.ok(data.ticket);
-  assert.doesNotMatch(JSON.stringify(data),/sensitive note|very private|personal message/);
-  const copies=memory.names(ref+'.evidence/');
-  assert.equal(copies.length,2);
-  const client=memory.getBlockBlobClient(copies[0]!);
-  await client.deleteIfExists();
-  await worker.recover();
-  const encrypted=(await client.downloadToBuffer()).toString();
-  assert.equal(keys.open(ref,encrypted).detail,'sensitive note');
-  await memory.getBlockBlobClient(copies[1]!).uploadData(Buffer.from('corrupt'));
-  await worker.recover();
-  assert.equal(memory.blobs.get(copies[1]!)!.toString(),encrypted);
-  assert.equal(count,1);
-  for(const c of copies)await memory.getBlockBlobClient(c).deleteIfExists();
+  const row=(await store.read(ref))!;
+  assert.doesNotMatch(JSON.stringify(row.data),/sensitive note|very private|personal message/);
+  assert.equal(memory.names(ref+'.evidence/').length,0);
+  assert.equal(keys.open(ref,row.data.evidence!.ciphertext!).detail,'sensitive note');
+  delete row.data.evidence;
+  await store.write(ref,row.data,row.etag);
   await assert.rejects(worker.recover(),/reconciliation/);
-  assert.equal((await store.read(ref))!.data.ticket?.status,'open');
+  const locked=(await store.read(ref))!.data;
+  assert.equal(locked.ticket?.status,'open');
+  assert.equal(locked.incident?.code,'missing');
+  assert.equal(locked.evidence,undefined);
   assert.equal(count,1);
+});
+
+test('damaged pending records halt before spending or dispatching',async()=>{
+  const {worker,inbox,events,vote,store}=scenario({review:async()=>assert.fail('inference')});
+  await inbox.record('member',{...vote,detail:'note'});
+  const job=events[0]!.job;
+  const row=(await store.read(job.ref))!;
+  row.data.pending!.sealed='changed';
+  await store.write(job.ref,row.data,row.etag);
+  await assert.rejects(worker.deliver(job),/FEEDBACK_EVIDENCE_UNAVAILABLE/);
+  const after=(await store.read(job.ref))!.data;
+  assert.equal(after.pending?.sealed,'changed');
+  assert.equal(after.pending?.attempts,0);
+  assert.equal(after.incident?.code,'corrupt');
+});
+
+test('legacy replica loss halts processing without copying a survivor and transient errors stay retryable',async()=>{
+  const {worker,inbox,events,vote,store,memory}=scenario({review:async()=> 'other'});
+  await inbox.record('member',{...vote,detail:'test note'});
+  const job=events[0]!.job;
+  const row=(await store.read(job.ref))!;
+  row.data.evidence={rev:job.rev};
+  await store.write(job.ref,row.data,row.etag);
+  const prefix=job.ref+'.evidence/'+job.rev;
+  const good=memory.getBlockBlobClient(prefix+'/primary');
+  await good.uploadData(Buffer.from(row.data.pending!.sealed));
+  memory.failPrefix=prefix;
+  await assert.rejects(worker.deliver(job),/storage down/);
+  assert.equal((await store.read(job.ref))!.data.evidence?.fault,undefined);
+  memory.failPrefix=undefined;
+  await assert.rejects(worker.deliver(job),/FEEDBACK_EVIDENCE_UNAVAILABLE/);
+  assert.equal(memory.names(prefix).length,1);
+  assert.equal((await good.downloadToBuffer()).toString(),row.data.pending!.sealed);
 });
 
 test('the protected receipt keeps the original long question and response',()=>{
@@ -238,7 +264,7 @@ test('the protected receipt keeps the original long question and response',()=>{
   assert.equal(keys.open('member',proof).answer,reply);
 });
 
-test('only synchronized closure releases both vote revisions and preserves the locked rating',async()=>{
+test('only synchronized closure releases the protected exchange and preserves the locked rating',async()=>{
   const {inbox,worker,store,vote,events,memory}=scenario({review:async()=> 'other'});
   await inbox.record('member',vote);
   await inbox.record('member',{...vote,detail:'single explanation'});
@@ -246,15 +272,15 @@ test('only synchronized closure releases both vote revisions and preserves the l
   await worker.deliver(job);
   const current=(await store.read(job.ref))!;
   const copies=memory.names(job.ref+'.evidence/');
-  assert.equal(copies.length,4);
+  assert.equal(copies.length,0);
   current.data.ticket!.status='resolved';
   await store.write(job.ref,current.data,current.etag);
   await worker.recover();
-  assert.ok(copies.every(n=>memory.blobs.get(n)!.length>0));
+  assert.ok((await store.read(job.ref))!.data.evidence);
   const ready=(await store.read(job.ref))!;
   await store.write(job.ref,{...ready.data,cleanupReady:true},ready.etag);
   await worker.recover();
-  assert.ok(copies.every(n=>memory.blobs.get(n)!.length===0));
+
   assert.equal((await store.read(job.ref))!.data.evidence,undefined);
   await assert.rejects(inbox.record('member',vote),{code:'FEEDBACK_VOTE_LOCKED'});
 });

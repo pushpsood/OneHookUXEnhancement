@@ -35,6 +35,12 @@ export class FeedbackWorker {
     const job = parseReview(raw);
     const path = job.ref;
     const current = await this.store.read(path);
+    if (current?.data.incident) {
+      if (!current.data.incident.notified) await this.dispatch?.(path);
+      return;
+    }
+    if (current?.data.ticket?.status === 'open' && (current.data.guidance || current.data.closure))
+      await this.store.verify(path, current, this.receipts);
     if (current?.data.closure) {
       if (current.data.ticket?.status === 'open' && eventFor(path, current.data.closure.id).rev === job.rev)
         await this.dispatch?.(path);
@@ -53,36 +59,16 @@ export class FeedbackWorker {
     }
     const pending = current?.data.pending;
     const now = this.now();
-    if (
-      !current ||
-      !pending ||
-      (current.data.evidence?.rev ?? eventFor(path, pending.sealed).rev) !== job.rev
-    )
-      return;
+    if (!current || !pending) return;
+    if (current.data.evidence?.rev && current.data.evidence.rev !== job.rev) return;
+    const sealed = await this.store.verify(path, current, this.receipts);
     if (pending.due > now) {
       // A delayed message can arrive early due to clock skew. Do not
       // accelerate note grace, a live lease or a scheduled model retry.
       if (pending.due - now <= 2000) await this.queue.send(job, pending.due);
       return;
     }
-    // A late review is still the same rating. Protect legacy pending rows
-    // before replacing them with an engineering projection.
-    if (!current.data.evidence) {
-      current.data.evidence = { rev: job.rev };
-      if (await this.store.write(path, current.data, current.etag)) await this.queue.send(job, now);
-      return;
-    }
-    const sealed = (await this.store.reconcile?.(path, current.data, this.receipts)) ?? pending.sealed;
-    if (sealed !== pending.sealed) {
-      await this.queue.send(job, now);
-      return;
-    }
-    let event: Evidence;
-    try {
-      event = this.receipts.open(path, sealed);
-    } catch {
-      throw Error('Feedback evidence unavailable');
-    }
+    const event: Evidence = this.receipts.open(path, sealed);
     const fixture = this.fixture(path);
     if (fixture) {
       // Keep the immutable rating and restore state. Discard the sealed exchange
@@ -106,8 +92,7 @@ export class FeedbackWorker {
           helpful: event.helpful,
           ticket,
           delivery,
-          evidence: current.data.evidence,
-          cleanupReady: true,
+          ...(current.data.evidence && { evidence: current.data.evidence, cleanupReady: true }),
         },
         current.etag,
       );
@@ -211,7 +196,10 @@ export class FeedbackWorker {
         !event.detail && !event.prompt ? ticket.id : undefined,
       ]),
     );
+    // Move the authenticated envelope from pending to retained with the same
+    // ETag as ticket publication. No second write, replica or repair window.
     const { pending: _discard, ...rest } = claim.data;
+    if (rest.evidence?.format === 'inline') rest.evidence = { ...rest.evidence, ciphertext: sealed };
     const delivery = { attempts: leased.attempts, dequeueCount, revision: this.revision };
     if (
       await this.store.write(
@@ -238,23 +226,23 @@ export class FeedbackWorker {
     let count = 0,
       rejected = 0;
     const batch: Promise<void>[] = [];
-    for await (const path of this.store.due(cutoff)) {
+    for await (const { path, auditOnly } of this.store.due(cutoff)) {
       batch.push(
         (async () => {
           const row = await this.store.read(path);
           if (!row) return;
           const current = row.data;
-          if (current.evidence) {
-            try {
-              await this.store.reconcile?.(path, current, this.receipts);
-            } catch (err) {
-              if (!current.evidence.fault) {
-                current.evidence.fault = true;
-                await this.store.write(path, current, row.etag);
-              }
-              throw err;
-            }
+          if (current.incident) {
+            if (!current.incident.notified) await this.dispatch?.(path);
+            return;
           }
+          if (current.cleanupReady) {
+            await this.store.cleanup(path, row);
+            return;
+          }
+          if (current.pending || current.ticket?.status === 'open')
+            await this.store.verify(path, row, this.receipts);
+          if (auditOnly) return;
           if (current.closure && current.ticket?.status === 'open') {
             await this.dispatch?.(path);
             return;
