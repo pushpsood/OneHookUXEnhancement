@@ -1,7 +1,7 @@
 import type { DiagnosisAgent } from './diagnosis';
 import { stableReference } from '../plaintextChatSessionStore';
 import { recordError, span } from '../telemetry';
-import type { InboxStore } from './inbox';
+import { EvidenceIncident, type InboxStore } from './inbox';
 import type { Receipts } from './receipt';
 import { eventFor, parseReview, type ReviewQueue } from './queue';
 import { report, type Evidence, type Reviewer } from './reviewer';
@@ -281,6 +281,7 @@ export class FeedbackWorker {
           await this.queue.send({ ...job, rev: current.evidence?.rev ?? job.rev }, pending.due);
           count++;
         })().catch((error) => {
+          if (error instanceof EvidenceIncident) return;
           recordError(error);
           rejected++;
         }),

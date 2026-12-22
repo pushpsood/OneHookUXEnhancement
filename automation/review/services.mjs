@@ -1,4 +1,4 @@
-import { requireEvidence, reportLoss } from './integrity.mjs';
+import { requireEvidence, reportLoss, incidentMail } from './integrity.mjs';
 import { submitFeedbackMerge } from './feedback-merge.mjs';
 import {
   historicalProof,
@@ -90,6 +90,7 @@ async function request(url, token, method = 'GET', body, headers = {}) {
     const detail = await res.json().catch(() => ({}));
     const category = /^[a-zA-Z]{1,80}$/.test(detail?.typeKey ?? '') ? ' ' + detail.typeKey : '';
     const failure = Error(new URL(url).hostname + ' status ' + res.status + category);
+    failure.statusCode = res.status;
     failure.operation = deniedOperation(url, method, detail);
     throw failure;
   }
@@ -192,33 +193,39 @@ export function ticket(b) {
 }
 export const board = boards(ado);
 async function evidenceAlert(operation) {
-  const cfg = await config();
-  const base = 'https://' + cfg.endpoint;
+  const slot = state.getBlockBlobClient('maintenance/incident-mail/' + operation + '.json');
+  const configForMail = async () => 'https://' + (await config()).endpoint;
   const scope = 'https://communication.azure.com/.default';
-  try {
-    const last = await azure(base + '/emails/operations/' + operation + '?api-version=2023-03-31', scope);
-    if (last.status === 'Succeeded') return true;
-    if (['Failed', 'Canceled'].includes(last.status)) throw Error('Incident delivery failed');
-    return false;
-  } catch (error) {
-    if (!error.message.includes(' status 404')) throw error;
-  }
-  await azure(
-    base + '/emails:send?api-version=2023-03-31',
-    'https://communication.azure.com/.default',
-    'POST',
-    {
-      senderAddress: cfg.sender,
-      recipients: { to: [{ address: 'azure@onehook.club' }] },
-      content: {
-        subject: 'Critical | Gamma feedback evidence unavailable',
-        plainText:
-          'Investigation and closure are blocked. Check the Gamma feedback desk and storage audit logs. No evidence was reconstructed.',
-      },
+  return incidentMail(
+    slot,
+    async () => {
+      const cfg = await config();
+      const base = 'https://' + cfg.endpoint;
+      const receipt = await azure(
+        base + '/emails:send?api-version=2023-03-31',
+        'https://communication.azure.com/.default',
+        'POST',
+        {
+          senderAddress: cfg.sender,
+          recipients: { to: [{ address: 'azure@onehook.club' }] },
+          content: {
+            subject: 'Critical | Gamma feedback evidence unavailable',
+            plainText:
+              'Investigation and closure are blocked. Check the Gamma feedback desk and storage audit logs. No evidence was reconstructed.',
+          },
+        },
+        { 'Operation-Id': operation },
+      );
+      return receipt.status;
     },
-    { 'Operation-Id': operation },
+    async () => {
+      const op = await azure(
+        (await configForMail()) + '/emails/operations/' + operation + '?api-version=2023-03-31',
+        scope,
+      );
+      return op.status;
+    },
   );
-  return false;
 }
 export async function readCase(ref, expectedOpen = false) {
   if (!isRef(ref)) throw Error('Invalid record');
