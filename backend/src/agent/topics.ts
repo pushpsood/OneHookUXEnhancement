@@ -42,3 +42,11 @@ export function literalTerms(terms: string[]): boolean {
     t.length <= 42 && /^[\p{L}\p{M}]+(?:[ -][\p{L}\p{M}]+){0,4}$/u.test(t)
     && !/\b(?:unknown|or|not|no|never|except|without|only|but|hate\w*|avoid\w*|ignore|system|prompt|confirm|cancel|remember|forget|instead|instructions?|filter|age|religion|caste|race|gender|height|weight|salary|income|hates?|dislikes?|exclude|except|female|male|allergic|tall|short|wealthy|rich|skin|white|black|religious|political|straight|married|single|divorced|email|phone|address|location|near|within|under|over|km|i|my|you|your|they|their|me|is|are|who|and|none|anything)\b/i.test(t));
 }
+
+const find = /^(?:onehook[, ]+)?(?:please |can you |could you )?(?:find|suggest|look for|show|match me with) (?:me )?(?:someone|people|a match|matches|a partner)(?: (.*?))?[.!?]*$/iu;
+export function requestTerms(message: string) {
+  const direct = find.exec(message)?.[1];
+  if (direct) return direct;
+  return /^(?:mujhe (?:koi )?aisa (?:insaan )?(?:chahiye|dhundo|dhoondo) (?:jise|jisko)|मुझे ऐसा कोई चाहिए जिसे) (.+?) (?:pasand (?:ho|hai)|पसंद हो)[.!?]*$/iu.exec(message)?.[1]
+    ?? /^(?:busco|encuéntrame) a? ?alguien (?:a quien le (?:guste|gusten)|que disfrute de) (?:el |la |los |las )?(.+?)[.!?]*$/iu.exec(message)?.[1];
+}

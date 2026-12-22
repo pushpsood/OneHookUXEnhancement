@@ -1,4 +1,5 @@
 import { recordStatus, span } from './telemetry';
+import { serializeRecommendations, type RecommendProfilesInternalResponseContent } from './generated/recommendProfiles';
 import { OneHook } from 'onehook-api-client';
 import { HttpRequest, HttpResponse } from '@smithy/protocol-http';
 import type { RequestSigner } from './oneHookDataClient';
@@ -52,7 +53,12 @@ function urlOf(request: HttpRequest): URL {
   return url;
 }
 
-export function createOneHookApiClient({ baseUrl, signer, timeoutMs, fetchImpl = fetch }: OneHookApiOptions): OneHook {
+interface RecommendationOperation {
+  recommendProfilesInternal(input: Parameters<typeof serializeRecommendations>[0], signal?: AbortSignal):
+    Promise<RecommendProfilesInternalResponseContent>;
+}
+
+export function createOneHookApiClient({ baseUrl, signer, timeoutMs, fetchImpl = fetch }: OneHookApiOptions): OneHook & RecommendationOperation {
   const client = new OneHook({
     endpoint: baseUrl,
     maxAttempts: 1,
@@ -109,5 +115,24 @@ export function createOneHookApiClient({ baseUrl, signer, timeoutMs, fetchImpl =
     },
     { step: 'finalizeRequest', name: 'oneHookSigV4', priority: 'low' },
   );
-  return client;
+  // The pinned npm SDK predates this operation. Use its generated Smithy binding until publication.
+  return Object.assign(client, {
+    async recommendProfilesInternal(input: Parameters<typeof serializeRecommendations>[0], signal?: AbortSignal) {
+      const { path, ...request } = serializeRecommendations(input);
+      const url = new URL(baseUrl.replace(/\/$/, '') + path);
+      const headers = await span('onehook.sign', () => signer.sign({ ...request, url }));
+      return span('onehook.request', async () => {
+        const timeout = AbortSignal.timeout(timeoutMs);
+        const response = await fetchImpl(url.toString(), {
+          ...request, headers, redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        });
+        recordStatus(response.status);
+        if (!response.ok) {
+          const body = await response.json().catch(() => ({})) as {code?: string};
+          throw Object.assign(new Error('Matching unavailable'), { code: body.code, $metadata: { httpStatusCode: response.status } });
+        }
+        return await response.json() as RecommendProfilesInternalResponseContent;
+      });
+    },
+  });
 }

@@ -6,6 +6,7 @@ import type { ContextualChatInput } from '../contextTypes';
 import type { MrOneHookPlan } from '../generated/mrOneHookModels';
 import type { ChatSession } from '../plaintextChatSessionStore';
 import { reviewQuestion } from './discoveryReview';
+import { matchPreferenceEdit } from './recommendations';
 import { memoryCommand } from './memory';
 import type { TurnServices } from './runTurn';
 import { Refusal } from './turnContext';
@@ -14,7 +15,7 @@ import { Refusal } from './turnContext';
 // appending a session turn, evicting chat history or charging the daily quota.
 export async function memberControl(
   input: ContextualChatInput, subject: string, plan: MrOneHookPlan, session: ChatSession | undefined,
-  services: Pick<TurnServices, 'feedback' | 'memory' | 'actions' | 'suggestionRecorder' | 'reviewDiscovery'>, memberToken?: string,
+  services: Pick<TurnServices, 'feedback' | 'memory' | 'actions' | 'suggestionRecorder' | 'reviewDiscovery' | 'recommendations'>, memberToken?: string,
 ): Promise<string | undefined> {
   if (input.contextRequestId || input.attachmentIds.length) return;
   const message = input.message;
@@ -38,7 +39,8 @@ export async function memberControl(
     return accepted ? 'Thank you for the feedback.' : 'You already rated that reply recently.';
   }
   const command = memoryCommand(message);
-  if (command) {
+  if (command && !(services.recommendations && !input.matchId && command.kind === 'help'
+    && matchPreferenceEdit(message))) {
     if (input.matchId) return 'Use personal chat to manage your memory. I didn’t read or change your preferences.';
     if (!services.memory) throw new Refusal(503, 'MEMORY_NOT_CONFIGURED');
     return services.memory.control(subject, command);

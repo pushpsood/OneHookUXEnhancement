@@ -7,7 +7,7 @@ import uuid
 GROUP = 'onehook-chatbot-rg'
 SOURCE = 'OneHook-MrOneHook-gamma-Role'
 ASSIGNMENTS = {
-    'api': ['InvokeAiContextRoute', 'InvokeChatMessageCertificateKeysRoute', 'InvokeSuggestionRoute',
+    'api': ['InvokeAiContextRoute', 'InvokeChatMessageCertificateKeysRoute', 'InvokeChatRecommendationsRoute',
             'InvokeStateMatchingStatusRoute', 'InvokeStateMembershipRoute', 'InvokeStateProHandoverConfirmationRoute'],
     'erasure': ['ConsumeUxErasureQueue'],
     'handover': ['ConsumeMrOneHookEntitlementsQueue', 'InvokeStateMembershipRoute', 'InvokeStateProHandoverConfirmationRoute'],

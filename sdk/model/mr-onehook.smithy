@@ -431,6 +431,10 @@ enum Mood {
 }
 
 structure ProductConnectionChatRequest {
+    /// Optional card interactions from this personal chat. Opaque receipt followed by .open, .dwell or .skip.
+    @length(max: 15)
+    recommendationEvents: StringList,
+
     /// A UUID makes the turn idempotent: it becomes the `requestId`, and a repeated turn is stored once.
     /// Anything else is ignored and a new id is minted.
     @httpHeader("Idempotency-Key")
@@ -540,9 +544,31 @@ structure SessionOptions {
     replaceLeastRecent: Boolean
 }
 
-/// Server-owned, optional, short-lived presentation hints. Replies are suggestions,
-/// never auto-executed. Only a single-use code can confirm a Discover write.
+/// A profile selected by Matching for a live personal chat. Treat the receipt as opaque.
+structure ChatRecommendation {
+    /// First published matching picture. Resolve a thumbnail with this response's view pass.
+    photoKey: String
+    @required
+    userId: String
+    @required
+    displayName: String
+    @required
+    reason: String
+    difference: String
+    @required
+    receipt: String
+}
+
+@length(max: 5)
+list ChatRecommendations {
+    member: ChatRecommendation
+}
+
+/// Server-owned short-lived presentation hints. Send suggested replies only after a member selects one.
 structure ChatNextStep {
+    /// Live response only. Never restored from saved sessions.
+    profiles: ChatRecommendations,
+    viewPass: String,
     @required
     kind: String,
     @required

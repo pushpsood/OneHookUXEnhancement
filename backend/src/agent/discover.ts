@@ -2,17 +2,9 @@ import { discoverDenied } from '../knowledge/plans';
 import type { ContextualChatInput } from '../contextTypes';
 import type { MatchSuggestion, SuggestionMember, SuggestionRecorder, SuggestionStatus } from '../matchingSuggestionClient';
 import type { ChatNextStep } from '../generated/mrOneHookModels';
-import { knownTopics, literalTerms, splitTopics, topic } from './topics';
+import { knownTopics, literalTerms, requestTerms, splitTopics, topic } from './topics';
 
 export const reuseInterests = /^preview my saved interests for discover[.!?]?$/i;
-const find = /^(?:onehook[, ]+)?(?:please |can you |could you )?(?:find|suggest|look for|show|match me with) (?:me )?(?:someone|people|a match|matches|a partner)(?: (.*?))?[.!?]*$/iu;
-function requestTerms(message: string) {
-  const direct = find.exec(message)?.[1];
-  if (direct) return direct;
-  return /^(?:mujhe (?:koi )?aisa (?:insaan )?(?:chahiye|dhundo|dhoondo) (?:jise|jisko)|मुझे ऐसा कोई चाहिए जिसे) (.+?) (?:pasand (?:ho|hai)|पसंद हो)[.!?]*$/iu.exec(message)?.[1]
-    ?? /^(?:busco|encuéntrame) a? ?alguien (?:a quien le (?:guste|gusten)|que disfrute de) (?:el |la |los |las )?(.+?)[.!?]*$/iu.exec(message)?.[1];
-}
-
 const begin = /^(?:find a match|find me someone|refine my matches|discover by interest|find me someone who enjoys)[.!?]*$/i;
 const cancel = /^(?:cancel|stop|never ?mind|skip|new topic|forget it|start over|no thanks)[.!?]*$/i;
 
