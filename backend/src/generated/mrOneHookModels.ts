@@ -94,6 +94,8 @@ export interface ChatNextStep {
 
 /** A profile selected by Matching for a live personal chat. Treat the receipt as opaque. */
 export interface ChatRecommendation {
+  /** First published matching picture. Resolve a thumbnail with this response's view pass. */
+  photoKey?: string;
   userId: string;
   displayName: string;
   reason: string;

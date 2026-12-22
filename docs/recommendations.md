@@ -37,6 +37,10 @@ sequenceDiagram
     Planner->>Planner: Choose one response and validate cards
     Planner->>Memory: Update bounded preferences and strategy
     Planner-->>App: Reply and live cards, valid for five minutes
+    opt A main picture is available
+        App->>Profile: First picture key, THUMBNAIL size and the card's matching pass
+        Profile-->>App: Short-lived link to the approved crop or unavailable
+    end
     opt Member opens a card
         App->>Profile: Existing read with viewer-bound pass
         Profile-->>App: Scrollable read-only preview or unavailable
@@ -65,6 +69,7 @@ The recommendation path uses one shared 6.5-second model and retrieval signal, a
 
 - An explicit preference outweighs browsing behavior. “I don’t like short girls” creates a direction toward taller profiles. The system assigns no height cutoff. A precise height range in Matching stays subject to that member’s dealbreaker setting.
 - Recent connections contribute only repeated interest overlap across at least two past partners within 90 days. Matching excludes blocks from this aggregate. Names, history rows, location, user IDs, passes and reverse preferences are omitted from ranking prompts.
+- Matching looks up only the first picture of each shortlisted member in one query. The key stays out of model prompts and learning memory. Loading the thumbnail sends no learning signal. If the photo is missing or access fails, the initial or placeholder stays visible.
 - A random receipt links a card to its member. An open contributes one point, a preview still open after ten seconds contributes two, and a skip contributes minus three. The strongest reaction replaces the earlier one. An ignored card is neutral. The next personal text turn carries up to 15 events. Closing the app first can lose unsent events.
 - Match memory keeps eight likes and eight dislikes, 16 weighted interests, six outcomes, three strategy lessons and at most 20 recent card references. The ten-minute reference window uses hashes for suppression and is pruned when processing another turn. It shares the existing preference blob and its 90-day inactivity expiry. Saved chat history has separate retention.
 - The failure check uses explicit negatives, repeated lack of progress, skipped profiles and a model classification of unclear responses. Lessons link the last act and outcome to a concrete strategy such as changing the activity, asking about a tradeoff or pausing. Later agent prompts carry the lesson and recent outcomes. This is inference-time adaptation.

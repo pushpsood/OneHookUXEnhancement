@@ -258,7 +258,12 @@ export class RecommendationPlanner {
       const row = rows[i]!;
       if (row.differences.length && (ranking.exception !== i || state.lessons.at(-1)?.guidance === 'stayClose')) continue;
       const receipt = randomUUID();
+      // The media key belongs only on the live card, never in model input or match memory.
+      const key = row.photoKey;
+      const photoKey = typeof key === 'string' && !key.includes('..') &&
+        /^media\/([^/]+)\/(?:chat|matching)\/[a-zA-Z0-9._/-]+$/.exec(key)?.[1] === row.userId ? key : undefined;
       cards.push({ receipt, userId: row.userId, displayName: row.displayName, reason: row.reason,
+        ...(photoKey && { photoKey }),
         ...(row.differences.length && { difference: 'A little outside your usual preferences for '
           + row.differences.map(k => differences[k]).join(', ') + '.' }) });
       state.impressions.push({ receipt, target: stableReference(row.userId), tags: tags[i]!, until: this.now() + 600_000 });
