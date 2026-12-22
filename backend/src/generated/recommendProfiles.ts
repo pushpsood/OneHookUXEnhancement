@@ -12,6 +12,7 @@ export interface RecommendProfilesInternalResponseContent {
   viewPass?: string;
 }
 export interface RecommendationCandidate {
+  photoKey?: string;
   userId: string;
   displayName: string;
   interests: string[];

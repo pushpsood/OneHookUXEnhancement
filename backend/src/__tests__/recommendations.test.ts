@@ -12,6 +12,7 @@ import { stableReference } from '../plaintextChatSessionStore';
 function batch() {
   return { profiles: Array.from({length: 7}, (_, i) => ({
     userId: 'private-id-' + i, displayName: 'Private Name ' + i, interests: ['MUSIC'],
+    photoKey: i === 1 ? 'media/private-id-1/chat/first' : 'media/someone-else/matching/other',
     differences: i === 1 ? ['height'] : [], reason: 'Enjoys music.',
   })), viewPass: 'viewer-proof' };
 }
@@ -42,6 +43,8 @@ test('one selected reply, five real profiles, a grounded difference, no identity
   assert.equal(first?.step?.profiles?.length,5);
   assert.equal(new Set(first?.step?.profiles?.map(p => p.userId)).size,5);
   assert.equal(first?.step?.profiles?.[0]?.userId,'private-id-1');
+  assert.equal(first?.step?.profiles?.[0]?.photoKey, 'media/private-id-1/chat/first');
+  assert.ok(first?.step?.profiles?.slice(1).every(card => !card.photoKey));
   assert.match(first!.step!.profiles![0]!.difference!, /height range/);
   assert.deepEqual(f.requests[0]?.topics, ['music']);
   assert.equal(f.requests[0]?.memberToken, 'token-proof');

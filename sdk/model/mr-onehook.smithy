@@ -546,6 +546,8 @@ structure SessionOptions {
 
 /// A profile selected by Matching for a live personal chat. Treat the receipt as opaque.
 structure ChatRecommendation {
+    /// First published matching picture. Resolve a thumbnail with this response's view pass.
+    photoKey: String
     @required
     userId: String
     @required

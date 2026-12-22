@@ -892,6 +892,7 @@ Empty response object `{}` returned on `204 No Content`.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `photoKey` | `string` | No | First matching picture. Request the THUMBNAIL size using the response’s view pass. |
 | `userId` | `string` | Yes | Target of a read-only matching profile preview. |
 | `displayName` | `string` | Yes | Name supplied by Matching. |
 | `reason` | `string` | Yes | Grounded reason for this suggestion. |
