@@ -1,4 +1,6 @@
-import { recordError } from '../telemetry';
+import { verifyEvidence, EvidenceIncident } from './integrity.cjs';
+export { EvidenceIncident } from './integrity.cjs';
+import { recordError, span } from '../telemetry';
 import type { ContainerClient } from '@azure/storage-blob';
 import { stableReference } from '../plaintextChatSessionStore';
 import { clean, type Exchange, type Receipt, type Receipts } from './receipt';
@@ -20,11 +22,14 @@ interface Pending {
   hasDetail?: boolean;
 }
 interface Retention {
+  format?: 'inline';
+  ciphertext?: string;
   rev: string;
   previous?: string;
   fault?: boolean;
 }
 interface Record {
+  incident?: { code: string; at: string; notified?: boolean };
   evidence?: Retention;
   cleanupReady?: boolean;
   closure?: { id: string; reason: string; actor: string; at: string; request: string };
@@ -46,14 +51,18 @@ interface Record {
 export interface InboxStore {
   read(path: string): Promise<{ data: Record; etag: string } | undefined>;
   write(path: string, data: Record, etag?: string): Promise<boolean>;
-  due(now: number): AsyncIterable<string>;
-  reconcile?(path: string, data: Record, keys: Receipts): Promise<string | undefined>;
+  due(now: number): AsyncIterable<{ path: string; auditOnly: boolean }>;
+  verify(path: string, row: { data: Record; etag: string }, keys: Receipts): Promise<string>;
+  cleanup(path: string, row: { data: Record; etag: string }): Promise<void>;
   existing?(prefix: string, wanted: Set<string>): Promise<string[]>;
 }
 const conflicts = (error: unknown) => [409, 412].includes((error as { statusCode: number }).statusCode);
 
 export class BlobInbox implements InboxStore {
-  constructor(private readonly container: ContainerClient) {}
+  constructor(
+    private readonly container: ContainerClient,
+    private readonly wake?: ReviewQueue,
+  ) {}
   async read(path: string) {
     const blob = this.container.getBlockBlobClient(path);
     try {
@@ -76,6 +85,7 @@ export class BlobInbox implements InboxStore {
         conditions: etag ? { ifMatch: etag } : { ifNoneMatch: '*' },
         metadata: {
           ...(data.cleanupReady && data.evidence && { cleanup: 'pending' }),
+          ...(data.incident && { integrity: data.incident.notified ? 'blocked' : 'notify' }),
           due: String(data.pending?.due ?? 0),
           dispatch:
             data.ticket?.status === 'synthetic' ||
@@ -92,76 +102,84 @@ export class BlobInbox implements InboxStore {
       return false;
     }
   }
-  // Only the intake worker can decrypt. The two replicas live outside session
-  // retention but under the member's erase prefix. No path comes from a model.
-  async reconcile(path: string, data: Record, keys: Receipts) {
-    const proof = data.evidence;
-    if (!proof) return data.pending?.sealed;
-    const rev = proof.rev;
-    if (![rev, proof.previous ?? rev].every((r) => /^[\w-]{43}$/.test(r)))
-      throw Error('Bad evidence revision');
-    const load = async (id: string, role: string) => {
-      const blob = this.container.getBlockBlobClient(path + '.evidence/' + id + '/' + role);
-      try {
-        const { etag, readableStreamBody } = await blob.download();
-        if (!etag || !readableStreamBody) throw Error('Incomplete evidence read');
-        const bytes: Buffer[] = [];
-        for await (const part of readableStreamBody) bytes.push(Buffer.from(part));
-        return { blob, etag, value: Buffer.concat(bytes).toString() };
-      } catch (e) {
-        if ((e as { statusCode?: number }).statusCode !== 404) throw e;
-        return { blob, etag: undefined, value: '' };
-      }
-    };
-    const replicas = (id: string) => Promise.all(['primary', 'recovery'].map((role) => load(id, role)));
-    const copies = await replicas(rev);
-    const purge = data.cleanupReady && ['resolved', 'synthetic'].includes(data.ticket?.status ?? '');
-    const value = [data.pending?.sealed, ...copies.map((c) => c.value)].find(
-      (x) => x && stableReference(x) === rev,
-    );
-    if (!purge) {
-      if (!value) throw Error('Feedback evidence unavailable');
-      try {
-        keys.open(path, value);
-      } catch {
-        throw Error('Feedback evidence unavailable');
-      }
-    }
-    const target = purge ? '' : value!;
-    const changes = copies.filter((c) => c.value !== target);
-    if (purge && proof.previous) changes.push(...(await replicas(proof.previous)).filter((c) => c.value));
-    if (!changes.length && !purge && !proof.fault && (!data.pending || data.pending.sealed === target))
-      return target;
-    const row = await this.read(path);
-    if (row?.data.evidence?.rev !== rev || !!row.data.cleanupReady !== !!data.cleanupReady) return;
-    for (const { blob, etag } of changes) {
-      try {
-        const saved = await blob.uploadData(Buffer.from(target), {
-          conditions: etag ? { ifMatch: etag } : { ifNoneMatch: '*' },
-          metadata: { status: purge ? 'purged' : 'protected' },
-        });
-        // Account erasure can race an absent-copy repair. Never leave an orphan.
-        if (!purge && !(await this.read(path))) {
-          await blob.uploadData(Buffer.alloc(0), { conditions: { ifMatch: saved.etag! } });
-          return;
-        }
-      } catch (e) {
-        if (!conflicts(e)) throw e;
-        if ((await blob.downloadToBuffer()).toString() !== target) throw Error('Evidence repair conflict');
-      }
-    }
-    const fresh = row.data;
-    if (purge) {
-      delete fresh.evidence;
-      delete fresh.cleanupReady;
-    } else {
-      if (!fresh.evidence?.fault && (!fresh.pending || fresh.pending.sealed === target)) return target;
-      delete fresh.evidence!.fault;
-      if (fresh.pending) fresh.pending.sealed = target;
-    }
-    if (!(await this.write(path, fresh, row.etag))) throw Error('Evidence reconciliation conflict');
-    return target;
+  private legacy(path: string, rev: string, role: string) {
+    return this.container.getBlockBlobClient(path + '.evidence/' + rev + '/' + role);
   }
+
+  // A signed receipt is authenticated before use. Availability errors stay
+  // retryable. Never turn a timeout, 403 or service failure into evidence loss.
+  async verify(path: string, row: { data: Record; etag: string }, keys: Receipts): Promise<string> {
+    const { data } = row;
+    try {
+      const ciphertext = await verifyEvidence(data, async (rev: string, role: string) =>
+        (await this.legacy(path, rev, role).downloadToBuffer()).toString(),
+      );
+      try {
+        const event = keys.open(path, ciphertext);
+        if (
+          event.helpful !== data.helpful ||
+          !!event.detail !== !!(data.pending?.hasDetail ?? data.ticket?.hasDetail)
+        )
+          throw new Error();
+      } catch {
+        throw new EvidenceIncident('corrupt');
+      }
+      return ciphertext;
+    } catch (error) {
+      if (!(error instanceof EvidenceIncident)) throw error;
+      if (!data.incident) {
+        await signalIncident(error);
+        const incident = { code: error.code, at: new Date().toISOString() };
+        // Never overwrite an erasure, a new rating revision or a concurrent
+        // decision. The next attempt must revalidate the winning revision.
+        if (await this.write(path, { ...data, incident }, row.etag)) {
+          // A notification is a reference only. The minute sweep retries
+          // delivery until the engineering worker acknowledges the alert.
+          try {
+            await this.wake?.send(eventFor(path, incident.at), Date.now());
+          } catch (failure) {
+            recordError(failure, undefined, 'degraded');
+          }
+        }
+      }
+      throw error;
+    }
+  }
+
+  // Only synchronized resolutions and explicit test fixtures are eligible.
+  // External legacy objects can be cleared, never created or reconstructed.
+  async cleanup(path: string, row: { data: Record; etag: string }) {
+    const { data } = row;
+    if (
+      !data.cleanupReady ||
+      data.incident ||
+      data.evidence?.fault ||
+      !['resolved', 'synthetic'].includes(data.ticket?.status ?? '')
+    )
+      return;
+    if (data.evidence) {
+      for (const rev of [data.evidence.format ? undefined : data.evidence.rev, data.evidence.previous]) {
+        if (!rev) continue;
+        if (!/^[\w-]{43}$/.test(rev)) throw Error('Invalid evidence revision');
+        for (const role of ['primary', 'recovery']) {
+          const blob = this.legacy(path, rev, role);
+          try {
+            const { etag } = await blob.getProperties();
+            if (!etag) throw Error('Missing revision');
+            await blob.uploadData(Buffer.alloc(0), {
+              conditions: { ifMatch: etag },
+              metadata: { status: 'purged' },
+            });
+          } catch (error) {
+            if ((error as { statusCode?: number }).statusCode !== 404) throw error;
+          }
+        }
+      }
+    }
+    const { evidence: _release, cleanupReady: _ready, ...audit } = data;
+    if (!(await this.write(path, audit, row.etag))) throw Error('Evidence cleanup conflict');
+  }
+
   // One member-scoped listing skips reads for unrated messages. Never scan another member's partition.
   async existing(prefix: string, wanted: Set<string>) {
     const found: string[] = [];
@@ -174,24 +192,22 @@ export class BlobInbox implements InboxStore {
 
   async *due(now: number) {
     for await (const item of this.container.listBlobsFlat({ prefix: 'feedback/', includeMetadata: true })) {
-      if (!item.name.endsWith('.json')) continue;
-      if (
-        item.metadata?.cleanup === 'pending' ||
-        (item.metadata?.status === 'open' &&
-          item.metadata.dispatch === 'complete' &&
-          item.name.charCodeAt(53) % 12 === Math.floor(now / 300000) % 12)
-      )
-        yield item.name;
-      else if (
-        item.metadata?.status === 'open' &&
-        item.metadata.dispatch !== 'complete' &&
-        Number(item.metadata.due ?? 0) <= now
-      )
-        yield item.name;
-      else if (!item.metadata || (item.metadata.status === 'pending' && Number(item.metadata.due) <= now))
-        yield item.name;
+      if (!item.name.endsWith('.json') || item.metadata?.integrity === 'blocked') continue;
+      const meta = item.metadata;
+      if (!meta || meta.cleanup === 'pending' || meta.status === 'open' || meta.status === 'pending') {
+        yield {
+          path: item.name,
+          auditOnly: !!meta && (meta.dispatch === 'complete' || Number(meta.due) > now),
+        };
+      }
     }
   }
+}
+
+export async function signalIncident(error: InstanceType<typeof EvidenceIncident>) {
+  await span('feedback.evidence', async () =>
+    recordError(error, error.code === 'missing' ? 'evidence.missing' : 'evidence.corrupt'),
+  );
 }
 
 export class InvalidVote extends Error {}
@@ -332,6 +348,7 @@ export class FeedbackInbox implements FeedbackPort {
           const first = previous.pending;
           if (previous.ticket || !first || first.attempts || !first.explainUntil || now >= first.explainUntil)
             throw new VoteLocked('FEEDBACK_WINDOW_EXPIRED', rating);
+          const sealed = await this.store.verify(path, existing, this.receipts);
           if (extend) {
             // Only an activity signal reaches the service. Never store a draft or track keystrokes.
             if (first.extensionUsed) throw new VoteLocked('FEEDBACK_EXTENSION_USED', rating);
@@ -351,7 +368,6 @@ export class FeedbackInbox implements FeedbackPort {
             return { reviewed: false, rating: project(data, this.now()) };
           }
           // A restored receipt cannot replace the evidence attached to the first vote.
-          const sealed = (await this.store.reconcile?.(path, previous, this.receipts)) ?? first.sealed;
           const original: Evidence = this.receipts.open(path, sealed);
           evidence = { ...original, detail: event.detail! };
         }
@@ -370,11 +386,12 @@ export class FeedbackInbox implements FeedbackPort {
           pending,
           evidence: {
             rev: stableReference(pending.sealed),
-            ...(existing?.data.evidence && { previous: existing.data.evidence.rev }),
+            format: 'inline',
+            ...(existing?.data.evidence &&
+              !existing.data.evidence.format && { previous: existing.data.evidence.rev }),
           },
         };
         if (await this.store.write(path, data, existing?.etag)) {
-          await this.store.reconcile?.(path, data, this.receipts);
           // The conditional write is the commit point. Failed or interrupted
           // sends leave a durable, independently recoverable pending record.
           try {

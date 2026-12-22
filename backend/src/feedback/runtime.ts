@@ -13,7 +13,7 @@ export function startFeedback(container: ContainerClient, queue: ReviewQueue): F
   async function initialize() {
     try {
       const keys = await job('feedback.initialize', () => receiptKey(container));
-      const store = new BlobInbox(container);
+      const store = new BlobInbox(container, queue);
       inbox = new FeedbackInbox(store, keys, queue);
       desk = new TicketDesk(container, store, keys, queue);
     } catch {

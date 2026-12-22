@@ -58,7 +58,7 @@ flowchart LR
   Sol -->|escalate once if needed| Astra
   Sol -->|typed diagnosis| Worker
   Astra -->|typed diagnosis| Worker
-  Worker -->|replace evidence atomically| Ticket[(Admin ticket)]
+  Worker -->|retain evidence atomically| Ticket[(Admin ticket)]
   Ticket --> Desk[OneHook Admin API]
 ```
 
@@ -66,7 +66,7 @@ flowchart LR
 
 The [review Function](../backend/src/feedback/worker.ts) checks the current revision and acquires a 60-second conditional claim when diagnosis is enabled. Concurrent, obsolete, erased and already completed deliveries cannot publish a second ticket. A crash can repeat inference after claim expiry. Only the current ETag can commit. Classification errors schedule retries after 30, 60 and 120 seconds. The fourth failure creates a developer review ticket. Elapsed time alone cannot discard evidence. The [host](../backend/worker/host.json) separately retries failed queue deliveries after 12 seconds up to five dequeues, then moves the reference to `mr-feedback-poison`.
 
-Every five minutes a monitored timer lists metadata under `feedback/` and republishes pending records overdue by at least one minute. This recovers interrupted sends and abandoned claims. It runs once across replicas and does no inference. Its listing cost grows with retained tickets. Inspect queue depth, poison messages, recovery failures, delivery delay, review attempts and human escalations. For repeated errors, check the identity, receipt key and model quota before replaying references. Never delete the receipt key to fix a worker failure. Roll the Function back using its previous verified ZIP while preserving storage and the queue.
+Every minute a monitored timer checks [evidence integrity](feedback-resolution.md), lists metadata under `feedback/` and republishes pending records overdue by at least one minute. This recovers interrupted sends and abandoned claims. It runs once across replicas and does no inference. Its listing cost grows with retained tickets. Inspect queue depth, poison messages, recovery failures, delivery delay, review attempts and human escalations. For repeated errors, check the identity, receipt key and model quota before replaying references. Never delete the receipt key to fix a worker failure. Roll the Function back using its previous verified ZIP while preserving storage and the queue.
 
 See [queue triggers](https://learn.microsoft.com/en-us/azure/azure-functions/functions-bindings-storage-queue-trigger) and [delayed visibility](https://learn.microsoft.com/en-us/rest/api/storageservices/put-message).
 
@@ -78,7 +78,7 @@ The shared portal has its own release approval. Publishing its code does not act
 
 ### From a ticket to a reviewed fix
 
-The [Azure engineering workflow](../automation/review/README.md) automatically opens a private developer issue for each actionable gamma ticket. The existing five-minute recovery pass also repairs missed engineering notifications. External dependencies remain open with the required components visible in Admin and Azure Boards. Uncertain or sensitive cases go to developer investigation.
+The [Azure engineering workflow](../automation/review/README.md) automatically opens a private developer issue for each actionable gamma ticket. The existing one-minute timer also retries missed engineering notifications. External dependencies remain open with the required components visible in Admin and Azure Boards. Uncertain or sensitive cases go to developer investigation.
 
 For a supported Mr. OneHook defect, the [Azure replay job](../automation/review/replay.yml) reproduces the failure with a fresh synthetic member session and freezes the turn sequence and expectations. The agent proposes a change and runs a new regression test against the original and proposed commits. A confirmed failure followed by a passing result permits a pull request. Human approval and successful validation of the current commit are mandatory before merge. The worker verifies the deployed revision, live suites and a new API replay of the same conversation against the approved merge before resolving the original report and emailing the gamma mailbox.
 

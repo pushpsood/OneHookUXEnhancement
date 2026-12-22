@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { settle } from '../closure.mjs';
 function setup() {
   const c = { key: 'b'.repeat(64) },
@@ -17,7 +18,11 @@ function setup() {
     c,
     etag: 'test',
     data: {
-      evidence: { rev: 'v' },
+      evidence: {
+        format: 'inline',
+        ciphertext: 'original',
+        rev: createHash('sha256').update('original').digest('base64url'),
+      },
       ticket: { status: 'open', engineering: { status: 'closing' } },
       closure: {
         reason: 'duplicate',
@@ -166,4 +171,67 @@ test('a closure before initial intake creates in the default state, transitions 
   await settle(s, row, { ...io, board: (next) => board(row.c, next, async () => {}) });
   assert.equal(reads, 2);
   assert.equal(item.fields['System.State'], 'Done');
+});
+
+test('a missing or corrupt envelope prevents side effects even with a valid pending closure', async () => {
+  for (const damage of [
+    (d) => delete d.evidence,
+    (d) => (d.evidence.ciphertext = 'changed'),
+    (d) => (d.incident = { code: 'corrupt' }),
+  ]) {
+    const { s, row, io, log } = setup();
+    damage(row.data);
+    await assert.rejects(settle(s, row, io), /FEEDBACK_EVIDENCE_UNAVAILABLE/);
+    assert.deepEqual(log, []);
+    assert.equal(s.done, undefined);
+  }
+});
+
+import { reportLoss, requireEvidence } from '../integrity.mjs';
+test('latch before email, retry only notification, keep the original opaque operation on delivery retries', async () => {
+  const writes = [],
+    notifications = [];
+  const ref = 'private reference',
+    row = {
+      data: { ticket: { status: 'open' } },
+      etag: 'v1',
+      blob: {
+        uploadData: async (body, opts) => {
+          assert.equal(opts.conditions.ifMatch, row.etag);
+          row.etag = 'v' + (writes.length + 2);
+          row.data = JSON.parse(body);
+          writes.push(opts.metadata.integrity);
+          return { etag: row.etag };
+        },
+      },
+    };
+  await assert.rejects(
+    reportLoss(ref, row, 'missing', async (id) => {
+      assert.equal(row.data.incident.code, 'missing');
+      notifications.push(id);
+      throw Error('mail timeout');
+    }),
+    /mail timeout/,
+  );
+  await assert.rejects(requireEvidence(row), /FEEDBACK_EVIDENCE_UNAVAILABLE/);
+  await reportLoss(ref, row, 'missing', async (id) => {
+    notifications.push(id);
+    return true;
+  });
+  await reportLoss(ref, row, 'missing', async () => assert.fail('duplicate notification'));
+  assert.deepEqual(writes, ['notify', 'blocked']);
+  assert.match(notifications[0], /^[a-f0-9-]{36}$/);
+  assert.equal(notifications[0], notifications[1]);
+  assert.equal(row.data.evidence, undefined);
+  assert.equal(row.data.ticket.status, 'open');
+});
+test('a transient storage failure blocks side effects without declaring a loss', async () => {
+  const { s, row, io, log } = setup();
+  delete row.data.evidence.format;
+  row.loadEvidence = async () => {
+    throw Object.assign(Error('timeout'), { statusCode: 503 });
+  };
+  row.reportIncident = () => assert.fail('must retry');
+  await assert.rejects(settle(s, row, io), /timeout/);
+  assert.deepEqual(log, []);
 });

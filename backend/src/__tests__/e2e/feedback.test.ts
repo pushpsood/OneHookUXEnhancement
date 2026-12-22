@@ -120,3 +120,46 @@ for (const action of ['fix','investigate']) test(`Azurite: only one admin can re
     assert.deepEqual(dispatch,[path,path,path]);
   } finally {await container.delete();}
 });
+
+import { Tracer, type TraceRow } from '../../telemetry';
+test('Azurite: a lost exchange blocks Admin and redelivery, raises one private incident and stays blocked if bytes reappear', async () => {
+  const container = BlobServiceClient.fromConnectionString(process.env.AZURITE_CONNECTION_STRING!).getContainerClient('incident' + Date.now());
+  await container.create();
+  try {
+    const keys=await receiptKey(container), db=new BlobInbox(container);
+    const jobs:ReviewEvent[]=[];
+    const queue={send:async(job:ReviewEvent)=>{jobs.push(job);}};
+    const inbox=new FeedbackInbox(db,keys,queue);
+    const feedbackToken=inbox.issue('member',{requestId:randomUUID(),question:'private question',reply:'private answer',connected:false,privateContext:false});
+    await inbox.submit('member',{feedbackToken,helpful:false,detail:'sensitive note'});
+    const worker=new FeedbackWorker(db,keys,{review:async()=>'confusing'},queue);
+    await worker.deliver(jobs[0]);
+    const path=jobs[0]!.ref;
+    const desk=new TicketDesk(container,db,keys,queue);
+    const handle=(await desk.review({},'tester')).tickets[0]!.handle;
+    const row=(await db.read(path))!;
+    const original=row.data.evidence!;
+    delete row.data.evidence;
+    assert.ok(await db.write(path,row.data,row.etag));
+    const rows:TraceRow[]=[];
+    const tracer=new Tracer('api','a'.repeat(40),r=>rows.push(r));
+    const close=()=>tracer.task('feedback.admin',()=>desk.review({resolve:handle,reason:'duplicate'},'tester'));
+    await assert.rejects(close(),/FEEDBACK_EVIDENCE_UNAVAILABLE/);
+    await assert.rejects(tracer.task('feedback.admin',()=>desk.review({resume:handle,focus:'concurrency',expectation:'deduplicate'},'tester')),/FEEDBACK_EVIDENCE_UNAVAILABLE/);
+    await worker.recover();
+    const blocked=(await db.read(path))!;
+    assert.equal(blocked.data.incident?.code,'missing');
+    assert.equal(blocked.data.evidence,undefined);
+    assert.equal(blocked.data.closure,undefined);
+    assert.equal(blocked.data.ticket?.status,'open');
+    assert.equal(jobs.length,1);
+    const item=(await desk.review({},'tester')).tickets[0]!;
+    assert.equal(item.evidenceState,'blocked');
+    assert.equal(item.investigation,undefined);
+    assert.ok(await db.write(path,{...blocked.data,evidence:original},blocked.etag));
+    await assert.rejects(close(),/FEEDBACK_EVIDENCE_UNAVAILABLE/);
+    const events=rows.filter(r=>r.Operation==='feedback.evidence');
+    assert.deepEqual(events.map(r=>[r.Outcome,r.Fault]),[['failed','evidence.missing']]);
+    assert.doesNotMatch(JSON.stringify(rows),/private question|sensitive note|feedback\//);
+  } finally {await container.delete();}
+});

@@ -1,3 +1,4 @@
+import { requireEvidence, reportLoss } from './integrity.mjs';
 import { submitFeedbackMerge } from './feedback-merge.mjs';
 import {
   historicalProof,
@@ -190,19 +191,69 @@ export function ticket(b) {
   );
 }
 export const board = boards(ado);
-export async function readCase(ref) {
+async function evidenceAlert(operation) {
+  const cfg = await config();
+  const base = 'https://' + cfg.endpoint;
+  const scope = 'https://communication.azure.com/.default';
+  try {
+    const last = await azure(base + '/emails/operations/' + operation + '?api-version=2023-03-31', scope);
+    if (last.status === 'Succeeded') return true;
+    if (['Failed', 'Canceled'].includes(last.status)) throw Error('Incident delivery failed');
+    return false;
+  } catch (error) {
+    if (!error.message.includes(' status 404')) throw error;
+  }
+  await azure(
+    base + '/emails:send?api-version=2023-03-31',
+    'https://communication.azure.com/.default',
+    'POST',
+    {
+      senderAddress: cfg.sender,
+      recipients: { to: [{ address: 'azure@onehook.club' }] },
+      content: {
+        subject: 'Critical | Gamma feedback evidence unavailable',
+        plainText:
+          'Investigation and closure are blocked. Check the Gamma feedback desk and storage audit logs. No evidence was reconstructed.',
+      },
+    },
+    { 'Operation-Id': operation },
+  );
+  return false;
+}
+export async function readCase(ref, expectedOpen = false) {
   if (!isRef(ref)) throw Error('Invalid record');
   const blob = ticket({ path: ref, id: ref.slice(-48, -5) });
   let response;
   try {
     response = await blob.download();
   } catch (error) {
-    if (error.statusCode === 404) return;
-    throw error;
+    if (error.statusCode !== 404) throw error;
+    if (!expectedOpen) return;
+    await reportLoss(ref, undefined, 'missing', evidenceAlert);
+    await requireEvidence(undefined);
   }
   const data = JSON.parse(Buffer.concat(await Array.fromAsync(response.readableStreamBody)).toString('utf8'));
-  const c = readReport(ref, data);
-  return { blob, data, c, etag: response.etag };
+  const row = {
+    blob,
+    data,
+    etag: response.etag,
+    loadEvidence: async (revision, role) =>
+      (
+        await new BlockBlobClient(
+          blob.url + '.evidence/' + revision + '/' + role,
+          identity,
+        ).downloadToBuffer()
+      ).toString(),
+    reportIncident: (code) => reportLoss(ref, row, code, evidenceAlert),
+  };
+  if (data.incident && !data.incident.notified) await row.reportIncident(data.incident.code);
+  if (
+    data.incident ||
+    data.ticket?.status === 'open' ||
+    (data.resolution && data.evidence && !data.cleanupReady && data.ticket?.status === 'resolved')
+  )
+    await requireEvidence(row);
+  return { ...row, c: readReport(ref, data) };
 }
 
 export async function closureGithub(cfg, s) {
@@ -231,7 +282,7 @@ export async function finalizeProof(s) {
 
 export async function update(c, s, proof) {
   if (proof && (!validProof(s, proof) || !(await current(proof.revision)))) return false;
-  const row = await readCase(c.ref);
+  const row = await readCase(c.ref, true);
   if (row?.data.resolution?.operation === s.binding.operation && row.data.ticket?.status === 'resolved')
     return (
       !!proof &&
@@ -516,7 +567,7 @@ export async function adapters(cfg, s, save) {
   const c = s.report;
 
   const live = async () => {
-    const row = await readCase(c.ref);
+    const row = await readCase(c.ref, true);
     return row?.c?.key === c.key && !row.data.closure && !row.data.evidence?.fault;
   };
   if (

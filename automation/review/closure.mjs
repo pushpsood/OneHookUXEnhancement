@@ -1,3 +1,4 @@
+import { requireEvidence } from './integrity.mjs';
 import { identity } from './lifecycle.mjs';
 
 // Only a CAS-protected command from the authenticated desk can authorize this.
@@ -6,12 +7,12 @@ import { identity } from './lifecycle.mjs';
 export async function settle(s, row, io) {
   const cmd = row?.data?.closure;
   if (!cmd) return false;
+  await requireEvidence(row);
   if (
     !row.etag ||
     row.c?.key !== s.report.key ||
     row.data.ticket?.status !== 'open' ||
     row.data.ticket.engineering?.status !== 'closing' ||
-    row.data.evidence?.fault ||
     !['verified_manually', 'duplicate', 'expected_behavior', 'withdrawn'].includes(cmd.reason) ||
     !/^[\w-]{43}$/.test(cmd.actor) ||
     !/^[a-f0-9-]{36}$/.test(cmd.id) ||
@@ -47,6 +48,7 @@ export async function settle(s, row, io) {
   delete next.monitor;
   delete next.alert;
   delete next.reminder;
+  if (io.recheck) await io.recheck(row);
   await io.board(next);
   if (!Number.isSafeInteger(next.board)) throw Error('Board pending');
   Object.assign(s, next);
