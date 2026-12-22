@@ -2,6 +2,25 @@
 
 Azure Monitor evaluates the rules and retains incidents. The gamma action group sends email on firing and resolution. A notification identifies the rule and links to the investigation. It contains no conversation samples. An enabled receiver and an action in the alert history do not prove inbox delivery.
 
+## Luna and Sol capacity
+
+Gamma allocates 250,000 tokens and 250 requests per minute to each of `gpt-6-luna` and `gpt-6.2-sol`. This uses the full South India Global Standard quota currently assigned to each model. [Dynamic quota](https://learn.microsoft.com/en-us/azure/foundry-classic/openai/how-to/dynamic-quota?view=foundry-classic) permits temporary bursts when Azure has spare capacity. Extra inference is billed, and baseline alert thresholds stay fixed.
+
+Open **onehook-openai-svc → Monitoring → Metrics**. Select **Sum**, one-minute granularity and **Split by ModelDeploymentName**. Use the two deployment names above. [Terraform](../infra/chat-model-alerts.tf) evaluates each rule every minute and sends firing and recovery notifications to the existing `mr-onehook-gamma-email` group.
+
+| Rule suffix | Azure metric | Trigger for one deployment | Severity |
+| --- | --- | --- | --- |
+| `requests` | `AzureOpenAIRequests` | At least 200 requests in one minute | 3 |
+| `tokens` | `TokenTransaction` | At least 200,000 processed tokens in one minute | 3 |
+| `throttling` | `AzureOpenAIRequests` filtered to HTTP 429 | At least one response in five minutes | 2 |
+
+Processed tokens are a usage signal. Azure uses estimates when admitting requests, so rate limiting can occur below either warning threshold. For 429s, check short bursts, request sizes and retries before requesting more [regional quota](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/quota). Check the deployment rate limits and dynamic quota setting after a release with this read-only command.
+
+```sh
+az cognitiveservices account deployment list -g onehook-chatbot-rg -n onehook-openai-svc \
+  --query "[?name=='gpt-6-luna' || name=='gpt-6.2-sol'].{model:name,units:sku.capacity,dynamic:properties.dynamicThrottlingEnabled,limits:properties.rateLimits}"
+```
+
 ## Find the failing step
 
 1. In Azure Monitor, open **Alerts** and select the incident in **onehook-chatbot-rg**. Check the affected interval in UTC, including the previous 15 minutes. Check **History** for action group activity.

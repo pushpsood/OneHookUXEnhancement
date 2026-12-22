@@ -59,6 +59,7 @@ stages:
               terraform -chdir=infra fmt -recursive -check
               terraform -chdir=infra init -backend=false -input=false -lockfile=readonly
               terraform -chdir=infra validate
+              terraform -chdir=infra test -filter=tests/chat-models.tftest.hcl
               terraform -chdir=infra/identity init -backend=false -input=false -lockfile=readonly
               terraform -chdir=infra/identity validate
             displayName: Validate infrastructure without Azure credentials
