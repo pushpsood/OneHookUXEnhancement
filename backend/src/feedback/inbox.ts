@@ -70,8 +70,10 @@ export class BlobInbox implements InboxStore {
   constructor(
     private readonly container: ContainerClient,
     private readonly wake?: ReviewQueue,
+    private readonly fence?: InboxStore['protect'],
   ) {}
   async protect(subject: string, sessionId: string) {
+    if(this.fence)return this.fence(subject,sessionId);
     const lease = this.container.getBlockBlobClient(sessionBlobName(subject, sessionId)).getBlobLeaseClient();
     try {
       await afterFeedback(() => lease.acquireLease(15));

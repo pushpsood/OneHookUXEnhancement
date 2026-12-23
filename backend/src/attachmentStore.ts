@@ -108,7 +108,17 @@ export function toChatAttachment(record: AttachmentRecord): ChatAttachment {
 }
 
 export class AttachmentStore {
-  constructor(private readonly container: ContainerClient, private readonly now: () => Date = () => new Date()) {}
+  constructor(private readonly container: ContainerClient, private readonly now: () => Date = () => new Date(),
+    private readonly keys?:()=>Promise<import('./sealedEnvelope').SealedEnvelope>) {}
+
+  private async encode(path:string,bytes:Uint8Array){
+    return this.keys ? (await this.keys()).sealBytes('files-v1/'+path,bytes) : bytes;
+  }
+  private async decode(path:string,bytes:Buffer,format?:string){
+    if(!format&&!this.keys)return bytes;
+    if(format!=='v1'||!this.keys)throw Error('Unknown file format');
+    return (await this.keys()).openBytes('files-v1/'+path,bytes);
+  }
 
   private base(place: AttachmentPlace, subject: string, attachmentId: string): string {
     if (!isUuid(attachmentId)) throw new AttachmentAccessError('Invalid attachment ID');
@@ -118,9 +128,9 @@ export class AttachmentStore {
   /** Writes the bytes, then the record (insert-only). */
   async create(subject: string, record: AttachmentRecord, bytes: Uint8Array): Promise<StoredAttachment> {
     const base = this.base(record.place, subject, record.attachmentId);
-    await this.container.getBlockBlobClient(`${base}.bin`).uploadData(bytes, {
+    await this.container.getBlockBlobClient(`${base}.bin`).uploadData(await this.encode(base+'.bin',bytes), {
       blobHTTPHeaders: { blobContentType: 'application/octet-stream' },
-      metadata: { schema: '1', kind: 'chat-attachment-content' },
+      metadata: { ...(this.keys&&{sealed:'v1'}),schema: '1', kind: 'chat-attachment-content' },
       conditions: { ifNoneMatch: '*' },
     });
     const etag = await this.writeRecord(base, record, undefined);
@@ -129,10 +139,10 @@ export class AttachmentStore {
 
   private async writeRecord(base: string, record: AttachmentRecord, etag: string | undefined): Promise<string> {
     const result = await this.container.getBlockBlobClient(`${base}.json`).uploadData(
-      Buffer.from(JSON.stringify(record), 'utf8'),
+      await this.encode(base+'.json',Buffer.from(JSON.stringify(record), 'utf8')),
       {
         blobHTTPHeaders: { blobContentType: 'application/json' },
-        metadata: { schema: '1', kind: 'chat-attachment' },
+        metadata: { ...(this.keys&&{sealed:'v1'}),schema: '1', kind: 'chat-attachment' },
         conditions: etag ? { ifMatch: etag } : { ifNoneMatch: '*' },
       },
     );
@@ -150,7 +160,7 @@ export class AttachmentStore {
       if (!response.etag || !response.readableStreamBody) throw Error('Incomplete attachment record');
       const chunks: Buffer[] = [];
       for await (const chunk of response.readableStreamBody) chunks.push(Buffer.from(chunk));
-      bytes = Buffer.concat(chunks);
+      bytes = await this.decode(this.base(place,subject,attachmentId)+'.json',Buffer.concat(chunks),response.metadata?.sealed);
       etag = response.etag;
     } catch (error) {
       if (statusOf(error) === 404) return undefined;
@@ -184,7 +194,14 @@ export class AttachmentStore {
   }
 
   async content(subject: string, record: AttachmentRecord): Promise<Buffer> {
-    return this.container.getBlockBlobClient(`${this.base(record.place, subject, record.attachmentId)}.bin`).downloadToBuffer();
+    const path=this.base(record.place,subject,record.attachmentId)+'.bin';
+    const blob=this.container.getBlockBlobClient(path);
+    if(!this.keys)return blob.downloadToBuffer();
+    const response=await blob.download();
+    if(!response.readableStreamBody)throw Error('Incomplete attachment content');
+    const chunks:Buffer[]=[];
+    for await(const part of response.readableStreamBody)chunks.push(Buffer.from(part));
+    return this.decode(path,Buffer.concat(chunks),response.metadata?.sealed);
   }
 
   /** Moves a sent upload into `saved/` for its session (copy, then delete the pending blobs). */
@@ -194,13 +211,13 @@ export class AttachmentStore {
       ...stored.record, place: 'saved', sessionId, expiresAt, updatedAt: this.now().toISOString(),
     };
     const base = this.base('saved', subject, record.attachmentId);
-    await this.container.getBlockBlobClient(`${base}.bin`).uploadData(bytes, {
+    await this.container.getBlockBlobClient(`${base}.bin`).uploadData(await this.encode(base+'.bin',bytes), {
       blobHTTPHeaders: { blobContentType: 'application/octet-stream' },
-      metadata: { schema: '1', kind: 'chat-attachment-content' },
+      metadata: { ...(this.keys&&{sealed:'v1'}),schema: '1', kind: 'chat-attachment-content' },
     });
-    await this.container.getBlockBlobClient(`${base}.json`).uploadData(Buffer.from(JSON.stringify(record), 'utf8'), {
+    await this.container.getBlockBlobClient(`${base}.json`).uploadData(await this.encode(base+'.json',Buffer.from(JSON.stringify(record), 'utf8')), {
       blobHTTPHeaders: { blobContentType: 'application/json' },
-      metadata: { schema: '1', kind: 'chat-attachment' },
+      metadata: { ...(this.keys&&{sealed:'v1'}),schema: '1', kind: 'chat-attachment' },
     });
     await this.deleteAt(stored.record.place, subject, record.attachmentId);
   }
@@ -209,6 +226,15 @@ export class AttachmentStore {
     const base = this.base(place, subject, attachmentId);
     await this.container.getBlockBlobClient(`${base}.json`).deleteIfExists();
     await this.container.getBlockBlobClient(`${base}.bin`).deleteIfExists();
+  }
+
+  async deleteSavedByPartition(pk:string,ids:string[]){
+    if(!/^[\w-]{43}$/.test(pk))throw new AttachmentAccessError('Invalid member');
+    for(const id of ids){
+      if(!isUuid(id))continue;
+      const base='attachments/saved/'+pk+'/'+stableReference(id.toLowerCase());
+      for(const suffix of ['.bin','.json'])await this.container.getBlockBlobClient(base+suffix).deleteIfExists();
+    }
   }
 
   /** Deletes the attachment everywhere. Idempotent. */

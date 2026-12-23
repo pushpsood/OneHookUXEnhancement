@@ -7,7 +7,7 @@ import { AttachmentStore } from './attachmentStore';
 import { AttachmentProcessingQueue } from './attachmentProcessor';
 import { AttachmentUsageLedger } from './attachmentUsage';
 import { loadContextualFeatureConfig } from './contextConfig';
-import { PlaintextChatSessionStore } from './plaintextChatSessionStore';
+import { sessionEraser,fileKeys } from './state/runtime';
 import { mediaProcessor, stateDependencies } from './computeDependencies';
 import { drainBatches, workerRole } from './computeMode';
 import { deliverMedia, mediaClient, mediaKey, receiveMedia } from './mediaQueue';
@@ -29,7 +29,7 @@ async function main() {
     const container = new BlobServiceClient('https://' + account + '.blob.core.windows.net', credential)
       .getContainerClient(config.sessionContainerName);
     if (role === 'media') {
-      const store = new AttachmentStore(container);
+      const store = new AttachmentStore(container,undefined,fileKeys(credential));
       const processor = new AttachmentProcessingQueue(store, mediaProcessor(config.attachments, credential),
         new AttachmentUsageLedger(proStore, config.attachments), 1);
       return await receiveMedia(mediaClient(account, credential), mediaClient(account, credential, true),
@@ -52,7 +52,7 @@ async function main() {
     if (role === 'handover' && !config.oneHookDataApiUrl) throw Error('State required for handover');
     const worker = role === 'erasure' ? new UxErasureWorker({
       queue, concurrency:sqs.concurrency,
-      eraser:createUserDataEraser(new PlaintextChatSessionStore(container), chatQuota,
+      eraser:createUserDataEraser(sessionEraser(container,credential), chatQuota,
         { attachments:new AttachmentStore(container), pro:proService }),
     }) : new ProHandoverWorker(queue, proService);
     const stop = new AbortController();

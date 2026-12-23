@@ -21,7 +21,8 @@ import { BlobServiceClient } from '@azure/storage-blob';
 import { loadContextualFeatureConfig } from './contextConfig';
 import type { ContextualServices } from './contextRoutes';
 import { createApp } from './app';
-import { PlaintextChatSessionStore } from './plaintextChatSessionStore';
+import { hybridEnabled,rollbackStores,gammaStores,sessionEraser,fileKeys } from './state/runtime';
+import { PlaintextChatSessionStore,type ChatSessionStoreOptions } from './plaintextChatSessionStore';
 import { OneHookDataClient, type RequestSigner } from './oneHookDataClient';
 import { disabledSuggestionRecorder } from './matchingSuggestionClient';
 import { MatchingStatusClient } from './matchingStatusClient';
@@ -119,13 +120,31 @@ const { awsCredentials, chatQuota, proStore, proService } =
 let contextualServices: ContextualServices | undefined;
 if (contextualConfig.ready && blobServiceClient) {
   const sessionContainer = blobServiceClient.getContainerClient(contextualConfig.sessionContainerName);
-  const attachmentStore = new AttachmentStore(sessionContainer);
+  const attachmentStore = new AttachmentStore(sessionContainer,undefined,fileKeys(credential));
   // A deleted or expired session takes the files sent in it along.
-  const sessionStore = new PlaintextChatSessionStore(sessionContainer, {
+  const options:ChatSessionStoreOptions={
     onSessionDeleted: async (subject, ids) => {
       for (const id of ids) await attachmentStore.delete(subject, id);
     },
-  });
+  };
+  const rollback=hybridEnabled()&&process.env.ONEHOOK_GAMMA_HYBRID==='encrypted-blob-v1'
+    ? rollbackStores(sessionContainer,credential,options):undefined;
+  const hybrid=hybridEnabled()&&!rollback?gammaStores(sessionContainer,credential,options):undefined;
+  if(hybrid){
+    const warm=async()=>{
+      try{if(await hybrid.warm())return;}
+      catch{console.error('Gamma state warmup failed');}
+      setTimeout(warm,300_000).unref();
+    };
+    void warm();
+    const sweep=async()=>{
+      try{await hybrid.sweep((pk,ids)=>attachmentStore.deleteSavedByPartition(pk,ids));}
+      catch{console.error('Gamma retention check failed');}
+      finally{setTimeout(sweep,15*60_000).unref();}
+    };
+    setTimeout(sweep,30_000).unref();
+  }
+  const sessionStore=hybrid?.sessions??rollback?.sessions??new PlaintextChatSessionStore(sessionContainer,options);
   if (contextualConfig.sessionStorageEnabled && !contextualConfig.sessionStorageReady) {
     console.warn('[WARN] Chat session storage is enabled but unavailable:', contextualConfig.sessionMissing.join(', '));
   }
@@ -169,7 +188,7 @@ if (contextualConfig.ready && blobServiceClient) {
       : new AttachmentProcessingQueue(attachmentStore, processor, usage) };
   }
   const feedback = contextualConfig.stage === 'gamma' && process.env.FEEDBACK_QUEUE_ACCOUNT
-    ? startFeedback(sessionContainer, new AzureReviewQueue(process.env.FEEDBACK_QUEUE_ACCOUNT, credential)) : undefined;
+    ? startFeedback(sessionContainer, new AzureReviewQueue(process.env.FEEDBACK_QUEUE_ACCOUNT, credential), hybrid?.protect) : undefined;
   const matchingStatus = new MatchingStatusClient(contextualConfig.oneHookDataApiUrl, dataApiSigner, contextualConfig.dataApiTimeoutMs);
   const retrieve: Retrieve | undefined = recommendationsEnabled ? (() => {
     const matchingApi = createOneHookApiClient({
@@ -190,9 +209,9 @@ if (contextualConfig.ready && blobServiceClient) {
     ...(chatQuota ? { chatQuota } : {}),
     suggestionRecorder: { ...disabledSuggestionRecorder, mode: subject => matchingStatus.get(subject) },
     sessionStore,
-    memory: new MemberMemory(sessionContainer),
-    actions: new ActionStore(sessionContainer),
-    journal: new BlobTurnJournal(sessionContainer),
+    memory: new MemberMemory(hybrid?.cells??rollback?.cells??sessionContainer),
+    actions: new ActionStore(hybrid?.cells??rollback?.cells??sessionContainer),
+    journal: new BlobTurnJournal(hybrid?.cells??rollback?.cells??sessionContainer),
     productContextProvider: productContext,
     messageCertificates: certificates.verifier,
   };
@@ -203,6 +222,7 @@ if (contextualConfig.ready && blobServiceClient) {
 // Every route (MrOneHookService), middleware and error handler; see app.ts.
 const app = createApp({
   revision,
+  encryptedState: Boolean(contextualServices && hybridEnabled() && process.env.ONEHOOK_GAMMA_HYBRID==='v1'),
   ...(telemetry && { tracer: telemetry.tracer }),
   corsAllowedOrigins,
   contextualConfig,
@@ -229,7 +249,7 @@ if (erasureConfig.problems.length > 0) {
         erasureConfig.queueUrl,
       ),
       eraser: createUserDataEraser(
-        new PlaintextChatSessionStore(blobServiceClient.getContainerClient(contextualConfig.sessionContainerName)),
+        sessionEraser(blobServiceClient.getContainerClient(contextualConfig.sessionContainerName),credential),
         chatQuota,
         {
           attachments: new AttachmentStore(blobServiceClient.getContainerClient(contextualConfig.sessionContainerName)),

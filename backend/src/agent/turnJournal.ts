@@ -1,4 +1,4 @@
-import type { ContainerClient } from '@azure/storage-blob';
+import {cell, type CellSource} from '../state/cells';
 import type { ContextualChatInput } from '../contextTypes';
 import type { ProductConnectionChatResponseContent as Answer } from '../generated/mrOneHookModels';
 import { stableReference } from '../plaintextChatSessionStore';
@@ -23,36 +23,36 @@ export interface TurnJournal {
 }
 
 export class BlobTurnJournal implements TurnJournal {
-  constructor(private readonly container: ContainerClient) {}
+  constructor(private readonly container: CellSource) {}
 
   async begin(subject: string, key: string, input: ContextualChatInput): Promise<Claim | Receipt> {
-    const blob = this.container.getBlockBlobClient('turns/' + stableReference(subject) + '/' + stableReference(key) + '.json');
+    const blob = cell(this.container, 'turns/' + stableReference(subject) + '/' + stableReference(key) + '.json');
     const fingerprint = stableReference(JSON.stringify([subject, key, input]));
-    const bytes = (receipt?: Receipt) => Buffer.from(JSON.stringify({ fingerprint, receipt }));
+    const entry = (receipt?: Receipt) => ({ fingerprint, receipt });
     let etag;
     try {
-      const created = await blob.uploadData(bytes(), { conditions: { ifNoneMatch: '*' } });
-      etag = created.etag;
+      etag = await blob.put(entry(),'*');
     } catch (error) {
       if (![409, 412].includes((error as {statusCode?:number}).statusCode ?? 0)) throw error;
-      const row = JSON.parse((await blob.downloadToBuffer()).toString('utf8'));
+      const row = (await blob.read<{fingerprint:string;receipt?:Receipt}>())?.value;
+      if(!row)throw new TurnConflict('TURN_IN_PROGRESS');
       if (row.fingerprint !== fingerprint) throw new TurnConflict('TURN_KEY_REUSED');
       if (!row.receipt) throw new TurnConflict('TURN_IN_PROGRESS');
       return row.receipt;
     }
     if (!etag) throw new Error('Missing turn ETag');
-    const conditions = { ifMatch: etag };
+
     return {
       finish: async ({ contextUsed, plan, remainingMessages, matchSuggestion, evictedSessionIds }) => {
-        await blob.uploadData(bytes({
+        await blob.put(entry({
           contextUsed,
           ...(plan && { plan }),
           ...(remainingMessages !== undefined && { remainingMessages }),
           ...(matchSuggestion && { suggestionStatus: matchSuggestion.status }),
           ...(evictedSessionIds && { evictedSessionIds }),
-        }), { conditions });
+        }), etag);
       },
-      cancel: async () => { await blob.deleteIfExists({ conditions }); },
+      cancel: async () => { await blob.remove(etag); },
     };
   }
 }

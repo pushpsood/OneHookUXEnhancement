@@ -125,7 +125,7 @@ module compute 'role.bicep' = [for (role,i) in roles: if (gamma) {
     environmentId: environment.id
     registryHost: registry.properties.loginServer
     imageSha256: imageSha256
-    settings: toObject(keys[role], key => key, key => key == 'ONEHOOK_DATA_API_AWS_ROLE_ARN' ? replace(settings[key], 'gamma-Role', 'gamma-${role}') : settings[key])
+    settings: union(toObject(keys[role], key => key, key => key == 'ONEHOOK_DATA_API_AWS_ROLE_ARN' ? replace(settings[key], 'gamma-Role', 'gamma-${role}') : settings[key]), contains(['api','media','erasure'],role) ? { ONEHOOK_GAMMA_HYBRID: 'v1' } : {})
     publicIngress: publicIngress
     domainCertificateId: domainCertificateId
     pendingDomain: pendingDomain

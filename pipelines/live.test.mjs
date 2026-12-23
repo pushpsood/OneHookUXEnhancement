@@ -61,6 +61,7 @@ async function request(path, status, body, token, options = {}) {
   });
   const trace = r.headers.get('x-onehook-trace-id');
   if (stage === 'gamma') {
+    if (token && path.includes('/sessions/')) assert.equal(r.headers.get('x-onehook-state'),'hybrid-v1','Expected encrypted Gamma sessions');
     assert.ok(trace && /^[a-f0-9]{32}$/.test(trace) && trace !== fakeParent && !seen.has(trace), 'Missing or reused server trace ID');
     seen.add(trace);
     if (process.env.TEST_RESULTS) appendFileSync(join(process.env.TEST_RESULTS, 'gamma-traces.txt'), trace + '\n', { mode: 0o600 });
