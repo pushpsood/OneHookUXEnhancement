@@ -25,9 +25,11 @@ function fixture() {
   const model = { complete: async (role: string, data: string) => {
     assert.doesNotMatch(data, /private-id|Private Name|viewer-proof|token-proof/);
     calls.push(role);
-    if (role.includes('Classify')) return JSON.stringify({ response: 'rejected', guidance: 'narrow', next: 'editor' });
+    if (role.includes('Classify')) return JSON.stringify({ response: 'rejected', guidance: 'narrow', next: 'editor',
+      consult:['chitchat','editor','recommender'], advice:{editor:'narrow',recommender:'changeAngle'} });
+    if (role.includes('Choose one existing')) return JSON.stringify({selected:'p0',reason:'clarify'});
     if (role.includes('Recommender.')) return JSON.stringify({ order: [1,1,8,-1,0,2,3,4,5], exception: 1 });
-    return JSON.stringify({reply: role.includes('Chitchat') ? 'Take your time.' : 'What about live music?'});
+    return JSON.stringify({chitchat:'Take your time.',editor:'What about live music?'});
   } };
   const planner = new RecommendationPlanner(model, model, async q => { requests.push(q); return batch(); });
   const send = async (message: string, events: string[] = [], subject = 'viewer') =>
@@ -39,7 +41,7 @@ function fixture() {
 test('one selected reply, five real profiles, a grounded difference, no identity in the prompts', async () => {
   const f = fixture();
   const first = await f.send('Find me someone who enjoys music');
-  assert.equal(first?.calls, 2);
+  assert.equal(first?.calls, 1);
   assert.equal(first?.step?.kind,'matches');
   assert.equal(first?.step?.profiles?.length,5);
   assert.equal(new Set(first?.step?.profiles?.map(p => p.userId)).size,5);
@@ -52,6 +54,8 @@ test('one selected reply, five real profiles, a grounded difference, no identity
   const receipt = first!.step!.profiles![0]!.receipt;
   const second = await f.send('Show me more',[receipt + '.skip']);
   assert.equal(second?.calls, 4);
+  assert.equal(second?.reply, 'What about live music?');
+  assert.equal(second?.step?.profiles,undefined);
   assert.equal(second?.step?.kind, 'matches');
   assert.ok(f.requests[1]?.exclude?.includes(stableReference('private-id-1')));
   assert.equal((await f.memory.read('viewer'))?.matches?.scores.music,-3);
@@ -84,7 +88,9 @@ test('negative feedback adjusts strategy without pushing a new batch, and topic 
   const correction = await f.send("That's not what I want");
   assert.equal(correction?.reply,'What about live music?');
   assert.equal(correction?.step?.profiles, undefined);
-  assert.equal((await f.send('Just chat'))?.reply,'Take your time.');
+  const pause = await f.send('Just chat');
+  assert.match(pause!.reply,/leave matches/);
+  assert.equal(pause?.calls,0);
   assert.equal(f.requests.length,1);
   assert.equal(await f.send('Next'),undefined);
   assert.equal(await f.planner.run(parseContextualChatInput({message:'Find a match',matchId:'connection'},4000),

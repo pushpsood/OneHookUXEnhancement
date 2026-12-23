@@ -3,11 +3,23 @@ import { topic } from './topics';
 export type Act = 'editor' | 'recommender' | 'chitchat';
 export type Response = 'answered' | 'ignored' | 'switched' | 'engaged' | 'passive' | 'rejected';
 export type Strategy = 'narrow' | 'pause' | 'stayClose' | 'changeAngle';
+export type RoleAdvice = Partial<Record<Act, Strategy>>;
+export type Question = 'interest' | 'permission' | 'none';
+export interface DeliveredAct {
+  act: Act;
+  topics: string[];
+  question: Question;
+  result: 'cards' | 'question' | 'acknowledged' | 'empty' | 'unavailable';
+  reaction?: Response;
+}
 export interface Reflection {
   pattern: Response | 'repeated' | 'empty';
   after: Act;
   guidance: Strategy;
   next: Act;
+  advice?: RoleAdvice;
+  expires?: number;
+  goal?: string;
 }
 interface Impression {
   receipt: string;
@@ -17,6 +29,7 @@ interface Impression {
   reaction?: 'open' | 'dwell' | 'skip';
 }
 export interface MatchMemory {
+  turns?: DeliveredAct[];
   liked: string[];
   avoided: string[];
   height?: 'taller' | 'shorter';

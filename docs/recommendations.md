@@ -20,12 +20,12 @@ sequenceDiagram
     API->>API: Check scope, safety, quota and idempotency
     API->>Memory: Read member preferences and recent outcomes
     API->>Planner: Interpret request and known signals
-    opt Failure, repetition or ambiguous follow-up
-        Planner->>Quick: Classify response and reflect
-        Quick-->>Planner: Guidance and corrective next act
+    opt Mixed goals, failure, repetition or ambiguous follow-up
+        Planner->>Quick: Reflect and select allowed responders
+        Quick-->>Planner: Roles, individual guidance and a planner lesson
     end
     par If advice or clarification would help
-        Planner->>Quick: Preference editor or chitchat proposal
+        Planner->>Quick: One call for the requested editor and chitchat drafts
     and If the member wants profiles
         Planner->>State: Verify matching is on
         Planner->>Matching: IAM signature, member proof and bounded terms
@@ -34,8 +34,12 @@ sequenceDiagram
         Planner->>Advisor: Order anonymous indexes and consider one exception
         Advisor-->>Planner: Indexes only
     end
-    Planner->>Planner: Choose one response and validate cards
-    Planner->>Memory: Update bounded preferences and strategy
+    Planner->>Planner: Filter proposals, validate cards and check the pass
+    opt Multiple valid proposals
+        Planner->>Quick: Compare drafts and anonymous evidence
+        Quick-->>Planner: One proposal ID and a reason code
+    end
+    Planner->>Memory: Commit the selected act, impressions and feedback after saving
     Planner-->>App: Reply and live cards, valid for five minutes
     opt A main picture is available
         App->>Profile: First picture key, THUMBNAIL size and the card's matching pass
@@ -48,22 +52,24 @@ sequenceDiagram
     App->>API: Include opaque interaction receipts on next personal turn
 ```
 
-## Act planning
+## MACRS 2.0 act planning
 
 This adapts the [MACRS planning and reflection framework](https://arxiv.org/abs/2402.01135). The application enforces authorization and budgets. The table shows the deployments configured for Gamma. Other stages use their configured member models.
 
 | Component | Execution | Decision or result |
 | --- | --- | --- |
-| Orchestrator | TypeScript rules and a bounded strategy history | Select one, two or three responders and one final act. Only an affirmative profile request authorizes retrieval. |
+| Orchestrator | Server policy and GPT-6 Luna | Serve clear requests directly. For contested turns, Luna selects permitted responders. A second Luna call chooses between validated drafts by ID. Only an affirmative profile request authorizes retrieval. |
 | Preference editor | Deterministic term extraction and GPT-6 Luna | Update known likes, dislikes and relative height preferences. Ask one focused question when a goal is unclear. |
 | Chitchat | GPT-6 Luna | Acknowledge reactions, give space or pause suggestions. Other tasks return to the normal chat router. |
 | Feedback classifier and reflection | Rules, then GPT-6 Luna on failure or ambiguity | Classify the reaction, propose responder guidance and record a corrective act. This uses an existing model with a separate prompt. No classifier was trained. |
 | Retrieval | Matching, PostgreSQL, PostGIS and pgvector | Apply existing account, exposure eligibility, block, visibility, prior swipe, capacity, age, radius and reciprocal dealbreaker checks. Use exact taxonomy matches where available. Other supported terms use the configured Titan embedding service. |
 | Recommender | GPT-6.2 Sol | Rank anonymous candidate indexes. Approve at most one candidate outside nonmandatory preferences. Matching provides the reason and the names of differing preferences. |
 
-The planner can consult the recommender alone for a broad request, add the editor for a targeted request, or consult all three after skips followed by “Show me more”. An explicit rejection without a new request yields a question or a pause. The servers cap the response at five unique profiles, and the apps independently cap rendering at five. An explicit single-profile request lowers the output cap to one.
+A clear interest request runs only the recommender. A correction can use just the editor. An explicit stop ends the flow without inference. A skip followed by “Show me more” may involve all three responders. When both text roles run, Luna drafts two separate alternatives in one completion, concurrent with the State, Matching and Sol branch. Luna sees no profile credentials or identities. It compares actual proposals, recent delivered acts, anonymized card tags and conditional lessons. It cannot rewrite a response, change a shortlist or initiate another search.
 
-The recommendation path uses one shared 6.5-second model and retrieval signal, at most four chat completions with no model retries, and at most one Matching call. Independent responders run concurrently. The State check and memory operations also have their own transport limits. A missing view pass produces no cards. If ranking is unavailable the server can show in-policy candidates in Matching order. A provider safety refusal withholds the reply.
+One valid proposal bypasses selection. Invalid selection falls back to a grounded shortlist or an available focused question or acknowledgement. An unavailable service reports its status. If Sol fails, only in-preference candidates can use Matching order. Safety refusals withhold the response. A missing pass produces no cards. The server caps results at the requested count up to five and permits at most one explicitly approved soft exception. Explicitly strict requests suppress all exceptions.
+
+One shared 6.5-second deadline covers planning, drafting, State and retrieval, ranking and selection. Each turn allows at most one Matching request and four chat completions with no retries. Reflection gets up to 1.5 seconds and competing drafts leave 1.25 seconds for selection. Output ceilings are 190 tokens for planning, 155 for text alternatives, 600 for ranking and 60 for selection. Track stage time, actual token usage, draft count and chosen role. The limits are ceilings. A four-call turn has three sequential stages, so validate end-to-end latency separately.
 
 ## Learning and privacy
 
@@ -71,8 +77,8 @@ The recommendation path uses one shared 6.5-second model and retrieval signal, a
 - Recent connections contribute only repeated interest overlap across at least two past partners within 90 days. Matching excludes blocks from this aggregate. Names, history rows, location, user IDs, passes and reverse preferences are omitted from ranking prompts.
 - Matching looks up only the first picture of each shortlisted member in one query. The key stays out of model prompts and learning memory. Loading the thumbnail sends no learning signal. If the photo is missing or access fails, the initial or placeholder stays visible.
 - A random receipt links a card to its member. An open contributes one point, a preview still open after ten seconds contributes two, and a skip contributes minus three. The strongest reaction replaces the earlier one. An ignored card is neutral. The next personal text turn carries up to 15 events. Closing the app first can lose unsent events.
-- Match memory keeps eight likes and eight dislikes, 16 weighted interests, six outcomes, three strategy lessons and at most 20 recent card references. The ten-minute reference window uses hashes for suppression and is pruned when processing another turn. It shares the existing preference blob and its 90-day inactivity expiry. Saved chat history has separate retention.
-- The failure check uses explicit negatives, repeated lack of progress, skipped profiles and a model classification of unclear responses. Lessons link the last act and outcome to a concrete strategy such as changing the activity, asking about a tradeoff or pausing. Later agent prompts carry the lesson and recent outcomes. This is inference-time adaptation.
+- Match memory keeps eight likes and eight dislikes, 16 weighted interests, six outcomes, three strategy lessons and at most 20 recent card references. The ten-minute reference window uses hashes for suppression and is pruned when processing another turn. It shares the existing preference record and its 90-day inactivity expiry. Gamma uses [encrypted Cosmos DB](gamma-member-storage.md). Only selected suggestions receive receipts. A stale preference write loses to a concurrent edit or erasure. Saved chat history has separate retention.
+- The failure check uses explicit negatives, repeated lack of progress, skipped profiles and a model classification of unclear responses. Lessons link the last act and outcome to a concrete strategy such as changing the activity, asking about a tradeoff or pausing. The six most recent delivered actions store bounded topic codes, question type, result and reaction. Each lesson holds separate role guidance and a corrective next act, scoped to the current goal and active conversation. Later prompts include recent actions and applicable lessons. This is inference-time adaptation.
 - “Show my memory”, “Disable match learning”, “Enable match learning” and “Forget my memory” manage personalization. Turning off learning clears learned signals and stops the history boost. A new chat still uses active Matching eligibility. Profile cards and passes are omitted from saved transcripts and replay. A fresh prompt is required to refresh them.
 
 ## Release checks

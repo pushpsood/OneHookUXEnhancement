@@ -59,6 +59,7 @@ function summary(prefs?: Preferences) {
 }
 
 export class MemberMemory {
+  private readonly snapshots = new WeakMap<Preferences, string>();
   constructor(private readonly container: CellSource, private readonly now = Date.now) {}
   private blob(subject: string) {
     return cell(this.container, 'memory/' + stableReference(subject) + '/preferences.json');
@@ -71,7 +72,11 @@ export class MemberMemory {
     return {version:withVersion?row?.etag:undefined,prefs:prefs && prefs.expires>this.now()?prefs:undefined};
   }
 
-  async read(subject: string) { return (await this.load(subject, false)).prefs; }
+  async read(subject: string) {
+    const { prefs, version } = await this.load(subject, true);
+    if (prefs && version) this.snapshots.set(prefs, version);
+    return prefs;
+  }
 
   private async change(subject: string, apply: (prefs: Preferences) => boolean, extend = true) {
     const blob = this.blob(subject);
@@ -93,12 +98,18 @@ export class MemberMemory {
     throw new Error('Concurrent memory changes');
   }
 
-  async saveMatches(subject: string, matches: MatchMemory, previous?: string) {
-    return this.change(subject, prefs => {
-      if (prefs.noLearning || prefs.matches?.revision !== previous) return false;
-      prefs.matches = matches;
+  async saveMatches(subject: string, matches: MatchMemory, snapshot?: Preferences) {
+    // A concurrent control or erasure wins. Never retry against a newer preference record.
+    if (snapshot?.noLearning) return false;
+    const version = snapshot && this.snapshots.get(snapshot);
+    if (snapshot && !version) return false;
+    try {
+      await this.blob(subject).put({ ...snapshot, matches, expires: this.now() + 90 * 86400_000 }, version ?? '*');
       return true;
-    });
+    } catch (error) {
+      if ([404,409,412].includes((error as {statusCode?: number}).statusCode ?? 0)) return false;
+      throw error;
+    }
   }
 
   async control(subject: string, command: Command) {
@@ -119,6 +130,8 @@ export class MemberMemory {
             m.liked = m.liked.filter(t => t !== command.value);
             m.avoided = m.avoided.filter(t => t !== command.value);
             m.focus = m.focus.filter(t => t !== command.value);
+            delete m.turns;
+            m.lessons = [];
             m.impressions = [];
             delete m.scores[command.value];
           }

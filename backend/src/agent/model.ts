@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 export interface TurnFormat {
   reads: readonly string[];
+  recommendation?: { stage: 'plan' | 'draft' | 'rank' | 'select'; tokens: number };
   answerOnly?: boolean;
   structured?: ReturnType<OutputContract['format']>;
 }
@@ -88,7 +89,10 @@ export class AzureChatModel implements ChatModel {
   async complete(system: string, question: string, signal: AbortSignal, _budget?: RoutingBudget, format?: TurnFormat) {
     const contract = format && this.contract;
     const instructions = contract ? system + '\n' + contract.instructions : system;
-    const settings = generation(this.deployment, 900, !!(contract || format?.structured) && this.deployment !== 'gpt-6-luna');
+    const stage = format?.recommendation;
+    const settings = generation(this.deployment, stage?.tokens ?? 900,
+      !stage && !!(contract || format?.structured) && this.deployment !== 'gpt-6-luna');
+    const started = performance.now();
     const success = modelAttempt(this.deployment, settings.max_completion_tokens ?? settings.max_tokens!,
       settings.reasoning_effort ?? 'default', format?.answerOnly ? 'repair' : contract ? 'member' : 'json');
     const result = await inference(this.deployment, () => this.client.chat.completions.create({
@@ -97,6 +101,10 @@ export class AzureChatModel implements ChatModel {
       response_format: contract && format ? contract.format(format) : format?.structured ?? { type: 'json_object' },
       ...settings,
     }, { signal, maxRetries: 0 }));
+    if (stage) console.info('Recommendation inference', {
+      stage: stage.stage, durationMs: Math.round(performance.now() - started),
+      inputTokens: result.usage?.prompt_tokens, outputTokens: result.usage?.completion_tokens,
+    });
     return span('model.decode', async () => {
       checkCompletion(result);
       const text = result.choices[0]?.message?.content;
