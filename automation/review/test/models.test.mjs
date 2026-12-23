@@ -37,6 +37,6 @@ test('a deep diagnosis uses its own pinned modules and refuses arbitrary timelin
   assert.ok(sources('opener',plan.focus).includes('backend/src/agent/turnJournal.ts'));
   assert.ok(!sources('opener','../../secrets').includes('backend/src/agent/turnJournal.ts'));
   for (const patch of [{focus:'../secret'}, {module:'product'}, {timeline:[{...plan.timeline[0],text:'private'}]},
-      {timeline:[{intent:'start',result:'private'}]}, {timeline:plan.timeline.concat(plan.timeline)}])
+      {timeline:[{intent:'start',result:'private'}]}, {timeline:plan.timeline.concat(plan.timeline,plan.timeline,plan.timeline)}])
     assert.equal(approvedDiagnosis({...plan,...patch}),undefined);
 });

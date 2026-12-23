@@ -29,6 +29,7 @@ export async function saveTurn(
   subject: string, requestId: string, input: ContextualChatInput,
   sessionPolicy: ChatSessionPlanPolicy | undefined, result: ContextualModelResponse, attachments: StoredAttachment[],
   nextStep?: import('../generated/mrOneHookModels').ChatNextStep,
+  feedbackProof?: string,
 ) {
   const finalAnswer = !result.needsMoreContext;
   // What the saved turn keeps of its files: uploads keep an id and an excerpt; match-chat files keep
@@ -48,6 +49,8 @@ export async function saveTurn(
     assistantMessage: nextStep?.kind === 'matches' && nextStep.profiles?.length
       ? 'Those profile previews were temporary. Ask me for fresh matches.' : result.reply,
     assistantMood: result.mood,
+    ...(feedbackProof && {feedbackProof}),
+    ...((input.attachmentIds.length || input.contextRequestId || input.ephemeralMessageContext) && {restricted:true}),
     // Profile cards and bearer passes are live-only. Keep the conversational act on replay.
     ...(nextStep && { nextStep: nextStep.kind === 'matches'
       ? { kind: nextStep.kind, expiresAt: nextStep.expiresAt } : nextStep }),

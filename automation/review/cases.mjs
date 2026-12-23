@@ -107,7 +107,7 @@ export function approvedDiagnosis(plan) {
     !Object.hasOwn(scopes, plan.focus) ||
     !scopes[plan.focus].includes(plan.module) ||
     !Array.isArray(plan.timeline) ||
-    plan.timeline.length > 3 ||
+    plan.timeline.length > 6 ||
     !plan.timeline.every(
       (t) => t && intents.includes(t.intent) && outcomes.includes(t.result) && Object.keys(t).length === 2,
     )

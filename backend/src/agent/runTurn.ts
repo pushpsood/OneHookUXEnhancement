@@ -1,3 +1,6 @@
+import { execution, observed } from '../feedback/execution';
+import { feedbackFields, restoredFeedback, reviewHistory } from '../feedback/turn';
+import { topic } from './topics';
 import { span } from '../telemetry';
 import { restoredPlans } from './restoredPlans';
 import { guardDraft, isFilterError, withheld, unsafeAssistant } from './guardrails';
@@ -44,7 +47,6 @@ export interface TurnServices {
 }
 
 interface Turn {
-  captureHistory?: (messages: ChatSession['messages']) => void;
   canSaveDiscover?: boolean;
   subject: string;
   memberToken: string;
@@ -69,11 +71,25 @@ export async function runTurn(
   config: ContextualFeatureConfig,
   services: TurnServices,
   agent: Pick<OneHookAgent, 'run'> & Partial<Pick<OneHookAgent, 'classifyInterests'>>,
-  { input, plan, subject, requestId, memberToken, retryable, captureHistory, progress, canSaveDiscover }: Turn,
+  { input, plan, subject, requestId, memberToken, retryable, progress, canSaveDiscover }: Turn,
 ): Promise<Answer> {
+  const trace = execution();
+  const proof = (reply: string, kind?: string, session?: ChatSession, saved = false, restricted = false) => {
+    if (!services.feedback) return {};
+    if (trace && kind) trace.action = kind;
+    const privateContext = restricted || !!input.attachmentIds.length || !!input.contextRequestId || !!input.ephemeralMessageContext;
+    return feedbackFields(services.feedback, subject, {
+      requestId, question: input.message, reply, connected: !!input.matchId, privateContext,
+      kind: input.attachmentIds.length ? 'files' : kind,
+      ...(saved && {sessionId:input.sessionId ?? requestId}),
+      ...(!privateContext && !input.matchId && session && sessionPolicy &&
+        {prior:reviewHistory(session.messages.slice(-(sessionPolicy.maxMessages - sessionPolicy.maxMessages % 2)))}),
+    });
+  };
   const urgent = urgentSupport(input.message);
   if (urgent) {
-    return { reply: urgent, mood: 'Neutral', requestId, plan, contextUsed: localAnswer(urgent).contextUsed };
+    if (trace) trace.route = 'support';
+    return { ...proof(urgent, 'support', undefined, false, true), reply: urgent, mood: 'Neutral', requestId, plan, contextUsed: localAnswer(urgent).contextUsed };
   }
   const sessionPolicy = input.persistSession ? config.sessionPlanPolicies[plan] : undefined;
   if (input.persistSession && !config.sessionStorageReady) throw new Refusal(503, 'CHAT_SESSION_STORAGE_NOT_CONFIGURED');
@@ -93,10 +109,8 @@ export async function runTurn(
   if ((input.sessionId && !session) || (session && session.matchId !== input.matchId)) {
     throw new Refusal(404, 'CHAT_SESSION_NOT_FOUND');
   }
-  if (!input.matchId && session && captureHistory) {
-    const replay = session.messages.findIndex(m => m.exchangeId === requestId);
-    captureHistory(replay < 0 ? session.messages : session.messages.slice(0, replay));
-  }
+  if (trace && session) trace.history.available = Math.floor(session.messages.length / 2);
+  if (match) observed('match.read', match.profileAllowed ? 'permitted' : 'restricted');
   const quota = services.chatQuota ?? unavailableChatQuota;
   let claim: Claim | undefined;
   let remainingMessages: number | undefined;
@@ -117,7 +131,9 @@ export async function runTurn(
           throw new TurnConflict('TURN_ALREADY_COMPLETED');
         }
         const restored = restoredPlans(previous);
-        return { ...receipt, requestId, ...(restored.nextStep && { nextStep: restored.nextStep }), session: summary(session), reply: restored.content, mood: previous.mood ?? 'Neutral',
+        const rating = restoredFeedback(services.feedback,subject,!!session.matchId,session.messages,
+          session.messages.indexOf(previous),session.sessionId);
+        return { ...receipt, ...rating, requestId, ...(restored.nextStep && { nextStep: restored.nextStep }), session: summary(session), reply: restored.content, mood: previous.mood ?? 'Neutral',
           ...(suggestionStatus && { matchSuggestion: { status: suggestionStatus, reasoning: discoverRequest(input)?.reasoning ?? 'You confirmed this Discover preference.' } }),
         };
       }
@@ -139,7 +155,10 @@ export async function runTurn(
       const options = personal && myPlan.test(input.message) ? nextStep('plans', {})
         : personal && reviewQuestion.test(input.message) ? nextStep('review', { replies: ['Find a match', 'Is matching optional?'] })
         : personal && memoryCommand(input.message) ? nextStep('memory', { replies: ['Show my memory', services.recommendations ? 'Find a match' : 'Preview my saved interests for Discover'] }) : undefined;
-      const result = { reply, mood: answer.mood, contextUsed, requestId, plan, ...(options && { nextStep: options }) };
+      if (trace) trace.route = options?.kind ?? 'control';
+      observed('member.control', 'answered');
+      const rating = proof(reply, options?.kind, session, false, !!memoryCommand(input.message) || !!reviewQuestion.test(input.message));
+      const result = { ...rating, reply, mood: answer.mood, contextUsed, requestId, plan, ...(options && { nextStep: options }) };
       if (claim) await span('journal.finish', () => claim!.finish(result));
       return result;
     }
@@ -160,6 +179,14 @@ export async function runTurn(
     if (input.contextRequestId) await span('action.resume', () => services.actions!.resume(subject, input, verifiedMessageCount));
     const start = performance.now();
     const preferences = await memory;
+    if (trace) {
+      trace.memory = !memory ? 'skipped' : !canLearn ? 'unavailable' : preferences ? 'loaded' : 'empty';
+      if (preferences) trace.preferences = {
+        interests: (preferences.interests ?? []).flatMap(t => topic(t) ?? []).slice(0, 16),
+        ...(preferences.goal && ['friendship','dating','marriage','long-term relationship','companionship','exploring'].includes(preferences.goal) && {goal:preferences.goal}),
+        ...(preferences.style && ['direct','gentle','brief','reflective'].includes(preferences.style) && {style:preferences.style}),
+      };
+    }
     const recommendation = personal && services.recommendations && !planAnswer(input.message)
       ? legacyDecision ? { reply: 'That previous action is no longer available. Ask me for matches here.', calls: 0, usedHistory: false }
         : await services.recommendations.run(input, subject, memberToken, requestId, prior, preferences, canLearn ? services.memory : undefined)
@@ -261,11 +288,21 @@ export async function runTurn(
     answer.reply = text.reply;
     console.info('Agent response', { calls: calls + (preview?.calls ?? 0), durationMs: Math.round(performance.now() - start), resumed: !!input.contextRequestId });
     if (sessionPolicy && !needsMoreContext) progress?.('saving');
+    if (trace) {
+      trace.context = {profile:contextUsed.profile, connection:!!input.matchId, excerpts:excerpts.length,
+        files:attachments.length, sessionMessages:contextUsed.sessionMessageCount, canSaveDiscover:canSaveDiscover !== false};
+      if (command || preview || recommendation) trace.route = 'discover';
+      if (corrected || text.reply === withheld) trace.guard = corrected ? 'plan' : 'filtered';
+      if (outcome.matchSuggestion) observed('matching.apply', outcome.matchSuggestion.status);
+      if (attachments.length) observed('attachments', 'restricted', attachments.length);
+      if (excerpts.length) observed('connection', 'restricted', excerpts.length);
+    }
+    const rating = needsMoreContext ? {} : proof(text.reply, options?.kind, session, !!sessionPolicy);
     const { storedSession, evictedSessionIds } = await span('session.save', () => saveTurn(store, services.attachments?.store,
-      subject, requestId, input, sessionPolicy, answer, attachments, options));
+      subject, requestId, input, sessionPolicy, answer, attachments, options, rating.feedbackToken));
     committed = true;
     const result: Answer = {
-      ...text, ...outcome, contextUsed, requestId, plan,
+      ...text, ...outcome, ...rating, contextUsed, requestId, plan,
       ...(options && { nextStep: options }),
       ...(needsMoreContext && contextRequest && { needsMoreContext, contextRequest: { ...contextRequest, requestId } }),
       ...(remainingMessages !== undefined && { remainingMessages }),

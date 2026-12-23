@@ -1,3 +1,4 @@
+import { setTimeout as wait } from 'node:timers/promises';
 import { dependencyFault } from './telemetry';
 import { createHash } from 'node:crypto';
 import type { ContainerClient } from '@azure/storage-blob';
@@ -61,6 +62,8 @@ export type StoredAttachmentRef = ChatAttachmentRef & { excerpt?: string };
 /** A stored turn: the API's `ChatSessionMessage` plus the exchange it belongs to (idempotency). */
 export type ChatSessionMessage = Omit<WireChatSessionMessage, 'attachments'> & {
   exchangeId: string;
+  feedbackProof?: string;
+  restricted?: boolean;
   attachments?: StoredAttachmentRef[];
 };
 
@@ -153,6 +156,8 @@ function parseSession(value: unknown): ChatSession {
       createdAt: new Date(candidate.createdAt).toISOString(),
       exchangeId: candidate.exchangeId,
       ...mood,
+      ...(candidate.role === 'assistant' && typeof candidate.feedbackProof === 'string' && {feedbackProof:candidate.feedbackProof}),
+      ...(candidate.restricted === true && {restricted:true}),
       ...(candidate.role === 'assistant' && isRecord(candidate.nextStep) && typeof candidate.nextStep.kind === 'string'
         && typeof candidate.nextStep.expiresAt === 'string' && Date.parse(candidate.nextStep.expiresAt) > Date.now()
         ? { nextStep: candidate.nextStep as unknown as NonNullable<ChatSessionMessage['nextStep']> } : {}),
@@ -214,6 +219,29 @@ export interface ChatSessionStoreOptions {
   onSessionDeleted?: (subject: string, attachmentIds: string[]) => Promise<void>;
 }
 
+export function sessionBlobName(subject: string, sessionId: string): string {
+  if (!isUuid(sessionId)) throw new ChatSessionAccessError('Invalid session ID');
+  return `sessions/${stableReference(subject)}/${stableReference(sessionId)}.json`;
+}
+
+// Azure enforces this fence across API replicas, eviction and storage clients.
+// Recheck only lease contention. Authorization, quota and version conflicts are
+// handled by their own callers. A dead process holds a lease for at most 15s.
+export async function afterFeedback<T>(operation: () => Promise<T>): Promise<T> {
+  const deadline = Date.now() + 16500;
+  for (let attempt = 0; ; attempt++) {
+    try { return await operation(); }
+    catch (error) {
+      const e = error as {code?: string; statusCode?: number; details?: {errorCode?: string}};
+      const kind = e.details?.errorCode ?? e.code;
+      if (![409,412].includes(e.statusCode ?? 0) ||
+          !['LeaseAlreadyPresent','LeaseIdMissing','LeaseIdMismatchWithBlobOperation'].includes(kind ?? '') ||
+          Date.now() >= deadline) throw error;
+      await wait(Math.min(250, 15 * 2 ** Math.min(5, attempt)) + Math.random()*15);
+    }
+  }
+}
+
 export class PlaintextChatSessionStore {
   constructor(private readonly container: ContainerClient, private readonly options: ChatSessionStoreOptions = {}) {}
 
@@ -221,11 +249,6 @@ export class PlaintextChatSessionStore {
     const ids = sessionAttachmentIds(session);
     if (ids.length === 0 || !this.options.onSessionDeleted) return;
     await this.options.onSessionDeleted(subject, ids).catch(error => dependencyFault('storage.cleanup', error, 'degraded'));
-  }
-
-  private sessionBlobName(subject: string, sessionId: string): string {
-    if (!isUuid(sessionId)) throw new ChatSessionAccessError('Invalid session ID');
-    return `sessions/${stableReference(subject)}/${stableReference(sessionId)}.json`;
   }
 
   private quotaBlobName(subject: string): string {
@@ -295,7 +318,7 @@ export class PlaintextChatSessionStore {
   }
 
   private async readExisting(subject: string, sessionId: string): Promise<ExistingSession | undefined> {
-    const blob = this.container.getBlockBlobClient(this.sessionBlobName(subject, sessionId));
+    const blob = this.container.getBlockBlobClient(sessionBlobName(subject, sessionId));
     if (!(await blob.exists())) return undefined;
     const [bytes, properties] = await Promise.all([blob.downloadToBuffer(), blob.getProperties()]);
     const record = parseSessionRecord(JSON.parse(bytes.toString('utf8')) as unknown);
@@ -306,8 +329,8 @@ export class PlaintextChatSessionStore {
       throw new ChatSessionAccessError('Session binding mismatch');
     }
     if (Date.parse(record.session.expiresAt) <= Date.now()) {
+      await afterFeedback(() => blob.deleteIfExists());
       await this.sessionDeleted(subject, record.session);
-      await blob.deleteIfExists();
       return undefined;
     }
     return { record, ...(properties.etag ? { etag: properties.etag } : {}) };
@@ -329,8 +352,9 @@ export class PlaintextChatSessionStore {
         throw new ChatSessionAccessError('Session binding mismatch');
       }
       if (Date.parse(record.session.expiresAt) <= Date.now()) {
-        await this.sessionDeleted(subject, record.session);
-        await blob.deleteIfExists().catch(error => dependencyFault('storage.cleanup', error, 'degraded'));
+        const deleted = await afterFeedback(() => blob.deleteIfExists())
+          .catch(error => { dependencyFault('storage.cleanup', error, 'degraded'); return undefined; });
+        if (deleted?.succeeded) await this.sessionDeleted(subject, record.session);
         continue;
       }
       sessions.push({ record, ...(properties.etag ? { etag: properties.etag } : {}) });
@@ -361,8 +385,9 @@ export class PlaintextChatSessionStore {
       if (error instanceof ChatSessionAccessError) throw error;
       return undefined;
     });
+    const blob = this.container.getBlockBlobClient(sessionBlobName(subject, sessionId));
+    await afterFeedback(() => blob.deleteIfExists());
     if (existing) await this.sessionDeleted(subject, existing.record.session);
-    await this.container.getBlockBlobClient(this.sessionBlobName(subject, sessionId)).deleteIfExists();
     await this.releaseSession(subject, sessionId);
   }
 
@@ -388,7 +413,7 @@ export class PlaintextChatSessionStore {
     for (let pass = 0; pass < 3; pass += 1) {
       const names = await list();
       for (const name of names) {
-        if ((await this.container.getBlockBlobClient(name).deleteIfExists()).succeeded) removed += 1;
+        if ((await afterFeedback(() => this.container.getBlockBlobClient(name).deleteIfExists())).succeeded) removed += 1;
       }
       if ((await this.container.getBlockBlobClient(this.quotaBlobName(subject)).deleteIfExists()).succeeded) {
         removed += 1;
@@ -408,6 +433,8 @@ export class PlaintextChatSessionStore {
     assistantMessage: string;
     /** The mood of the assistant turn, stored with it so a reopened session shows it. */
     assistantMood?: Mood;
+    feedbackProof?: string;
+    restricted?: boolean;
     nextStep?: NonNullable<ChatSessionMessage['nextStep']>;
     /** Files sent with the user turn. */
     userAttachments?: StoredAttachmentRef[];
@@ -447,6 +474,8 @@ export class PlaintextChatSessionStore {
             content: input.assistantMessage,
             createdAt: now,
             exchangeId: input.exchangeId,
+            ...(input.feedbackProof && {feedbackProof:input.feedbackProof}),
+            ...(input.restricted && {restricted:true}),
             ...(input.nextStep && { nextStep: input.nextStep }),
             ...(input.assistantMood ? { mood: input.assistantMood } : {}),
           },
@@ -470,14 +499,16 @@ export class PlaintextChatSessionStore {
           revision: (existing?.record.revision ?? 0) + 1,
           session,
         };
-        await this.container.getBlockBlobClient(this.sessionBlobName(input.subject, sessionId)).uploadData(
-          Buffer.from(JSON.stringify(record), 'utf8'),
+        const bytes = Buffer.from(JSON.stringify(record), 'utf8');
+        const blob = this.container.getBlockBlobClient(sessionBlobName(input.subject, sessionId));
+        await afterFeedback(() => blob.uploadData(
+          bytes,
           {
             blobHTTPHeaders: { blobContentType: 'application/json' },
             metadata: { schema: '1', revision: String(record.revision), kind: 'chat-session-plaintext' },
             conditions: existing?.etag ? { ifMatch: existing.etag } : { ifNoneMatch: '*' },
           },
-        );
+        ));
         if (dropped.length > 0) await this.sessionDeleted(input.subject, { ...session, messages: dropped });
         return session;
       } catch (error: unknown) {
@@ -487,7 +518,7 @@ export class PlaintextChatSessionStore {
         if (status !== 412) {
           if (reservationUpdated) {
             const sessionExists = await this.container
-              .getBlockBlobClient(this.sessionBlobName(input.subject, sessionId))
+              .getBlockBlobClient(sessionBlobName(input.subject, sessionId))
               .exists()
               .catch(() => true);
             if (!sessionExists) await this.releaseSession(input.subject, sessionId).catch(() => undefined);

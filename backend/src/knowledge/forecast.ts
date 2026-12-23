@@ -1,3 +1,4 @@
+import { observed, execution } from '../feedback/execution';
 import { span, recordStatus } from '../telemetry';
 import type { ToolContext } from '../agent/capabilities';
 import type { ChatSessionMessage } from '../plaintextChatSessionStore';
@@ -149,6 +150,9 @@ export class CityForecast {
     const report = timed ? await this.current(city) : undefined;
     const slot = report?.hours.find(h => h.at <= moment.epoch && moment.epoch < h.at + hour);
     const fresh = slot && report && report.updated <= this.now() + 60000 && this.now() - report.updated <= 9 * hour;
+    if (timed) observed('forecast', fresh ? 'verified' : 'unavailable');
+    const trace = execution();
+    if (trace && fresh) trace.forecast = {localHour:moment.localHour, rainMm:slot.rain, degreesC:slot.degrees};
     const time = new Intl.DateTimeFormat('en-GB', { timeZone: city.zone,
       day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
     const sky = fresh ? 'Hourly forecast from ' + time.format(slot.at) + ' local time. ' + Math.round(slot.degrees)

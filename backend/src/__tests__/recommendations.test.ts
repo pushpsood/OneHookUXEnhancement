@@ -1,3 +1,4 @@
+import { execution, withExecution } from '../feedback/execution';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -176,4 +177,17 @@ test('a focused follow-up continues the active search', async () => {
   await f.send('Find a match');
   await f.send('What about hiking?');
   assert.deepEqual(f.requests[1]?.topics, ['hiking']);
+});
+
+test('capture search decisions without profile identities, passes, tokens or card receipts',async()=>{
+  const f=fixture();
+  await withExecution('PRO',async()=>{
+    const result=await f.send('Find me someone who enjoys music');
+    assert.equal(result?.step?.profiles?.length,5);
+    const trace=execution()!;
+    assert.deepEqual(trace.match?.topics,['music']);
+    assert.equal(trace.match?.selected,'recommender');
+    assert.ok(trace.tools.some(t=>t.name==='matching.selection'&&t.count===5));
+    assert.doesNotMatch(JSON.stringify(trace),/private-id|Private Name|viewer-proof|token-proof|photoKey|receipt/);
+  });
 });

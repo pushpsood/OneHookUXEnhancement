@@ -1,9 +1,10 @@
+import { withExecution } from './feedback/execution';
 import { recordError, recordStatus, span } from './telemetry';
 import { portalAdmin, ReviewProblem, type AdminInbox } from './feedback/admin';
 import { restoredPlans } from './agent/restoredPlans';
 import { unsafeAssistant, withheld } from './agent/guardrails';
 import { EvidenceIncident, InvalidVote, VoteLocked } from './feedback/inbox';
-import { reviewHistory, feedbackFields, restoredFeedback } from './feedback/turn';
+import { restoredFeedback } from './feedback/turn';
 import { isPaidSubscriptionTier } from 'onehook-api-client/membership';
 import { Router, type Request } from 'express';
 import type { AzureOpenAI } from 'openai';
@@ -146,20 +147,13 @@ export function createContextualRouter(
       try {
         const { plan } = await span('auth.plan', () => planOf(req));
         phase = 'turn';
-        let prior: ReturnType<typeof reviewHistory> = [];
-        const result = await span('member.turn', () => runTurn(config, turnServices, agent, {
+        const result = await span('member.turn', () => withExecution(plan, () => runTurn(config, turnServices, agent, {
           // Profile search and saving use membership, independently of chat Pro.
-          ...(services.feedback && { captureHistory: messages => { prior = reviewHistory(messages); } }),
           canSaveDiscover: isPaidSubscriptionTier(req.auth!.membership),
           progress, subject: req.auth!.subject, requestId, plan, input, retryable: !!idempotencyKeyOf(req),
           memberToken: (req.headers.authorization ?? '').slice('Bearer '.length).trim(),
-        }));
+        })));
         phase = 'delivery';
-        if (!result.needsMoreContext) Object.assign(result, feedbackFields(services.feedback, req.auth!.subject, {
-          requestId, prior, question: input.message, reply: result.reply, connected: !!input.matchId,
-          privateContext: !!input.attachmentIds.length || !!input.contextRequestId || !!input.ephemeralMessageContext,
-          kind: input.attachmentIds.length ? 'files' : result.nextStep?.kind,
-        }));
         channel.success(result);
       } catch (error: unknown) {
         recordError(error, error instanceof MatchContextUnavailableError ? 'match.context'
@@ -277,7 +271,7 @@ export function createContextualRouter(
         res.set('Cache-Control','no-store');
         const messages = visible.map(({ role, content, createdAt, mood, attachments, nextStep, exchangeId }, index, turns) => ({
             ...(role === 'assistant' && unsafeAssistant(content, nextStep) ? { content: withheld } : {
-              content, ...restoredFeedback(ratings ? port : undefined, req.auth!.subject, !!session.matchId, turns, index),
+              content, ...restoredFeedback(ratings ? port : undefined, req.auth!.subject, !!session.matchId, turns, index, session.sessionId),
               ...(role === 'assistant' && exchangeId && ratings?.has(exchangeId) && {rating:ratings.get(exchangeId)!}),
               ...(nextStep && { nextStep }),
             }),

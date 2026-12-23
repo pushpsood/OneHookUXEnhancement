@@ -22,7 +22,7 @@ for (const name of new Set(Object.values(scopes).flat())) {
   copyFileSync('src/' + area + '/' + name + '.ts', process.argv[2] + '/' + name + '.ts');
 }
 NODE
-cp dist/feedback/{functions,worker,inbox,queue,reviewer,receipt,diagnosis}.js "$work/dist/feedback/"
+cp dist/feedback/{execution,functions,worker,inbox,queue,reviewer,receipt,diagnosis}.js "$work/dist/feedback/"
 (
   cd "$work"
   npm ci --omit=dev --ignore-scripts --no-audit --no-fund
