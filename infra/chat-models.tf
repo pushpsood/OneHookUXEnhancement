@@ -2,7 +2,7 @@
 # to keep their own contracts and deployment cycles. Standard on-demand billing.
 locals {
   # Each Global Standard unit for these two models is 1 RPM and 1,000 TPM.
-  # They have independent South India quota pools. Bursts are opportunistic.
+  # They have independent South India quota pools.
   recommendation_capacity = 250
   recommendation_models = var.stage == "gamma" ? {
     "gpt-6.2-sol" = "2026-11-17"
@@ -25,11 +25,10 @@ import {
 }
 
 resource "azurerm_cognitive_deployment" "chat" {
-  for_each                   = local.gamma_chat_models
-  name                       = each.key
-  cognitive_account_id       = azurerm_cognitive_account.openai.id
-  version_upgrade_option     = "NoAutoUpgrade"
-  dynamic_throttling_enabled = contains(keys(local.recommendation_models), each.key)
+  for_each               = local.gamma_chat_models
+  name                   = each.key
+  cognitive_account_id   = azurerm_cognitive_account.openai.id
+  version_upgrade_option = "NoAutoUpgrade"
 
   model {
     format  = "OpenAI"
@@ -37,6 +36,7 @@ resource "azurerm_cognitive_deployment" "chat" {
     version = each.value
   }
 
+  # Azure rejects dynamicThrottlingEnabled for GlobalStandard. Leave it unset.
   sku {
     name     = "GlobalStandard"
     capacity = contains(keys(local.recommendation_models), each.key) ? local.recommendation_capacity : 50
