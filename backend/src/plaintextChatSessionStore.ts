@@ -117,7 +117,7 @@ export function sessionScopeReference(matchId?: string): string {
   return stableReference(matchId ? `match:${matchId}` : 'product');
 }
 
-function parseSession(value: unknown): ChatSession {
+export function parseSession(value: unknown): ChatSession {
   if (!isRecord(value)
     || typeof value.sessionId !== 'string'
     || !isUuid(value.sessionId)
@@ -174,7 +174,7 @@ function parseSession(value: unknown): ChatSession {
   };
 }
 
-function parseSessionRecord(value: unknown): SessionRecord {
+export function parseSessionRecord(value: unknown): SessionRecord {
   if (!isRecord(value)
     || value.schemaVersion !== 1
     || typeof value.userRef !== 'string'
@@ -214,7 +214,10 @@ function parseSessionQuotaIndex(value: unknown): SessionQuotaIndex {
   return { schemaVersion: 1, userRef: value.userRef, sessions };
 }
 
+export interface SessionStore extends Pick<PlaintextChatSessionStore,'get'|'list'|'delete'|'appendExchange'|'eraseUser'> {}
+export type Append = Parameters<PlaintextChatSessionStore['appendExchange']>[0];
 export interface ChatSessionStoreOptions {
+  cipher?:import('./state/cells').BlobCipher;
   /** Called with the member's uploaded files of a session that is deleted or expires (best effort). */
   onSessionDeleted?: (subject: string, attachmentIds: string[]) => Promise<void>;
 }
@@ -317,11 +320,15 @@ export class PlaintextChatSessionStore {
     });
   }
 
+  private async decode(path:string,bytes:Buffer){
+    return parseSessionRecord(this.options.cipher ? await this.options.cipher.decode(path,bytes) : JSON.parse(bytes.toString()));
+  }
+
   private async readExisting(subject: string, sessionId: string): Promise<ExistingSession | undefined> {
     const blob = this.container.getBlockBlobClient(sessionBlobName(subject, sessionId));
     if (!(await blob.exists())) return undefined;
     const [bytes, properties] = await Promise.all([blob.downloadToBuffer(), blob.getProperties()]);
-    const record = parseSessionRecord(JSON.parse(bytes.toString('utf8')) as unknown);
+    const record = await this.decode(sessionBlobName(subject,sessionId),bytes);
     if (record.userRef !== stableReference(subject)
       || record.sessionRef !== stableReference(sessionId)
       || record.session.sessionId !== sessionId
@@ -345,7 +352,7 @@ export class PlaintextChatSessionStore {
       if (scanned > 500) throw new Error('Session scan limit exceeded');
       const blob = this.container.getBlockBlobClient(blobItem.name);
       const [bytes, properties] = await Promise.all([blob.downloadToBuffer(), blob.getProperties()]);
-      const record = parseSessionRecord(JSON.parse(bytes.toString('utf8')) as unknown);
+      const record = await this.decode(blobItem.name,bytes);
       if (record.userRef !== stableReference(subject)
         || record.sessionRef !== stableReference(record.session.sessionId)
         || record.scopeRef !== sessionScopeReference(record.session.matchId)) {
@@ -430,6 +437,7 @@ export class PlaintextChatSessionStore {
     sessionId?: string;
     exchangeId: string;
     userMessage: string;
+    base?:ChatSession;
     assistantMessage: string;
     /** The mood of the assistant turn, stored with it so a reopened session shows it. */
     assistantMood?: Mood;
@@ -499,13 +507,14 @@ export class PlaintextChatSessionStore {
           revision: (existing?.record.revision ?? 0) + 1,
           session,
         };
-        const bytes = Buffer.from(JSON.stringify(record), 'utf8');
+        const bytes = this.options.cipher ? await this.options.cipher.encode(sessionBlobName(input.subject,sessionId),record) :
+          Buffer.from(JSON.stringify(record), 'utf8');
         const blob = this.container.getBlockBlobClient(sessionBlobName(input.subject, sessionId));
         await afterFeedback(() => blob.uploadData(
           bytes,
           {
             blobHTTPHeaders: { blobContentType: 'application/json' },
-            metadata: { schema: '1', revision: String(record.revision), kind: 'chat-session-plaintext' },
+            metadata: { schema: '1', revision: String(record.revision), kind: this.options.cipher?'member-encrypted':'chat-session-plaintext' },
             conditions: existing?.etag ? { ifMatch: existing.etag } : { ifNoneMatch: '*' },
           },
         ));

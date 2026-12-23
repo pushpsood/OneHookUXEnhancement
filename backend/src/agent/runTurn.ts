@@ -12,7 +12,7 @@ import type { MrOneHookPlan, ProductConnectionChatResponseContent as Answer } fr
 import type { ChatQuota } from '../chatQuota';
 import { unavailableChatQuota } from '../chatQuota';
 import { disabledSuggestionRecorder, type SuggestionRecorder } from '../matchingSuggestionClient';
-import type { PlaintextChatSessionStore, ChatSession } from '../plaintextChatSessionStore';
+import type { SessionStore, ChatSession } from '../plaintextChatSessionStore';
 import type { MessageCertificateVerifier } from '../messageCertificates';
 import type { OneHookDataClient } from '../oneHookDataClient';
 import type { Progress } from './channel';
@@ -36,7 +36,7 @@ export interface TurnServices {
   feedback?: FeedbackPort;
   chatQuota?: ChatQuota;
   dataClient: Pick<OneHookDataClient, 'getAiVisibleMatch'>;
-  sessionStore: PlaintextChatSessionStore;
+  sessionStore: SessionStore;
   messageCertificates?: MessageCertificateVerifier;
   attachments?: AttachmentServices;
   suggestionRecorder?: SuggestionRecorder;
@@ -299,7 +299,7 @@ export async function runTurn(
     }
     const rating = needsMoreContext ? {} : proof(text.reply, options?.kind, session, !!sessionPolicy);
     const { storedSession, evictedSessionIds } = await span('session.save', () => saveTurn(store, services.attachments?.store,
-      subject, requestId, input, sessionPolicy, answer, attachments, options, rating.feedbackToken));
+      subject, requestId, input, sessionPolicy, answer, attachments, options, rating.feedbackToken, session));
     committed = true;
     const result: Answer = {
       ...text, ...outcome, ...rating, contextUsed, requestId, plan,

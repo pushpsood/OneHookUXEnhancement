@@ -1,4 +1,4 @@
-import type { ContainerClient } from '@azure/storage-blob';
+import {cell, type CellSource} from '../state/cells';
 import { stableReference } from '../plaintextChatSessionStore';
 
 import type { MatchMemory } from './matchMemory';
@@ -59,23 +59,16 @@ function summary(prefs?: Preferences) {
 }
 
 export class MemberMemory {
-  constructor(private readonly container: ContainerClient, private readonly now = Date.now) {}
+  constructor(private readonly container: CellSource, private readonly now = Date.now) {}
   private blob(subject: string) {
-    return this.container.getBlockBlobClient('memory/' + stableReference(subject) + '/preferences.json');
+    return cell(this.container, 'memory/' + stableReference(subject) + '/preferences.json');
   }
 
   private async load(subject: string, withVersion: boolean) {
     const blob = this.blob(subject);
-    try {
-      const version = withVersion ? (await blob.getProperties()).etag : undefined;
-      if (withVersion && !version) throw new Error('Missing memory version');
-      const raw = await blob.downloadToBuffer(0, undefined, version ? { conditions: { ifMatch: version } } : {});
-      const prefs: Preferences = JSON.parse(raw.toString());
-      return { version, prefs: prefs.expires > this.now() ? prefs : undefined };
-    } catch (error) {
-      if ((error as { statusCode?: number }).statusCode === 404) return { version: undefined, prefs: undefined };
-      throw error;
-    }
+    const row=await blob.read<Preferences>();
+    const prefs=row?.value;
+    return {version:withVersion?row?.etag:undefined,prefs:prefs && prefs.expires>this.now()?prefs:undefined};
   }
 
   async read(subject: string) { return (await this.load(subject, false)).prefs; }
@@ -87,12 +80,10 @@ export class MemberMemory {
         const { version, prefs = { expires: 0 } } = await this.load(subject, true);
         if (!apply(prefs)) return false;
         if (!prefs.interests?.length && !prefs.style && !prefs.goal && !prefs.nextCheckIn && !prefs.matches && !prefs.noLearning) {
-          if (version) await blob.deleteIfExists({ conditions: { ifMatch: version } });
+          if (version) await blob.remove(version);
         } else {
           if (extend) prefs.expires = this.now() + 90 * 86400_000;
-          await blob.uploadData(Buffer.from(JSON.stringify(prefs)), {
-            conditions: version ? { ifMatch: version } : { ifNoneMatch: '*' },
-          });
+          await blob.put(prefs,version??'*');
         }
         return true;
       } catch (error) {
@@ -114,7 +105,7 @@ export class MemberMemory {
     if (command.kind === 'show') return summary(await this.read(subject));
     if (command.kind === 'help') return 'Nothing saved. ' + help;
     if (command.kind === 'clear') {
-      await this.blob(subject).deleteIfExists();
+      await this.blob(subject).remove();
       return 'I cleared your preferences and reminders. Saved conversations are separate and can be deleted from your chat history.';
     }
     await this.change(subject, prefs => {

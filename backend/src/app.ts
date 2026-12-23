@@ -22,6 +22,7 @@ import type { PublicChatMessage, PublicProductChatRequestContent } from './gener
  */
 export interface AppOptions {
   revision?: string;
+  encryptedState?: boolean;
   tracer?: Tracer;
   corsAllowedOrigins: string[];
   contextualConfig: ContextualFeatureConfig;
@@ -53,6 +54,7 @@ export function createApp(options: AppOptions): Express {
     const revision = options.revision;
     app.use((_req, res, next) => {
       res.set('X-OneHook-Revision', revision);
+      if (options.encryptedState && contextualConfig.stage === 'gamma') res.set('X-OneHook-State', 'hybrid-v1');
       next();
     });
   }

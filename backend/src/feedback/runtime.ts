@@ -7,13 +7,13 @@ import { receiptKey } from './receipt';
 
 // The web process owns intake and authenticated reads only. Bootstrap retries
 // are bounded in frequency and never scan feedback or run a model.
-export function startFeedback(container: ContainerClient, queue: ReviewQueue): FeedbackPort & AdminInbox {
+export function startFeedback(container: ContainerClient, queue: ReviewQueue, fence?:import('./inbox').InboxStore['protect']): FeedbackPort & AdminInbox {
   let inbox: FeedbackInbox | undefined;
   let desk: TicketDesk | undefined;
   async function initialize() {
     try {
       const keys = await job('feedback.initialize', () => receiptKey(container));
-      const store = new BlobInbox(container, queue);
+      const store = new BlobInbox(container, queue,fence);
       inbox = new FeedbackInbox(store, keys, queue);
       desk = new TicketDesk(container, store, keys, queue);
     } catch {

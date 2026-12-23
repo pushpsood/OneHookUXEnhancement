@@ -65,7 +65,7 @@ stages:
             displayName: Validate infrastructure without Azure credentials
           - bash: |
               set -euo pipefail
-              for template in serverless/{bootstrap,gamma} infra/{feedback,monitor,alerts}-gamma; do
+              for template in serverless/{bootstrap,gamma,state-gamma} infra/{feedback,monitor,alerts}-gamma; do
                 az bicep build --file "$template.bicep" --stdout > /dev/null
               done
               python3 -m py_compile serverless/access.py serverless/federation.py

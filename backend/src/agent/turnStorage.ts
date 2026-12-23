@@ -1,6 +1,6 @@
 import { recordError } from '../telemetry';
 import type { ChatSessionPlanPolicy } from '../contextConfig';
-import { ChatSessionLimitError, type PlaintextChatSessionStore, type StoredAttachmentRef } from '../plaintextChatSessionStore';
+import { ChatSessionLimitError, type SessionStore, type StoredAttachmentRef } from '../plaintextChatSessionStore';
 import type { StoredAttachment, AttachmentStore } from '../attachmentStore';
 import { SESSION_EXCERPT_CHARACTERS } from '../attachmentProcessor';
 import type { ContextualChatInput } from '../contextTypes';
@@ -11,7 +11,7 @@ import type { ContextualModelResponse } from '../contextPrompt';
  * below the plan's cap (Free 1: the previous session is replaced; Pro 3: the LRU one goes). Sessions the
  * member deleted themselves are already gone, so nothing else is touched.
  */
-async function makeRoom(store: PlaintextChatSessionStore, subject: string, policy: ChatSessionPlanPolicy, requestId: string): Promise<string[]> {
+async function makeRoom(store: SessionStore, subject: string, policy: ChatSessionPlanPolicy, requestId: string): Promise<string[]> {
   const current = await store.list(subject);
   if (current.length < policy.maxSessions) return [];
   const evicted: string[] = [];
@@ -25,11 +25,12 @@ async function makeRoom(store: PlaintextChatSessionStore, subject: string, polic
 }
 
 export async function saveTurn(
-  store: PlaintextChatSessionStore, files: AttachmentStore | undefined,
+  store: SessionStore, files: AttachmentStore | undefined,
   subject: string, requestId: string, input: ContextualChatInput,
   sessionPolicy: ChatSessionPlanPolicy | undefined, result: ContextualModelResponse, attachments: StoredAttachment[],
   nextStep?: import('../generated/mrOneHookModels').ChatNextStep,
   feedbackProof?: string,
+  base?:import('../plaintextChatSessionStore').ChatSession,
 ) {
   const finalAnswer = !result.needsMoreContext;
   // What the saved turn keeps of its files: uploads keep an id and an excerpt; match-chat files keep
@@ -45,6 +46,7 @@ export async function saveTurn(
     ...(input.matchId ? { matchId: input.matchId } : {}),
     ...(input.sessionId ? { sessionId: input.sessionId } : {}),
     exchangeId: requestId,
+    ...(base && {base}),
     userMessage: input.message,
     assistantMessage: nextStep?.kind === 'matches' && nextStep.profiles?.length
       ? 'Those profile previews were temporary. Ask me for fresh matches.' : result.reply,
