@@ -4,7 +4,7 @@ Azure Monitor evaluates the rules and retains incidents. The gamma action group 
 
 ## Luna and Sol capacity
 
-Gamma allocates 250,000 tokens and 250 requests per minute to each of `gpt-6-luna` and `gpt-6.2-sol`. This uses the full South India Global Standard quota currently assigned to each model. [Dynamic quota](https://learn.microsoft.com/en-us/azure/foundry-classic/openai/how-to/dynamic-quota?view=foundry-classic) permits temporary bursts when Azure has spare capacity. Extra inference is billed, and baseline alert thresholds stay fixed.
+Gamma allocates 250,000 tokens and 250 requests per minute to each of `gpt-6-luna` and `gpt-6.2-sol`. This uses the full South India Global Standard quota currently assigned to each model. Azure rejects the [dynamic quota](https://learn.microsoft.com/en-us/azure/foundry-classic/openai/how-to/dynamic-quota?view=foundry-classic) setting on both Global Standard deployments with `InvalidResourceProperties`. Leave `dynamic_throttling_enabled` unset. Expect `dynamic` to be null in the check below. For sustained growth, request more quota for the affected model before raising its capacity in Terraform.
 
 Open **onehook-openai-svc → Monitoring → Metrics**. Select **Sum**, one-minute granularity and **Split by ModelDeploymentName**. Use the two deployment names above. [Terraform](../infra/chat-model-alerts.tf) evaluates each rule every minute and sends firing and recovery notifications to the existing `mr-onehook-gamma-email` group.
 

@@ -32,17 +32,17 @@ run "gamma_capacity_and_notifications" {
 
   assert {
     condition = alltrue([for model in ["gpt-6-luna", "gpt-6.2-sol"] :
-      azurerm_cognitive_deployment.chat[model].dynamic_throttling_enabled &&
+      azurerm_cognitive_deployment.chat[model].dynamic_throttling_enabled != true &&
       azurerm_cognitive_deployment.chat[model].sku[0].name == "GlobalStandard" &&
       azurerm_cognitive_deployment.chat[model].sku[0].capacity == 250
     ])
-    error_message = "Luna and Sol require 250K TPM and dynamic quota."
+    error_message = "Luna and Sol require 250K TPM on GlobalStandard, which rejects dynamic quota."
   }
 
   assert {
     condition = (
       azurerm_cognitive_deployment.chat["gpt-6.3-astra"].sku[0].capacity == 50 &&
-      !azurerm_cognitive_deployment.chat["gpt-6.3-astra"].dynamic_throttling_enabled
+      azurerm_cognitive_deployment.chat["gpt-6.3-astra"].dynamic_throttling_enabled != true
     )
     error_message = "Keep Astra at its existing allocation."
   }
