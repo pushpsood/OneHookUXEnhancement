@@ -189,7 +189,7 @@ export async function runTurn(
     }
     const recommendation = personal && services.recommendations && !planAnswer(input.message)
       ? legacyDecision ? { reply: 'That previous action is no longer available. Ask me for matches here.', calls: 0, usedHistory: false }
-        : await services.recommendations.run(input, subject, memberToken, requestId, prior, preferences, canLearn ? services.memory : undefined)
+        : await services.recommendations.run(input, subject, memberToken, requestId, prior, preferences, canLearn ? services.memory : undefined, true)
           .catch(error => {
             if (isFilterError(error)) return { reply: withheld, calls: 0, usedHistory: false };
             throw error;
@@ -310,6 +310,9 @@ export async function runTurn(
       ...(evictedSessionIds.length > 0 && { evictedSessionIds }),
     };
     if (claim) await span('journal.finish', () => claim!.finish(result));
+    if (recommendation && 'commit' in recommendation && options?.kind === 'matches' && !corrected && text.reply !== withheld) {
+      await recommendation.commit?.();
+    }
     return result;
   } catch (error) {
     if (!committed) {
