@@ -1,3 +1,4 @@
+import { modelAttempt } from '../feedback/execution';
 import { span } from '../telemetry';
 import { checkCompletion, FilteredCompletion, isFilterError } from './guardrails';
 import type { OpenAI } from 'openai';
@@ -87,17 +88,21 @@ export class AzureChatModel implements ChatModel {
   async complete(system: string, question: string, signal: AbortSignal, _budget?: RoutingBudget, format?: TurnFormat) {
     const contract = format && this.contract;
     const instructions = contract ? system + '\n' + contract.instructions : system;
+    const settings = generation(this.deployment, 900, !!(contract || format?.structured) && this.deployment !== 'gpt-6-luna');
+    const success = modelAttempt(this.deployment, settings.max_completion_tokens ?? settings.max_tokens!,
+      settings.reasoning_effort ?? 'default', format?.answerOnly ? 'repair' : contract ? 'member' : 'json');
     const result = await inference(this.deployment, () => this.client.chat.completions.create({
       model: this.deployment,
       messages: [{ role: 'system', content: instructions }, { role: 'user', content: question }],
       response_format: contract && format ? contract.format(format) : format?.structured ?? { type: 'json_object' },
-      ...generation(this.deployment, 900, !!(contract || format?.structured) && this.deployment !== 'gpt-6-luna'),
+      ...settings,
     }, { signal, maxRetries: 0 }));
     return span('model.decode', async () => {
       checkCompletion(result);
       const text = result.choices[0]?.message?.content;
-      if (contract) return contract.decode(text ?? '');
+      if (contract) { const decoded = contract.decode(text ?? ''); success?.(); return decoded; }
       if (!text) throw new Error('Missing model response');
+      success?.();
       return text;
     });
   }

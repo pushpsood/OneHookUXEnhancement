@@ -1,3 +1,6 @@
+import { execution, observed, withExecution } from '../../feedback/execution';
+import { Receipts } from '../../feedback/receipt';
+import { randomBytes } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -69,4 +72,31 @@ test('2,000 parallel member tool calls never mix shared profile insights or use 
     assert.equal(result.calls, 0);
   }));
   assert.equal(traces.size, 2000);
+});
+
+test('1,000 concurrent feedback snapshots isolate the original context and stay inside the wire limit',async t=>{
+  const keys=new Receipts(randomBytes(32));
+  const samples:number[]=[];
+  const prior=Array.from({length:25},(_,i)=>({question:'vegetarian, quiet venue '+i,reply:'Later in the day? '.repeat(8)}));
+  for(let batch=0;batch<20;batch++){
+    await Promise.all(Array.from({length:50},(_,i)=>withExecution('PRO',async()=>{
+      const subject=randomUUID();
+      execution()!.history.available=25;
+      observed('matching.search','returned',i);
+      await Promise.resolve();
+      const start=performance.now();
+      const token=keys.issue(subject,{requestId:subject,question:'When?',reply:'Friday',prior,
+        privateContext:false,connected:false,execution:execution()},Date.now());
+      samples.push(performance.now()-start);
+      assert.ok(token && token.length<230000);
+      const evidence=keys.open(subject,token);
+      assert.equal(evidence.prior.length,25);
+      assert.equal(evidence.execution.tools[0].count,i);
+      assert.equal(evidence.execution.tools.length,1);
+    })));
+  }
+  assert.equal(execution(),undefined);
+  samples.sort((a,b)=>a-b);
+  t.diagnostic('25-pair local capture p95 '+samples[949]!.toFixed(2)+' ms');
+  assert.ok(samples[949]!<20);
 });

@@ -322,3 +322,13 @@ test('an inconclusive diagnosis can collect synthetic evidence without authority
 test('a thumbs-up cannot start a work item even with an unexpected historical classification',()=>{
   assert.equal(readReport(ref,{...row,helpful:true,ticket:{...row.ticket,helpful:true}}),undefined);
 });
+
+test('carry six sanitized steps into a bounded replay and refuse longer plans', () => {
+  const timeline = Array.from({length: 6}, () => ({intent: 'start', result: 'answered'}));
+  const read = () => snapshot({engineering: {...row.ticket.engineering, diagnosis: {
+    depth: 'standard', cause: 'prompt', focus: 'discover', module: 'discover', checks: ['grounding'], timeline,
+  }}});
+  assert.equal(read()?.diagnosis?.timeline.length, 6);
+  timeline.push(timeline[0]);
+  assert.equal(read()?.diagnosis, undefined);
+});

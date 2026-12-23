@@ -32,6 +32,7 @@ const scenarios = {
 export type Scenario = keyof typeof scenarios;
 export type Finding = keyof typeof findings;
 export interface Evidence {
+  execution?: import('./execution').Execution;
   scenario: Scenario;
   prior?: { question: string; reply: string }[];
   prompt?: string;
@@ -42,8 +43,9 @@ export interface Evidence {
 }
 export function scenario(kind?: string): Scenario {
   if (kind && Object.hasOwn(scenarios, kind)) return kind as Scenario;
-  if (kind && ['interest','browse','review','refine','matching'].includes(kind)) return 'discover';
+  if (kind && ['interest','browse','review','refine','matching','matches','discoverMembership'].includes(kind)) return 'discover';
   if (kind && ['loneliness','grounding','reflection','rejection','boundaries'].includes(kind)) return 'support';
+  if (kind === 'plans') return 'product';
   if (kind === 'celebration' || kind === 'dates' || kind === 'public') return 'datePlan';
   return 'general';
 }

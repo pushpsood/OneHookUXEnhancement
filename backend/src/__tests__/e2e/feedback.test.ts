@@ -226,3 +226,47 @@ test('Azurite: positive ratings survive reload and chat deletion without reachin
     assert.equal(rows.length,1);
   }finally{await container.delete();}
 });
+
+test('Azurite: delete on another replica waits for the vote commit, never for review or queue delivery', async () => {
+  const c = BlobServiceClient.fromConnectionString(process.env.AZURITE_CONNECTION_STRING!).getContainerClient('race' + Date.now());
+  await c.create();
+  try {
+    const subject = randomUUID(), sessionId = randomUUID();
+    const sessions = new PlaintextChatSessionStore(c);
+    await sessions.appendExchange({subject, exchangeId: sessionId, userMessage: 'Question', assistantMessage: 'Answer',
+      policy: { maxSessions: 1, maxMessages: 50, retentionDays: 1 } });
+    const store = new BlobInbox(c), keys = await receiptKey(c);
+    const barrier = () => {
+      let release!: () => void;
+      const waiting = new Promise<void>(resolve => { release = resolve; });
+      return { waiting, release };
+    };
+    const writing = barrier(), commit = barrier(), delivered = barrier(), send = barrier();
+    const write = store.write.bind(store);
+    store.write = async (...args) => { writing.release(); await commit.waiting; return write(...args); };
+    const inbox = new FeedbackInbox(store, keys, { send: async () => { delivered.release(); await send.waiting; } });
+    const exchange = {requestId:sessionId, sessionId, question:'Question',reply:'Answer', privateContext:false, connected:false};
+    const feedbackToken = inbox.issue(subject,exchange);
+    const saved = inbox.record(subject,{feedbackToken,helpful:false});
+    await writing.waiting;
+    const deletion = new PlaintextChatSessionStore(c).delete(subject,sessionId);
+    await new Promise(resolve => setTimeout(resolve, 200));
+    const before = await sessions.get(subject,sessionId);
+    commit.release();
+    await delivered.waiting;
+    await deletion;
+    send.release();
+    await saved;
+    assert.ok(before, 'chat removed before durable vote');
+    assert.equal(await sessions.get(subject,sessionId),undefined);
+    const later = await inbox.record(subject,{feedbackToken,helpful:false,detail:'After deletion'});
+    assert.equal(later.rating.hasDetail,true);
+    const items = []; for await (const item of c.listBlobsFlat({prefix:'feedback/'})) items.push(item);
+    assert.equal(items.length,1);
+    const row = (await store.read(items[0]!.name))!;
+    const evidence = keys.open(items[0]!.name,await store.verify(items[0]!.name,row,keys));
+    assert.equal(evidence.answer,'Answer');
+    assert.equal(evidence.detail,'After deletion');
+    assert.equal(evidence.sessionId,undefined);
+  } finally { await c.delete(); }
+});

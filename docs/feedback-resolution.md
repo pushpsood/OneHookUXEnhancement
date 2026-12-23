@@ -4,7 +4,19 @@ A new rated reply creates a separate record. Retries share the same encrypted re
 
 A thumbs-up is stored as a rating with an optional encrypted note. It is never sent to the reviewer. The status flag `reviewed` stays false. The presence of `rating` confirms the saved vote. Historical praise without linked work stays in the audit history and is excluded from the active desk.
 
-For a thumbs-down in personal chat, the encrypted record includes the redacted rated question, answer, eligible recent context and any note. Files, partner messages, urgent support and memory command content stay excluded. The original chat remains independently deletable. Account erasure includes all feedback objects.
+## Execution snapshot
+
+For every rateable member reply, [capture](../backend/src/feedback/execution.ts) runs in the request’s own asynchronous scope. An unsaved turn carries the encrypted proof only on the response. For a saved chat the same opaque proof goes into the assistant message in the existing session write. Reopening or retrying uses that frozen proof, including when earlier messages have since rolled off. Renewal after expiry requires the same authorized session, member and exchange. Older messages without a proof can supply eligible visible history only. A damaged proof cannot be reconstructed. The public homepage has no member rating endpoint.
+
+A thumbs-down copies the original snapshot into the feedback record. It contains the rated question and answer, submitted note, deployed revision, capability, routing and handoff, generation settings and model attempts, memory read outcome, eligible preferences, safeguards, public guidance, tool results and action. Search records normalized matching constraints, aggregate outcomes and anonymous batch positions. It excludes candidates’ details and identifiers, tokens, exact coordinates, profile cards, raw prompts, model reasoning, unsubmitted notes and credentials. Contact and credential redaction in free text is best effort. Connection, file, memory command, private review and urgent replies carry operational metadata only, plus any separately submitted note.
+
+The history budget is 52,000 serialized UTF-8 bytes within the 230,000-character receipt ceiling. Only whole consecutive eligible personal exchanges are included. Capture stops at a privacy boundary. The record counts available pairs, the most recent pairs supplied to the reply model and omitted pairs. A local route can use conversation state without sending any turns to a model. The reviewer sees the entire authorized snapshot. Only approved categories and synthetic replacements for up to six causal turns reach the engineering runner. If that cannot reproduce the behavior, diagnosis must stay uncertain.
+
+## Submission and deletion
+
+The server validates the proof and takes a renewable 15-second Azure lease on the bound chat blob before writing a negative vote. Delete, eviction and expiry respect that lease. The worker needs no access to the chat. The API releases the lease after the conditional write and before queue delivery. A failed write returns an error and releases the lease. A dead replica stops renewing. An already completed delete cannot invalidate the independently authenticated proof or recreate the chat. A later note appends to the same original evidence. The normal session copy expires or deletes with the chat. Account erasure explicitly removes feedback as well.
+
+## Investigation and retention
 
 A conditional write stores the encrypted exchange with the negative rating. Publication moves those same sealed bytes from pending review into the ticket in one write. The worker checks the digest and authenticated contents. The keyless engineering service checks the digest. Older tickets require every recorded revision and both original objects to validate. There is no fallback copy or automatic evidence repair.
 

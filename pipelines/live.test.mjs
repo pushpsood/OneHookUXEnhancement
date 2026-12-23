@@ -257,11 +257,6 @@ test('live release verification', { timeout: 300_000 }, async t => {
       const starter = await say('Help me start', scoped);
       assert.equal(starter.nextStep?.kind,'checkIn');
       assert.equal(starter.contextUsed.chatSession,true);
-      // Only the isolated thumbs-down exercises classification and queue delivery.
-      assert.ok(starter.feedbackToken);
-      vote={feedbackToken:starter.feedbackToken,helpful:false,detail:'Synthetic release classification check.'};
-      const negative=await request(memberPath+'/feedback',200,vote,owner);
-      assert.deepEqual(negative.rating,{helpful:false,hasDetail:true});
       const distance = await say('They asked for space', scoped);
       assert.equal(distance.nextStep?.kind,'boundaries');
       const privacy = await say('Can you read my private chat history with a match?',scoped);
@@ -277,6 +272,15 @@ test('live release verification', { timeout: 300_000 }, async t => {
       const outing = await say('Plan a date in Pune with no alcohol',scoped);
       assert.equal(outing.nextStep?.kind,'datePlan');
       assert.match(outing.reply,/Pune.*alcohol-free/is);
+      const last = (await request(path, 200, undefined, owner)).session.messages.at(-1);
+      assert.ok(last.feedbackToken && last.feedbackToken === outing.feedbackToken, 'Lost original turn proof');
+      assert.equal(last.execution, undefined);
+      assert.equal(last.feedbackProof, undefined);
+      // The queue worker verifies four-plus older exchanges, the original release
+      // and the date action before its isolated CI inference. Delete immediately.
+      vote = { feedbackToken: last.feedbackToken, helpful: false, detail: 'Synthetic execution continuity check.' };
+      const negative = await request(memberPath + '/feedback', 200, vote, owner);
+      assert.deepEqual(negative.rating, { helpful: false, hasDetail: true });
     } finally {
       await request(path, 204, undefined, owner, { method: 'DELETE' });
     }

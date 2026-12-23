@@ -1,3 +1,4 @@
+import { observed } from '../feedback/execution';
 import type { ChatSessionMessage } from '../plaintextChatSessionStore';
 import type { CityForecast } from '../knowledge/forecast';
 import { productAnswer } from '../knowledge/product';
@@ -105,6 +106,7 @@ export class SpecialistRouter {
       if (!result && direct && !(care?.instruction && direct === 'repair')) {
         const tool = available[direct]!;
         result = { reply: tool.read(context), mood: tool.mood, profile: !!context.shared };
+        observed(direct,'answered');
       }
     }
     const follow = simple ? continuation(question, prior, !!result?.planning, paired, !!care?.checkIn) : undefined;

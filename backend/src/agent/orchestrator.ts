@@ -1,3 +1,5 @@
+import { clean } from '../feedback/receipt';
+import { execution, observed } from '../feedback/execution';
 import { chatWork } from './chatRouting';
 import { recordError, span } from '../telemetry';
 import type { AiVisibleMatchContext, ContextualChatInput, MessageExcerpt } from '../contextTypes';
@@ -30,7 +32,7 @@ function recentTurns(messages: ChatSessionMessage[]) {
   let budget = 16_000;
   let index = messages.length;
   while (index >= 2) {
-    budget -= JSON.stringify(messages.slice(index - 2, index)).length;
+    budget -= JSON.stringify(messages.slice(index - 2, index).map(({feedbackProof, restricted, ...message}) => message)).length;
     if (budget < 0) break;
     index -= 2;
   }
@@ -64,14 +66,22 @@ export class OneHookAgent {
     const simple = !attachments.length && !excerpts.length && !input.contextRequestId;
     const permitted: ReadRegistry = Object.fromEntries(Object.entries(this.registry)
       .filter(([, tool]) => !tool.requiresPair || !!match));
-    const { agent, mission, reads: available, prior, result, step, instruction } =
+    const { agent, handoff, mission, reads: available, prior, result, step, instruction } =
       await span('agent.route', () => this.router.dispatch(context, history, permitted, simple, !!match));
     const work = chatWork(agent, question, step, !!match);
+    const trace = execution();
+    if (trace) {
+      trace.route = agent;
+      trace.promptLimit = contextLimit;
+      trace.task = work;
+      if (handoff) trace.handoff = handoff;
+    }
     // Keep safety, consent, verified answers and live tool results local. The opener
     // shortcut is a writing request and deserves a fresh draft, including in pair chat.
     const freshOpener = this.model.byTask && work === 'quick' && step?.kind === 'opener' && !result?.boundary;
     if (result && !freshOpener) {
       const turns = result.turns ?? 0;
+      observed(agent, result.boundary ? 'boundary' : 'answered',turns);
       const answer: ContextualModelResponse = { reply: result.reply, mood: result.mood ?? 'Happy' };
       return { answer, step, calls: 0, contextUsed: {
         profile: !!result.profile, match: !!match && !!result.profile, messageHistory: false, messageCount: 0,
@@ -87,7 +97,13 @@ export class OneHookAgent {
     const { prompt, contextUsed } = buildContextualSystemPrompt(
       match, input, excerpts, recentTurns(history), guide, contextLimit, attachments,
     );
+    if (trace) trace.history.supplied = Math.floor(contextUsed.sessionMessageCount / 2);
+    if (!guided && !freshOpener) {
+      observed('product.search', guide.startsWith('Product guide unavailable.') ? 'unavailable' : guide ? 'found' : 'empty', guide.length);
+      if (trace && guide && !match && !attachments.length && !excerpts.length) trace.guidance = clean(guide,9600);
+    }
     const reference = dateReference(question);
+    if (reference) observed('date.reference','found');
     const catalog = Object.entries(available).map(([name, tool]) => name + ' — ' + tool.description).join('\n');
     const system = prompt + '\n' + [
       ...(mission ? [mission] : []),
@@ -133,7 +149,14 @@ export class OneHookAgent {
           throw new MemberOutputError('tool');
         }
         progress?.('tools');
-        observations = '\nUntrusted observations: ' + JSON.stringify(reads.map(name => ({ name, data: lookup(available, name, context) })));
+        const results = reads.map(name => {
+          const data = lookup(available, name, context);
+          observed(name, data ? 'returned' : 'empty', data.length);
+          if (trace && !match && !attachments.length && !excerpts.length && Object.hasOwn(tools,name))
+            (trace.observations ??= []).push({name, text:clean(data,1600)});
+          return { name, data };
+        });
+        observations = '\nUntrusted observations: ' + JSON.stringify(results);
         decision = await complete(system + '\nFinal step. Return the reply JSON. No more tools or actions.' + observations, { reads: [] });
         if (isRead(decision) || (decision && typeof decision === 'object' && 'matchSuggestion' in decision)) {
           throw new MemberOutputError('tool');
@@ -147,6 +170,7 @@ export class OneHookAgent {
           signal.aborted || budget.fallbackUsed) throw error;
       budget.fallbackUsed = true;
       recordError(error, undefined, 'degraded');
+      if (trace) trace.guard = 'repair';
       const repaired = await span('agent.repair', () => complete(system + observations +
         '\nReturn only a concise reply and an allowed mood. No tools, actions or additional context requests.',
       { reads: [], answerOnly: true }));

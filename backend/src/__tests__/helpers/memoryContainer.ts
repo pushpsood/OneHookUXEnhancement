@@ -8,6 +8,7 @@ import { Readable } from 'node:stream';
 export class MemoryContainer {
   readonly blobs = new Map<string, Buffer>();
   readonly etags = new Map<string, string>();
+  private leases = new Set<string>();
   private nextEtag = 1;
   /** Names that fail every operation (storage outage for one member). */
   failPrefix: string | undefined;
@@ -19,6 +20,16 @@ export class MemoryContainer {
   getBlockBlobClient(name: string) {
     const missing = () => Object.assign(new Error('BlobNotFound'), { statusCode: 404 });
     return {
+      getBlobLeaseClient: () => ({
+        acquireLease: async () => {
+          this.fail(name);
+          if (!this.blobs.has(name)) throw missing();
+          if (this.leases.has(name)) throw Object.assign(new Error('busy'),{code:'LeaseAlreadyPresent',statusCode:409});
+          this.leases.add(name);
+        },
+        renewLease: async () => { this.fail(name); },
+        releaseLease: async () => { this.leases.delete(name); },
+      }),
       exists: async () => { this.fail(name); return this.blobs.has(name); },
       download: async () => {
         this.fail(name);
@@ -39,6 +50,7 @@ export class MemoryContainer {
       },
       deleteIfExists: async () => {
         this.fail(name);
+        if (this.leases.has(name)) throw Object.assign(new Error('busy'),{code:'LeaseIdMissing',statusCode:412});
         const deleted = this.blobs.delete(name);
         this.etags.delete(name);
         return { succeeded: deleted };

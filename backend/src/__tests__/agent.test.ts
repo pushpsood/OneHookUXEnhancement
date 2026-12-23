@@ -1,3 +1,12 @@
+import { CityForecast } from '../knowledge/forecast';
+import { BlobInbox, FeedbackInbox } from '../feedback/inbox';
+import { FeedbackWorker } from '../feedback/worker';
+import { receiptKey } from '../feedback/receipt';
+import { withExecution } from '../feedback/execution';
+import { restoredFeedback } from '../feedback/turn';
+import type { ReviewEvent } from '../feedback/queue';
+import { DiagnosisAgent } from '../feedback/diagnosis';
+import { AzureChatModel } from '../agent/model';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -589,4 +598,137 @@ test('remembering a disliked interest goes to the preference editor and does not
   await send(randomUUID(), undefined, 'Remember I don’t like hiking');
   assert.deepEqual((await services.memory.read('tester'))?.matches?.avoided, ['hiking']);
   assert.equal(calls, 0);
+});
+
+test('investigation keeps the exact earlier constraint, original tool and preferences after trim, reload, rating and deletion', async () => {
+  const { services, sessionStore, container } = fixture();
+  const keys = await receiptKey(container.asContainer());
+  const store = new BlobInbox(container.asContainer());
+  const jobs: ReviewEvent[] = [];
+  const queue = {send:async (job:ReviewEvent) => { jobs.push(job); }};
+  const inbox = services.feedback = new FeedbackInbox(store, keys, queue);
+  const memory = services.memory = new MemberMemory(container.asContainer());
+  await memory.control('tester', {kind:'add',value:'music'});
+  const prompts:string[]=[];
+  const client = { chat:{completions:{create:async (p:any)=>{
+    prompts.push(p.messages[0].content);
+    const content = prompts.length===1 ? '{"reads":["opener"]}' : plain;
+    return {choices:[{message:{content},finish_reason:'stop'}]};
+  }}}};
+  const agent = new OneHookAgent(new AzureChatModel(client as never,'gpt-6.2-sol'), async ()=>'Verified public guide.');
+  const sessionId=randomUUID(), requestId=randomUUID();
+  const policy={maxSessions:1,maxMessages:10,retentionDays:1};
+  for(const [index,userMessage] of ['I am vegetarian. synthetic@example.test','No alcohol','Bengaluru','Friday','Quiet'].entries()){
+    await sessionStore.appendExchange({subject:'tester',exchangeId:index?randomUUID():sessionId, ...(index&&{sessionId}),
+      userMessage,assistantMessage:'Understood',policy});
+  }
+  const send=()=>withExecution('FREE',()=>runTurn(config,services,agent,{
+    input:parseContextualChatInput({message:'Put it together for me',sessionOptions:{persist:true,sessionId}},4000),
+    subject:'tester',memberToken:'member-credential',retryable:true,requestId,plan:'FREE',
+  }));
+  const result=await send();
+  assert.ok(result.feedbackToken);
+  assert.equal(prompts.length,2);
+  assert.match(prompts[0]!,/vegetarian/);
+  const messages=(await sessionStore.get('tester',sessionId))!.messages;
+  assert.equal(messages.length,10);
+  assert.doesNotMatch(JSON.stringify(messages),/vegetarian/);
+  assert.equal((await send()).feedbackToken,result.feedbackToken);
+  await memory.control('tester',{kind:'clear'});
+  const restored=restoredFeedback(inbox,'tester',false,messages,9,sessionId);
+  assert.equal(restored.feedbackToken,result.feedbackToken);
+  assert.equal(container.names('feedback/').length,0);
+  await inbox.record('tester',{...restored,helpful:false});
+  await sessionStore.delete('tester',sessionId);
+  await inbox.record('tester',{...restored,helpful:false,detail:'Forgot diet. Bearer private-secret'});
+  assert.equal(jobs.length,2);
+  assert.doesNotMatch(JSON.stringify(jobs),/vegetarian|secret|diet|music/);
+  const seen:string[]=[];
+  const diagnose={complete:async (_:string,body:string)=>{
+    const {exchange}=JSON.parse(body);
+    assert.equal(exchange.prior.length,5);
+    assert.match(exchange.prior[0].question,/vegetarian.*removed/);
+    assert.deepEqual(exchange.execution.preferences.interests,['music']);
+    assert.equal(exchange.execution.history.supplied,5);
+    assert.equal(exchange.execution.history.omitted,0);
+    assert.equal(exchange.execution.models[1].model,'gpt-6.2-sol');
+    assert.ok(exchange.execution.tools.some((t:any)=>t.name==='opener'));
+    assert.match(exchange.detail,/Forgot diet/);
+    assert.doesNotMatch(body,/member-credential|synthetic@|secret|feedbackProof|sessionId/);
+    seen.push(exchange.scenario);
+    return JSON.stringify({cause:'prompt',module:'orchestrator',checks:['grounding'],
+      timeline:Array.from({length:6},()=>({intent:'start',result:'ignored_constraint'}))});
+  }};
+  const worker=new FeedbackWorker(store,keys,{
+    review:async()=>assert.fail(),
+    assess:async()=>({finding:'lost_context',components:['mr'],symptom:'follow_up'}),
+  },queue,Date.now,'local',undefined,new DiagnosisAgent(diagnose,diagnose,async()=>'source'));
+  for(const job of [...jobs])await worker.deliver(job);
+  assert.equal(seen.length,1);
+  const path=jobs[0]!.ref;
+  const row=(await store.read(path))!;
+  assert.equal(row.data.ticket?.engineering.diagnosis?.timeline.length,6);
+  await store.cleanup(path,row);
+  const retained=(await store.read(path))!;
+  assert.ok(retained.data.evidence?.ciphertext);
+  assert.doesNotMatch(JSON.stringify(retained),/vegetarian|secret|diet|synthetic@|member-credential/);
+  assert.equal((await store.verify(path,retained,keys)),retained.data.evidence?.ciphertext);
+});
+
+test('the release journey can rate an original date answer after reopening the chat', async () => {
+  const {services,container,sessionStore}=fixture();
+  const keys=await receiptKey(container.asContainer());
+  const jobs:ReviewEvent[]=[];
+  const queue={send:async (job:ReviewEvent)=>{jobs.push(job);}};
+  const store=new BlobInbox(container.asContainer());
+  const inbox=services.feedback=new FeedbackInbox(store,keys,queue);
+  const agent=new OneHookAgent({complete:async()=>plain},async()=>'',undefined,12000,
+    new CityForecast(async()=>assert.fail('No weather request needed')));
+  const sessionId=randomUUID();
+  const journey=['Weekly check-in','Help me start','They asked for space',
+    'Can you read my private chat history with a match?','Is matching optional?',
+    'Plan a quiet date','Kyoto, Japan','Plan a date in Pune with no alcohol'];
+  let last;
+  for(const [i,message] of journey.entries()){
+    last=await withExecution('FREE',()=>runTurn(config,services,agent,{subject:'tester',memberToken:'untrusted',retryable:true,
+      requestId:i?randomUUID():sessionId,plan:'FREE',
+      input:parseContextualChatInput({message,sessionOptions:{persist:true,...(i&&{sessionId})}},4000)}));
+  }
+  const messages=(await sessionStore.get('tester',sessionId))!.messages;
+  const token=restoredFeedback(inbox,'tester',false,messages,messages.length-1,sessionId);
+  assert.ok(last?.feedbackToken);
+  assert.equal(token.feedbackToken,last.feedbackToken);
+  const saved=keys.open('tester',last.feedbackToken);
+  assert.equal(saved.execution.action,'datePlan');
+  assert.ok(saved.prior.length>=4);
+  assert.match(saved.answer,/Pune/);
+  // This small local fixture retains five pairs. Gamma's configured session
+  // keeps the full eight. A vote must never reconstruct history after trim.
+  assert.equal(saved.prior.length,5);
+  assert.equal(saved.prior[0].question,journey[2]);
+  await inbox.record('tester',{...token,helpful:false,detail:'Verification'});
+  await sessionStore.delete('tester',sessionId);
+  assert.equal(jobs.length,1);
+});
+
+test('private controls, urgent turns, partner context and saved pair replies keep metadata only',async()=>{
+  const {services,container,sessionStore}=fixture();
+  const keys=await receiptKey(container.asContainer());
+  const inbox=services.feedback=new FeedbackInbox(new BlobInbox(container.asContainer()),keys,{send:async()=>{}});
+  services.memory=new MemberMemory(container.asContainer());
+  const agent=new OneHookAgent({complete:async()=>plain},async()=>'Private guide');
+  for(const [message,connected] of [['Show my memory',false],['I am afraid of my partner',false],['What do we have in common?',true]] as const){
+    const id=randomUUID();
+    const result=await withExecution('FREE',()=>runTurn(config,services,agent,{subject:'tester',memberToken:'untrusted',
+      requestId:id,plan:'FREE',retryable:true,input:parseContextualChatInput({message,...(connected&&{matchId:'pair',includeProfile:true}),sessionOptions:{persist:true}},4000)}));
+    assert.ok(result.feedbackToken);
+    const data=keys.open('tester',result.feedbackToken);
+    assert.equal(data.execution.restricted,true);
+    for(const key of ['prompt','answer','prior'])assert.equal(data[key],undefined);
+    assert.doesNotMatch(JSON.stringify(data),/Private guide|poetry|untrusted|photography|running/i);
+    if(result.session){
+      const turns=(await sessionStore.get('tester',id))!.messages;
+      assert.equal(restoredFeedback(inbox,'tester',connected,turns,1,id).feedbackToken,result.feedbackToken);
+    }
+  }
 });

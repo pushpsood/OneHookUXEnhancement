@@ -123,16 +123,24 @@ export class FeedbackWorker {
         // Only the winning commit runs it. Never send the submitted exchange
         // or use the check's result to change a rating or start an investigation.
         try {
-          await span('feedback.ci', () =>
-            this.reviewer.review({
+          await span('feedback.ci', async () => {
+            // Only the registered release identity can enter this branch.
+            // No transcript, counts or member fields are returned or logged.
+            if (event.detail === 'Synthetic execution continuity check.' &&
+              (event.execution?.version !== 1 || event.execution.revision !== this.revision ||
+               event.execution.history.available < 4 || (event.prior?.length ?? 0) < 4 ||
+               event.prior?.[0]?.question !== 'Weekly check-in' || event.execution.action !== 'datePlan' ||
+               !event.answer?.includes('Pune') || event.execution.restricted))
+              throw Error('Release evidence mismatch');
+            return this.reviewer.review({
               scenario: 'checkIn',
               connected: false,
               helpful: true,
               prompt: 'Weekly check-in',
               answer: 'What moment together did you appreciate this week?',
               detail: 'The question helped us start a conversation.',
-            }),
-          );
+            });
+          });
         } catch (error) {
           // The vote is already durable. A failed probe must fail the trace
           // gate without causing retries of the original vote.
@@ -208,6 +216,7 @@ export class FeedbackWorker {
         event.connected,
         event.scenario,
         event.prior,
+        event.execution,
         event.prompt?.trim().toLowerCase(),
         event.detail?.trim().toLowerCase(),
         event.answer?.trim().toLowerCase(),

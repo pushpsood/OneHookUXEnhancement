@@ -1,3 +1,4 @@
+import { execution, observed } from '../feedback/execution';
 import { randomUUID } from 'node:crypto';
 import type { ContextualChatInput } from '../contextTypes';
 import type { ChatNextStep, ChatRecommendation } from '../generated/mrOneHookModels';
@@ -177,6 +178,16 @@ export class RecommendationPlanner {
     const shared = { ...history, goal: prefs?.goal, preferred, avoided: state.avoided, height: state.height, topics,
       interactionWeights: state.scores, needsClarification,
       guidance: lesson && instructions[lesson.guidance], correctiveExperience: lesson, outcome };
+    const trace = execution();
+    if (trace) {
+      const tags = (list: string[]) => list.flatMap(t => topic(t) ?? []).slice(0,16);
+      trace.match = {
+        topics: tags(topics), preferred: tags(preferred), avoided: tags(state.avoided),
+        ...(state.height && {height:state.height}), excluded:state.impressions.length, learning,
+        consulted:decision.consult, selected:decision.pick, feedback:outcome, clarification:needsClarification,
+        weights:Object.entries(state.scores).filter(([tag]) => !!topic(tag)).slice(0,16),
+      };
+    }
     const respond = async (act: Act): Promise<Proposal> => {
       if (act === 'recommender') {
         if (!token || !this.retrieve) return { act, reply: 'I can’t check matches right now. Please try again later.' };
@@ -185,12 +196,15 @@ export class RecommendationPlanner {
         let batch: RecommendProfilesInternalResponseContent;
         try {
           if (this.mode && (await this.mode(subject)).status !== 'ON') {
+            observed('matching.mode','off');
             return { act, reply: 'Matching is off. Turn on matching before asking for profiles.' };
           }
           signal.throwIfAborted();
           batch = await this.retrieve(query, signal);
+          observed('matching.search','returned',batch?.profiles?.length ?? 0);
         } catch (error) {
           const paused = ['MATCHING_OFF','DISCOVERY_PAUSED'].includes(errorCodeOf(error) ?? '');
+          observed('matching.search',paused ? 'paused' : 'unavailable');
           return { act, reply: paused ? 'Matching is off or paused. Check your matching status and available hook slots.'
             : 'I couldn’t check matches right now. Please try again later.' };
         }
@@ -213,6 +227,10 @@ export class RecommendationPlanner {
     // An empty shortlist is an outcome too. Prefer an already available, specific question.
     const winner = selected.empty
       ? proposals.find(p => p.act === 'editor') ?? selected : selected;
+    if (trace?.match) {
+      trace.match.selected = winner.act;
+      observed('matching.selection',winner.act,winner.profiles?.length ?? 0);
+    }
     if (stop) {
       delete state.last;
       state.focus = [];
@@ -254,6 +272,10 @@ export class RecommendationPlanner {
     const order = Array.isArray(ranking.order) ? ranking.order.filter((i): i is number =>
       Number.isInteger(i) && i >= 0 && i < rows.length) : [];
     const cards: ChatRecommendation[] = [];
+    const match = execution()?.match;
+    const rankingTrace = {eligible:rows.length, order:[...new Set(order)].slice(0,5),
+      selected:[] as number[], differences:rows.map(row=>row.differences.length)};
+    if (match) match.ranking = rankingTrace;
     for (const i of new Set(order.length ? order : rows.keys())) {
       const row = rows[i]!;
       if (row.differences.length && (ranking.exception !== i || state.lessons.at(-1)?.guidance === 'stayClose')) continue;
@@ -262,6 +284,7 @@ export class RecommendationPlanner {
       const key = row.photoKey;
       const photoKey = typeof key === 'string' && !key.includes('..') &&
         /^media\/([^/]+)\/(?:chat|matching)\/[a-zA-Z0-9._/-]+$/.exec(key)?.[1] === row.userId ? key : undefined;
+      rankingTrace.selected.push(i);
       cards.push({ receipt, userId: row.userId, displayName: row.displayName, reason: row.reason,
         ...(photoKey && { photoKey }),
         ...(row.differences.length && { difference: 'A little outside your usual preferences for '

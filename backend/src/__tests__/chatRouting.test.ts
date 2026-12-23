@@ -109,10 +109,10 @@ test('rating history is bounded, contiguous, redacted and excludes private and c
     { role: 'user', exchangeId, content: exchangeId + ' user@example.test' },
     { role: 'assistant', exchangeId, content: 'sample' },
   ]) as never);
-  assert.equal(prior.length, 2);
+  assert.equal(prior.length, 3);
   const turn = { requestId: 'test', question: 'follow up', reply: 'response', prior, connected: false, privateContext: false };
   const read = (patch: Partial<typeof turn>) => receipts.open('member', receipts.issue('member', { ...turn, ...patch }, 0));
-  assert.match(read({}).prior[0].question, /^second \[removed\]/);
+  assert.match(read({}).prior[0].question, /^first \[removed\]/);
   assert.equal(read({ connected: true }).prior, undefined);
   assert.equal(read({ privateContext: true }).prompt, undefined);
   assert.equal(read({ privateContext: true }).prior, undefined);

@@ -2,7 +2,7 @@ import { verifyEvidence, EvidenceIncident } from './integrity.cjs';
 export { EvidenceIncident } from './integrity.cjs';
 import { recordError, span } from '../telemetry';
 import type { ContainerClient } from '@azure/storage-blob';
-import { stableReference } from '../plaintextChatSessionStore';
+import { afterFeedback, sessionBlobName, stableReference } from '../plaintextChatSessionStore';
 import { clean, type Exchange, type Receipt, type Receipts } from './receipt';
 import { eventFor, type ReviewQueue } from './queue';
 import type { Evidence, Ticket } from './reviewer';
@@ -56,6 +56,7 @@ interface Record {
   delivery?: { attempts: number; dequeueCount: number; revision: string };
 }
 export interface InboxStore {
+  protect?(subject: string, sessionId: string): Promise<(() => Promise<void>) | undefined>;
   read(path: string): Promise<{ data: Record; etag: string } | undefined>;
   write(path: string, data: Record, etag?: string): Promise<boolean>;
   due(now: number): AsyncIterable<{ path: string; auditOnly: boolean }>;
@@ -70,6 +71,29 @@ export class BlobInbox implements InboxStore {
     private readonly container: ContainerClient,
     private readonly wake?: ReviewQueue,
   ) {}
+  async protect(subject: string, sessionId: string) {
+    const lease = this.container.getBlockBlobClient(sessionBlobName(subject, sessionId)).getBlobLeaseClient();
+    try {
+      await afterFeedback(() => lease.acquireLease(15));
+    } catch (error) {
+      // The client can rate an already deleted chat. The bound receipt
+      // contains the whole snapshot and does not require a session read.
+      if ((error as { statusCode?: number }).statusCode === 404) return;
+      throw error;
+    }
+    const renew = setInterval(() => {
+      void lease.renewLease().catch((error) => recordError(error, 'storage', 'degraded'));
+    }, 5000);
+    renew.unref();
+    return async () => {
+      clearInterval(renew);
+      try {
+        await lease.releaseLease();
+      } catch (error) {
+        recordError(error, 'storage', 'degraded');
+      }
+    };
+  }
   async read(path: string) {
     const blob = this.container.getBlockBlobClient(path);
     try {
@@ -334,121 +358,145 @@ export class FeedbackInbox implements FeedbackPort {
     } catch {
       throw new InvalidVote();
     }
-    const { id, expires, ...content } = receipt;
+    const { id, expires, sessionId, ...content } = receipt;
     const at = this.now();
     if (!id || !(expires > at)) throw new InvalidVote();
     const path = 'feedback/' + stableReference(subject) + '/' + id + '.json';
     const event: Evidence = { ...content, helpful, ...(detail && { detail: clean(detail.trim(), 1000) }) };
-    for (let attempt = 0; attempt < 4; attempt++) {
-      try {
-        const existing = await this.store.read(path);
-        const now = this.now();
-        // Positive feedback completes in the request. Never persist the
-        // exchange or enqueue an investigation for it. Older, already pending
-        // votes use the worker's guarded transition below.
-        if (helpful && (!existing || existing.data.positive)) {
-          const prior = existing?.data;
-          const positive = prior?.positive;
-          if (!prior && (statusOnly || extend)) throw new VoteLocked('FEEDBACK_VOTE_REQUIRED');
-          if (prior && positive) {
-            const rating = project(prior, now);
-            if (statusOnly) return { reviewed: false, rating };
-            if (!extend && !detail) throw new VoteLocked('FEEDBACK_VOTE_LOCKED', rating);
-            if (positive.note) throw new VoteLocked('FEEDBACK_DETAIL_LOCKED', rating);
-            if (!rating.explainUntil) throw new VoteLocked('FEEDBACK_WINDOW_EXPIRED', rating);
-            if (extend) {
-              if (positive.extensionUsed) throw new VoteLocked('FEEDBACK_EXTENSION_USED', rating);
-              if (now < positive.at + explanationWindowMs - extensionThresholdMs)
-                throw new VoteLocked('FEEDBACK_EXTENSION_TOO_EARLY', rating);
+    // Only an authenticated, server-issued session binding can fence deletion.
+    // Keep model work and queue latency entirely outside the critical section.
+    let unlock =
+      !helpful && !statusOnly && sessionId ? await this.store.protect?.(subject, sessionId) : undefined;
+    const release = async () => {
+      const finish = unlock;
+      unlock = undefined;
+      await finish?.();
+    };
+    try {
+      for (let attempt = 0; attempt < 4; attempt++) {
+        try {
+          const existing = await this.store.read(path);
+          const now = this.now();
+          // Positive feedback completes in the request. Never persist the
+          // exchange or enqueue an investigation for it. Older, already pending
+          // votes use the worker's guarded transition below.
+          if (helpful && (!existing || existing.data.positive)) {
+            const prior = existing?.data;
+            const positive = prior?.positive;
+            if (!prior && (statusOnly || extend)) throw new VoteLocked('FEEDBACK_VOTE_REQUIRED');
+            if (prior && positive) {
+              const rating = project(prior, now);
+              if (statusOnly) return { reviewed: false, rating };
+              if (!extend && !detail) throw new VoteLocked('FEEDBACK_VOTE_LOCKED', rating);
+              if (positive.note) throw new VoteLocked('FEEDBACK_DETAIL_LOCKED', rating);
+              if (!rating.explainUntil) throw new VoteLocked('FEEDBACK_WINDOW_EXPIRED', rating);
+              if (extend) {
+                if (positive.extensionUsed) throw new VoteLocked('FEEDBACK_EXTENSION_USED', rating);
+                if (now < positive.at + explanationWindowMs - extensionThresholdMs)
+                  throw new VoteLocked('FEEDBACK_EXTENSION_TOO_EARLY', rating);
+              }
             }
+            const start = positive?.at ?? now;
+            const data: Record = {
+              version: 1,
+              helpful: true,
+              positive: event.detail
+                ? { at: start, note: this.receipts.seal('positive:' + path, { detail: event.detail }) }
+                : {
+                    at: start,
+                    explainUntil: start + explanationWindowMs + (extend ? typingExtensionMs : 0),
+                    ...(extend && { extensionUsed: true }),
+                  },
+            };
+            if (!(await this.store.write(path, data, existing?.etag))) continue;
+            return { reviewed: false, rating: project(data, this.now()) };
           }
-          const start = positive?.at ?? now;
+          let evidence = event;
+          if (!existing) {
+            if (extend || statusOnly) throw new VoteLocked('FEEDBACK_VOTE_REQUIRED');
+          } else {
+            // Every failed conditional write rechecks the winner and the clock. A status
+            // read can never create a vote, change a deadline or publish a queue event.
+            const previous = existing.data;
+            const rating = project(previous, now);
+            if (previous.helpful !== helpful) throw new VoteLocked('FEEDBACK_VOTE_LOCKED', rating);
+            if (statusOnly) return { reviewed: !!previous.ticket, rating };
+            if (!extend && !detail) throw new VoteLocked('FEEDBACK_VOTE_LOCKED', rating);
+            if (rating.hasDetail) throw new VoteLocked('FEEDBACK_DETAIL_LOCKED', rating);
+            const first = previous.pending;
+            if (
+              previous.ticket ||
+              !first ||
+              first.attempts ||
+              !first.explainUntil ||
+              now >= first.explainUntil
+            )
+              throw new VoteLocked('FEEDBACK_WINDOW_EXPIRED', rating);
+            const sealed = await this.store.verify(path, existing, this.receipts);
+            if (extend) {
+              // Only an activity signal reaches the service. Never store a draft or track keystrokes.
+              if (first.extensionUsed) throw new VoteLocked('FEEDBACK_EXTENSION_USED', rating);
+              if (
+                first.explainUntil !== first.at + explanationWindowMs ||
+                now < first.explainUntil - extensionThresholdMs
+              )
+                throw new VoteLocked('FEEDBACK_EXTENSION_TOO_EARLY', rating);
+              const due = first.explainUntil + typingExtensionMs;
+              const data = {
+                ...previous,
+                pending: { ...first, due, explainUntil: due, extensionUsed: true },
+              };
+              if (!(await this.store.write(path, data, existing.etag))) continue;
+              await release();
+              try {
+                await this.queue.send(eventFor(path, first.sealed), due);
+              } catch (error) {
+                recordError(error, undefined, 'degraded');
+              }
+              return { reviewed: false, rating: project(data, this.now()) };
+            }
+            // A restored receipt cannot replace the evidence attached to the first vote.
+            const original: Evidence = this.receipts.open(path, sealed);
+            evidence = { ...original, detail: event.detail! };
+          }
+          const start = existing?.data.pending?.at ?? now;
+          const pending = {
+            sealed: this.receipts.seal(path, evidence),
+            at: start,
+            attempts: 0,
+            due: detail ? now : start + explanationWindowMs,
+            hasDetail: !!detail,
+            ...(!detail && { explainUntil: start + explanationWindowMs }),
+          };
           const data: Record = {
             version: 1,
-            helpful: true,
-            positive: event.detail
-              ? { at: start, note: this.receipts.seal('positive:' + path, { detail: event.detail }) }
-              : {
-                  at: start,
-                  explainUntil: start + explanationWindowMs + (extend ? typingExtensionMs : 0),
-                  ...(extend && { extensionUsed: true }),
-                },
+            helpful,
+            pending,
+            evidence: {
+              rev: stableReference(pending.sealed),
+              format: 'inline',
+              ...(existing?.data.evidence &&
+                !existing.data.evidence.format && { previous: existing.data.evidence.rev }),
+            },
           };
-          if (!(await this.store.write(path, data, existing?.etag))) continue;
-          return { reviewed: false, rating: project(data, this.now()) };
-        }
-        let evidence = event;
-        if (!existing) {
-          if (extend || statusOnly) throw new VoteLocked('FEEDBACK_VOTE_REQUIRED');
-        } else {
-          // Every failed conditional write rechecks the winner and the clock. A status
-          // read can never create a vote, change a deadline or publish a queue event.
-          const previous = existing.data;
-          const rating = project(previous, now);
-          if (previous.helpful !== helpful) throw new VoteLocked('FEEDBACK_VOTE_LOCKED', rating);
-          if (statusOnly) return { reviewed: !!previous.ticket, rating };
-          if (!extend && !detail) throw new VoteLocked('FEEDBACK_VOTE_LOCKED', rating);
-          if (rating.hasDetail) throw new VoteLocked('FEEDBACK_DETAIL_LOCKED', rating);
-          const first = previous.pending;
-          if (previous.ticket || !first || first.attempts || !first.explainUntil || now >= first.explainUntil)
-            throw new VoteLocked('FEEDBACK_WINDOW_EXPIRED', rating);
-          const sealed = await this.store.verify(path, existing, this.receipts);
-          if (extend) {
-            // Only an activity signal reaches the service. Never store a draft or track keystrokes.
-            if (first.extensionUsed) throw new VoteLocked('FEEDBACK_EXTENSION_USED', rating);
-            if (
-              first.explainUntil !== first.at + explanationWindowMs ||
-              now < first.explainUntil - extensionThresholdMs
-            )
-              throw new VoteLocked('FEEDBACK_EXTENSION_TOO_EARLY', rating);
-            const due = first.explainUntil + typingExtensionMs;
-            const data = { ...previous, pending: { ...first, due, explainUntil: due, extensionUsed: true } };
-            if (!(await this.store.write(path, data, existing.etag))) continue;
+          if (await this.store.write(path, data, existing?.etag)) {
+            await release();
+            // The conditional write is the commit point. Failed or interrupted
+            // sends leave a durable, independently recoverable pending record.
             try {
-              await this.queue.send(eventFor(path, first.sealed), due);
+              await this.queue.send(eventFor(path, pending.sealed), pending.due);
             } catch (error) {
               recordError(error, undefined, 'degraded');
             }
             return { reviewed: false, rating: project(data, this.now()) };
           }
-          // A restored receipt cannot replace the evidence attached to the first vote.
-          const original: Evidence = this.receipts.open(path, sealed);
-          evidence = { ...original, detail: event.detail! };
+        } catch (error) {
+          if (!conflicts(error)) throw error;
         }
-        const start = existing?.data.pending?.at ?? now;
-        const pending = {
-          sealed: this.receipts.seal(path, evidence),
-          at: start,
-          attempts: 0,
-          due: detail ? now : start + explanationWindowMs,
-          hasDetail: !!detail,
-          ...(!detail && { explainUntil: start + explanationWindowMs }),
-        };
-        const data: Record = {
-          version: 1,
-          helpful,
-          pending,
-          evidence: {
-            rev: stableReference(pending.sealed),
-            format: 'inline',
-            ...(existing?.data.evidence &&
-              !existing.data.evidence.format && { previous: existing.data.evidence.rev }),
-          },
-        };
-        if (await this.store.write(path, data, existing?.etag)) {
-          // The conditional write is the commit point. Failed or interrupted
-          // sends leave a durable, independently recoverable pending record.
-          try {
-            await this.queue.send(eventFor(path, pending.sealed), pending.due);
-          } catch (error) {
-            recordError(error, undefined, 'degraded');
-          }
-          return { reviewed: false, rating: project(data, this.now()) };
-        }
-      } catch (error) {
-        if (!conflicts(error)) throw error;
       }
+      throw new Error('Review busy');
+    } finally {
+      await release();
     }
-    throw new Error('Review busy');
   }
 }

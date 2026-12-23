@@ -1,3 +1,4 @@
+import { observed } from '../feedback/execution';
 import { span } from '../telemetry';
 import { VoteLocked } from '../feedback/inbox';
 import { restoredFeedback } from '../feedback/turn';
@@ -24,7 +25,7 @@ export async function memberControl(
     const last = session?.messages.at(-1);
     if (!last?.exchangeId || last.role !== 'assistant') return 'Open a saved chat to rate its latest reply.';
     if (services.feedback && session) {
-      const token = restoredFeedback(services.feedback, subject, !!session.matchId, session.messages, session.messages.length - 1);
+      const token = restoredFeedback(services.feedback, subject, !!session.matchId, session.messages, session.messages.length - 1, session.sessionId);
       if (!token.feedbackToken) throw new Refusal(503, 'FEEDBACK_UNAVAILABLE');
       try {
         await services.feedback.record(subject, { ...token, helpful: rating[1]!.toLowerCase() === 'helpful' });
@@ -48,10 +49,12 @@ export async function memberControl(
   if (input.matchId) return;
   if (memberToken && services.reviewDiscovery && reviewQuestion.test(message)) {
     const details = await span('matching.check', () => services.reviewDiscovery!({ userId: subject, idToken: memberToken })).catch(() => undefined);
+    observed('matching.check',details ? 'available' : 'unavailable');
     if (details) return details;
     // A partial profile or unavailable member view must not invent capacity,
     // filters or saved preferences. The signed State read can verify mode alone.
     const mode = await services.suggestionRecorder?.mode?.(subject).catch(() => undefined);
+    observed('matching.mode',mode?.status ?? 'unavailable');
     if (mode?.status === 'OFF') return 'Matching is off. Existing hooks and chats stay available. You can review matching in Settings.';
     if (mode?.status === 'ERASING') return 'Your matching profile is being removed. Wait for that to finish before setting up Discover again.';
     if (mode?.status === 'ON') return 'Matching is on. I couldn’t verify your slots or filters. Review them in Discover. Nothing was changed.';
@@ -65,6 +68,7 @@ export async function memberControl(
   }
   if (/^(?:is (?:my )?matching (?:enabled|on|off)|why am i not getting (?:any )?matches|what is my matching status)[?.!]?$/i.test(message)) {
     const mode = await services.suggestionRecorder?.mode?.(subject).catch(() => undefined);
+    observed('matching.mode',mode?.status ?? 'unavailable');
     if (!mode) return 'I can’t verify your matching status right now. Try again later.';
     if (mode.status === 'ON') return 'Matching is on. I can’t see the exact reason for a delay. Check whether all your hook slots are occupied, then review your preferences.';
     if (mode.status === 'ERASING') return 'Your matching profile is being removed. Discover updates are paused.';
