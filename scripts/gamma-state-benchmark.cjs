@@ -41,11 +41,17 @@ async function benchmark(mode) {
   const keys = new Receipts(randomBytes(32));
   const policy = { maxSessions: 3, maxMessages: 50, retentionDays: 1 };
   const legacy = new PlaintextChatSessionStore(container);
-  const store =
+  const full = process.argv[2] === 'full';
+  const hybrid =
     mode === 'blob'
-      ? legacy
-      : lib('./dist/state/runtime').gammaStores(container, credential, {}, (n) => (requests.ru += n))
-          .sessions;
+      ? null
+      : lib('./dist/state/runtime').gammaStores(container, credential, {}, (n) => (requests.ru += n));
+  const store = hybrid?.sessions || legacy;
+  const { stableReference } = lib('./dist/plaintextChatSessionStore');
+  const { MemberMemory, memoryCommand } = lib('./dist/agent/memory');
+  const memory = new MemberMemory(hybrid?.cells || container);
+  const { BlobTurnJournal } = lib('./dist/agent/turnJournal');
+  const journal = new BlobTurnJournal(hybrid?.cells || container);
   const samples = { get: [], append: [], list: [], turn: [] };
   const users = Array.from({ length: 12 }, () => ({
     subject: 'isolated-state-' + randomUUID(),
@@ -85,6 +91,8 @@ async function benchmark(mode) {
   };
   try {
     for (const user of users) await store.appendExchange(input(user, 0));
+    if (full)
+      await Promise.all(users.map((u) => memory.control(u.subject, memoryCommand('Remember I like music'))));
     for (const k of Object.keys(requests)) requests[k] = 0;
     const start = performance.now();
     const results = await Promise.allSettled(
@@ -95,8 +103,16 @@ async function benchmark(mode) {
           const read = performance.now();
           assert.equal(previous.messages.length, 2 * i);
           const next = { ...input(u, i, previous.messages), base: previous };
+          const claim = full
+            ? await journal.begin(u.subject, next.exchangeId, {
+                message: next.userMessage,
+                sessionId: u.sessionId,
+              })
+            : undefined;
+          if (full) assert.ok((await memory.read(u.subject))?.interests.length);
           const save = performance.now();
           const result = await store.appendExchange(next);
+          if (claim) await claim.finish({ contextUsed: false, remainingMessages: 1, plan: 'FREE' });
           const end = performance.now();
           assert.equal(result.messages.length, Math.min(50, 2 * i + 2));
           assert.equal(result.messages.at(-1).exchangeId, next.exchangeId);
@@ -126,7 +142,28 @@ async function benchmark(mode) {
       }),
     );
     assert.equal(samples.turn.length, 300);
-    console.log(JSON.stringify({ mode, ms: Math.round(ms), requests, stats }));
+    console.log(JSON.stringify({ mode, full, ms: Math.round(ms), requests, stats }));
+    const sizes = await Promise.all(
+      users.map(async (u) => {
+        const pk = stableReference(u.subject);
+        if (hybrid)
+          return (await hybrid.db.partition(pk)).reduce(
+            (n, row) => n + Buffer.byteLength(JSON.stringify(row)),
+            0,
+          );
+        let bytes = 0;
+        for (const prefix of [
+          'sessions/' + pk + '/',
+          'turns/' + pk + '/',
+          'memory/' + pk + '/',
+          'session-quotas/' + pk + '.json',
+        ]) {
+          for await (const item of base.listBlobsFlat({ prefix })) bytes += item.properties.contentLength;
+        }
+        return bytes;
+      }),
+    );
+    console.log('Mean stored bytes', Math.round(sizes.reduce((a, b) => a + b, 0) / sizes.length));
   } finally {
     await Promise.all(users.map((u) => store.eraseUser(u.subject)));
     console.log('Cleaned synthetic partitions', users.length);

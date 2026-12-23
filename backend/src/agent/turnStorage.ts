@@ -65,7 +65,7 @@ export async function saveTurn(
   const evictedSessionIds: string[] = [];
   let storedSession;
   if (sessionPolicy && finalAnswer) {
-    if (!input.sessionId) evictedSessionIds.push(...await makeRoom(store, subject, sessionPolicy, requestId));
+    if (!input.sessionId && !store.atomicQuota) evictedSessionIds.push(...await makeRoom(store, subject, sessionPolicy, requestId));
     try {
       storedSession = await append();
     } catch (error) {

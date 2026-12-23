@@ -227,3 +227,31 @@ test('offline reverse copy reopens sealed conversations and memory, without chan
   assert.ok(!files.blobs.get(files.names('sessions/')[0]!)?.includes(input.userMessage));
   assert.equal(db.rows.size, 3);
 });
+test('warm reads verify the current directory on every request, including a remote delete', async () => {
+  const { a, b, subject, id, input, db } = create();
+  await a.appendExchange(input);
+  db.broken = true; // no exchange query needed when the current directory version matches
+  assert.equal((await a.get(subject, id))?.messages[0]?.content, input.userMessage);
+  db.broken = false;
+  await b.appendExchange({ ...input, sessionId: id, exchangeId: randomUUID() });
+  assert.equal((await a.get(subject, id))?.messages.length, 4);
+  await b.delete(subject, id);
+  assert.equal(await a.get(subject, id), undefined);
+});
+test('warm reads never cross session boundaries or serve a stale snapshot on a database outage', async () => {
+  const { a, subject, id, input, db } = create();
+  await a.appendExchange(input);
+  const another = randomUUID();
+  await a.appendExchange({
+    ...input,
+    policy: { ...input.policy, maxSessions: 2 },
+    exchangeId: another,
+    userMessage: 'different',
+  });
+  assert.equal((await a.get(subject, id))?.messages[0]?.content, input.userMessage);
+  assert.equal((await a.get(subject, another))?.messages[0]?.content, 'different');
+  db.read = async () => {
+    throw failure(503);
+  };
+  await assert.rejects(a.get(subject, another));
+});

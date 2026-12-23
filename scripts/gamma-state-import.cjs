@@ -9,7 +9,8 @@ async function run() {
   assert.ok(hybridEnabled() && process.env.ONEHOOK_GAMMA_HYBRID === 'v1');
   const credential = new DefaultAzureCredential();
   const container = new ContainerClient(
-    'https://onehookstorageag8rob.blob.core.windows.net/aisessions', credential,
+    'https://onehookstorageag8rob.blob.core.windows.net/aisessions',
+    credential,
   );
   const { imports, sessions, db } = gammaStores(container, credential);
   const inventory = async () => {
@@ -39,8 +40,24 @@ async function run() {
   const remaining = (await inventory()).count;
   console.log({ checked, remaining });
   assert.equal(remaining, 0);
+  // Offline verification also includes partitions interrupted between the
+  // last conditional delete and clearing their import manifest.
+  const pending = await db.pendingImports();
+  for (const pk of pending) {
+    imports.forget(pk);
+    await imports.prepare(pk);
+  }
+  assert.equal((await db.pendingImports()).length, 0);
+  const marker = container.getBlockBlobClient('state-control/cutover-v1');
+  const keys = await sessions.docs.keys();
+  if (!(await marker.exists()))
+    await marker.uploadData(Buffer.from(keys.seal('gamma-drained-v1', { drained: true })), {
+      conditions: { ifNoneMatch: '*' },
+    });
+  assert.equal(keys.open('gamma-drained-v1', (await marker.downloadToBuffer()).toString()).drained, true);
+  console.log('Verified migration completion');
 }
-run().catch(e => {
+run().catch((e) => {
   console.error('Gamma import failed', e.name, e.statusCode);
   process.exitCode = 1;
 });

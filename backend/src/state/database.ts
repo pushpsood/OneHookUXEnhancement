@@ -4,7 +4,16 @@ import type { TokenCredential } from '@azure/identity';
 import { SealedEnvelope } from '../sealedEnvelope';
 
 export type Kind = 'directory' | 'exchange' | 'memory' | 'turn' | 'action' | 'rating';
-export type Doc = { pk: string; id: string; kind: Kind; v: 1; body: string; ttl?: number; dueHour?: number };
+export type Doc = {
+  pk: string;
+  id: string;
+  kind: Kind;
+  v: 1;
+  body: string;
+  ttl?: number;
+  dueHour?: number;
+  importing?: boolean;
+};
 export type Row = Doc & { _etag: string };
 export type Change = { put: Doc; expect?: string } | { drop: string; expect?: string };
 export interface Database {
@@ -74,6 +83,12 @@ export class CosmosDatabase implements Database {
     const page = await this.container.items.query<Row>('SELECT * FROM c', { partitionKey: pk }).fetchAll();
     this.charge(page.requestCharge);
     return page.resources;
+  }
+  async pendingImports() {
+    const rows = await this.container.items
+      .query<{ pk: string; importing?: boolean }>("SELECT c.pk,c.importing FROM c WHERE c.kind = 'directory'")
+      .fetchAll();
+    return rows.resources.filter((r) => r.importing).map((r) => r.pk);
   }
   async due() {
     const query = {
@@ -150,7 +165,16 @@ export class Documents {
     const dueHour = heads?.length
       ? Math.ceil(Math.min(...heads.map((h) => Date.parse(h.expiresAt))) / 3600000)
       : undefined;
-    return { pk, id, kind, v: 1, body, ...(ttl && { ttl }), ...(dueHour && { dueHour }) };
+    return {
+      pk,
+      id,
+      kind,
+      v: 1,
+      body,
+      ...(ttl && { ttl }),
+      ...(dueHour && { dueHour }),
+      ...(kind === 'directory' && 'pending' in value && { importing: true }),
+    };
   }
   async open<T>(row: Row | Doc, pk: string, id: string, kind: Kind): Promise<T> {
     if (row.v !== 1 || row.pk !== pk || row.id !== id || row.kind !== kind) throw failure(503);

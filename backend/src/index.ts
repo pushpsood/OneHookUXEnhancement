@@ -131,6 +131,12 @@ if (contextualConfig.ready && blobServiceClient) {
     ? rollbackStores(sessionContainer,credential,options):undefined;
   const hybrid=hybridEnabled()&&!rollback?gammaStores(sessionContainer,credential,options):undefined;
   if(hybrid){
+    const warm=async()=>{
+      try{if(await hybrid.warm())return;}
+      catch{console.error('Gamma state warmup failed');}
+      setTimeout(warm,300_000).unref();
+    };
+    void warm();
     const sweep=async()=>{
       try{await hybrid.sweep((pk,ids)=>attachmentStore.deleteSavedByPartition(pk,ids));}
       catch{console.error('Gamma retention check failed');}

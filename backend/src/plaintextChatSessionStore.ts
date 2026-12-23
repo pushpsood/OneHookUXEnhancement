@@ -214,7 +214,7 @@ function parseSessionQuotaIndex(value: unknown): SessionQuotaIndex {
   return { schemaVersion: 1, userRef: value.userRef, sessions };
 }
 
-export interface SessionStore extends Pick<PlaintextChatSessionStore,'get'|'list'|'delete'|'appendExchange'|'eraseUser'> {}
+export interface SessionStore extends Pick<PlaintextChatSessionStore,'get'|'list'|'delete'|'appendExchange'|'eraseUser'> {readonly atomicQuota?:boolean}
 export type Append = Parameters<PlaintextChatSessionStore['appendExchange']>[0];
 export interface ChatSessionStoreOptions {
   cipher?:import('./state/cells').BlobCipher;

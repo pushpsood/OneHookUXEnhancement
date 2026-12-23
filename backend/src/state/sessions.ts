@@ -48,6 +48,27 @@ const summary = ({ ids, fence, ...s }: Head) => s;
 // A single encrypted directory is the per-member quota and ordering boundary.
 // Exchange documents never change. Version conflicts reload a coherent view.
 export class CosmosSessions implements SessionStore {
+  readonly atomicQuota = true;
+  // Cache ciphertext only after a successful conditional write. Every GET
+  // validates the current authoritative directory and the exact ETag first.
+  private recent = new Map<string, { etag: string; ref: string; data: string; expire: NodeJS.Timeout }>();
+  private bytes = 0;
+  private forget(pk: string) {
+    const previous = this.recent.get(pk);
+    if (!previous) return;
+    this.bytes -= previous.data.length;
+    clearTimeout(previous.expire);
+    this.recent.delete(pk);
+  }
+  private remember(pk: string, etag: string, data: string, sessionId: string) {
+    this.forget(pk);
+    if (data.length > 512 * 1024) return;
+    while (this.bytes + data.length > 8 * 1024 * 1024) this.forget(this.recent.keys().next().value!);
+    this.bytes += data.length;
+    const expire = setTimeout(() => this.forget(pk), 45000);
+    expire.unref();
+    this.recent.set(pk, { etag, data, ref: stableReference(sessionId), expire });
+  }
   private snapshots = new WeakMap<ChatSession, { pk: string; snapshot: Snapshot }>();
   constructor(
     readonly docs: Documents,
@@ -78,7 +99,9 @@ export class CosmosSessions implements SessionStore {
   }
   private async save(pk: string, version: Version, extra: Change[] = []) {
     const put = await this.docs.pack(pk, directoryId, 'directory', version.value);
-    return this.docs.db.commit(pk, [{ put, expect: version.etag }, ...extra]);
+    const etag = await this.docs.db.commit(pk, [{ put, expect: version.etag }, ...extra]);
+    this.forget(pk);
+    return etag;
   }
   private async hydrate(pk: string, head: Head): Promise<ChatSession> {
     const rows = await this.docs.db.many(pk, head.ids);
@@ -134,7 +157,12 @@ export class CosmosSessions implements SessionStore {
         return;
       }
       try {
-        const session = await this.hydrate(pk, head);
+        const hit = this.recent.get(pk);
+        const session =
+          hit?.etag === version.etag && hit.ref === stableReference(sessionId)
+            ? parseSession((await this.docs.keys()).open('hot-v1/' + pk + '/' + version.etag, hit.data))
+            : await this.hydrate(pk, head);
+        if (session.sessionId !== head.sessionId || session.matchId !== head.matchId) throw failure(503);
         this.snapshots.set(session, { pk, snapshot: { version, session: structuredClone(session) } });
         return session;
       } catch (e) {
@@ -155,7 +183,15 @@ export class CosmosSessions implements SessionStore {
           attempt === 0 && prior?.pk === pk && prior.snapshot.session.sessionId === sessionId
             ? prior.snapshot
             : undefined;
-        const version = cached ? structuredClone(cached.version) : await this.directory(pk);
+        // A new, empty partition needs no quota or directory pre-read. A
+        // concurrent winner or an existing chat forces a normal reload.
+        const create = attempt === 0 && !input.sessionId;
+        if (create) await this.ensure(pk);
+        const version: Version = cached
+          ? structuredClone(cached.version)
+          : create
+            ? { value: { heads: [] }, etag: '*' }
+            : await this.directory(pk);
         const heads = version.value.heads,
           head = heads.find((h) => h.sessionId === sessionId);
         if ((input.sessionId && !head) || (head && head.matchId !== input.matchId))
@@ -207,8 +243,12 @@ export class CosmosSessions implements SessionStore {
         );
         const extra: Change[] = [{ put, expect: '*' }, ...trims];
         if (extra.length > 99) version.value.removing = trims.slice(98).map((t) => t.drop);
-        await this.save(pk, version, extra.slice(0, 99));
+        const etag = await this.save(pk, version, extra.slice(0, 99));
         if (version.value.removing) await this.directory(pk);
+        else if (etag) {
+          const data = (await this.docs.keys()).seal('hot-v1/' + pk + '/' + etag, session);
+          this.remember(pk, etag, data, sessionId);
+        }
         if (dropped.length) await this.files(input.subject, { ...session, messages: dropped });
         return session;
       } catch (e) {
@@ -309,6 +349,7 @@ export class CosmosSessions implements SessionStore {
     };
   }
   eraseUser(subject: string) {
+    this.forget(stableReference(subject));
     return this.docs.db.erase(stableReference(subject));
   }
 }

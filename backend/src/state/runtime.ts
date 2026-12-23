@@ -5,7 +5,7 @@ import {
   stableReference,
   type ChatSessionStoreOptions,
 } from '../plaintextChatSessionStore';
-import { BlobCipher, BlobCells, CosmosCells } from './cells';
+import { BlobCipher, BlobCells, CosmosCells, readBlob } from './cells';
 import { Documents, gammaDatabase, vaultKeys } from './database';
 import { ImportMembers } from './migration';
 import { CosmosSessions } from './sessions';
@@ -62,8 +62,21 @@ export function gammaStores(
   const db = gammaDatabase(credential, charge);
   const docs = new Documents(db, vaultKeys(credential));
   const imports = new ImportMembers(container, docs);
-  const sessions = new CosmosSessions(docs, options, imports.prepare);
-  const cells = new CosmosCells(docs, imports.prepare);
+  let completed = false;
+  const ensure = async (pk: string) => {
+    if (!completed) await imports.prepare(pk);
+  };
+  const sessions = new CosmosSessions(docs, options, ensure);
+  const cells = new CosmosCells(docs, ensure);
+  async function warm() {
+    const [keys, marker] = await Promise.all([
+      docs.keys(),
+      readBlob(container, 'state-control/cutover-v1'),
+      db.read('warmup', 'chats'),
+    ]);
+    if (marker && keys.open('gamma-drained-v1', marker.bytes.toString())?.drained === true) completed = true;
+    return completed;
+  }
   async function sweep(cleanup: (pk: string, ids: string[]) => Promise<void>) {
     for (const { pk } of await db.due()) {
       try {
@@ -73,5 +86,5 @@ export function gammaStores(
       }
     }
   }
-  return { sessions, cells, imports, sweep, db, protect: sessions.protect.bind(sessions) };
+  return { sessions, cells, imports, sweep, warm, db, protect: sessions.protect.bind(sessions) };
 }
