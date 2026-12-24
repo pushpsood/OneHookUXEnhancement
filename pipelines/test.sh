@@ -35,7 +35,7 @@ suite() {
 }
 # Collect all suite reports even when one fails. Never mask a failure.
 failed=0
-suite unit dist/__tests__/*.test.js || failed=1
+suite unit dist/__tests__/*.test.js ../scripts/gamma-pair.test.mjs || failed=1
 node scripts/e2e.mjs || failed=1
 suite stress dist/__tests__/stress/*.test.js || failed=1
 browser=$(python3 -B ../pipelines/test_reports.py --include-browser)

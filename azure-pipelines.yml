@@ -11,6 +11,8 @@ trigger:
       - serverless/**
       - infra/**
       - pipelines/**
+      - scripts/gamma-pair*.mjs
+      - scripts/gamma-matchmaking.mjs
       - azure-pipelines.yml
 pr: none
 
