@@ -1,6 +1,6 @@
 # onehook-mr-onehook-client
 
-Generated TypeScript/JavaScript client, OpenAPI contract, and multi-platform route manifest for **Mr OneHook** (`MrOneHookService`), OneHook's product and connection AI assistant.
+Generated TypeScript/JavaScript client, OpenAPI contract, and multi-platform route manifest for **Mr OneHook** (`MrOneHookService`), OneHook's assistant for product help, matchmaking, date planning and relationship support. The SDK covers 17 operations, including rating a reply and reviewing feedback in the gamma Admin portal.
 
 Works in **Node.js (>= 18)**, **browsers** (Fetch), and **React Native**, with CommonJS, ESM, and full TypeScript declarations.
 
@@ -18,10 +18,13 @@ Works in **Node.js (>= 18)**, **browsers** (Fetch), and **React Native**, with C
   - [1. `endpoint` is required](#1-endpoint-is-required)
   - [2. Token Refresh & Memoization Gotcha (`token`)](#2-token-refresh--memoization-gotcha-token)
   - [3. Default Retries (`maxAttempts`) & Idempotency](#3-default-retries-maxattempts--idempotency)
+    - [Sending a member turn](#sending-a-member-turn)
   - [4. Rate Limits, Payload Limits & Feature Gates](#4-rate-limits-payload-limits--feature-gates)
 - [Common Workflows](#common-workflows)
   - [Connection Chat & the `needsMoreContext` Local-Search Loop](#connection-chat--the-needsmorecontext-local-search-loop)
   - [Saved Chat Sessions & LRU Eviction](#saved-chat-sessions--lru-eviction)
+  - [Continuing a task across turns](#continuing-a-task-across-turns)
+  - [Rating an assistant reply](#rating-an-assistant-reply)
   - [Attachments: Upload, Poll, Chat, and Download (Pro Only)](#attachments-upload-poll-chat-and-download-pro-only)
   - [Mr OneHook Pro Subscriptions & Membership Continuation](#mr-onehook-pro-subscriptions--membership-continuation)
 - [Error Handling](#error-handling)
@@ -70,8 +73,10 @@ pnpm add onehook-mr-onehook-client
 
 | Stage | Endpoint URL | Notes |
 |---|---|---|
-| Production | `https://chatbot.onehook.club` | Public routes always active; member routes require `CONTEXTUAL_AI_ENABLED=true`. |
-| Gamma | `https://chatbot.gamma.onehook.club` | Full member, session, Pro (`fake` payment tokens), and attachment support. |
+| Gamma | `https://chatbot.gamma.onehook.club` | Use for integration tests. Includes member sessions, feedback, Pro with fake payments and attachments. |
+| Production | `https://chatbot.onehook.club` | Configured hostname only. Deployment is separately gated. Verify availability before configuring a client. |
+
+Use a member Cognito ID token for member calls. `ReviewChatFeedback` uses a separate portal super-admin identity. Keep that client out of member-facing code.
 
 ---
 
@@ -92,7 +97,7 @@ Public endpoints (`GetHealth` and `PublicProductChat`) do not require a `token` 
 import { MrOneHookService } from "onehook-mr-onehook-client";
 
 const client = new MrOneHookService({
-  endpoint: "https://chatbot.onehook.club",
+  endpoint: "https://chatbot.gamma.onehook.club",
 });
 
 // 1. Health check
@@ -104,7 +109,7 @@ const answer = await client.publicProductChat({
   messages: [{ role: "user", content: "What makes OneHook different?" }],
   userDemographics: { gender: "woman", sexualPreference: "men" },
 });
-console.log(answer.mood, answer.reply);
+// Render answer.reply with answer.mood in the UI.
 ```
 
 ### Member Routes (Cognito ID Token)
@@ -143,7 +148,7 @@ export async function askAsMember(getCurrentCognitoIdToken: () => Promise<string
   };
 
   const result = await client.send(new ProductConnectionChatCommand(input));
-  console.log(result.mood, result.reply, result.session?.sessionId);
+  // Render the reply and retain the session reference for this signed-in member.
   return result;
 }
 ```
@@ -164,7 +169,7 @@ export async function askAsMember(getCurrentCognitoIdToken: () => Promise<string
 
 ### 1. `endpoint` is required
 
-`MrOneHookServiceClientConfig` extends Smithy's `CustomEndpointsInputConfig`. Because `MrOneHookService` has no built-in region endpoint table, **you must pass `endpoint`** (e.g. `"https://chatbot.onehook.club"`). Omitting `endpoint` throws a `TypeError` when any command runs.
+`MrOneHookServiceClientConfig` extends Smithy's `CustomEndpointsInputConfig`. Because `MrOneHookService` has no built-in region endpoint table, **you must pass `endpoint`** (e.g. `"https://chatbot.gamma.onehook.club"`). Omitting `endpoint` throws a `TypeError` when any command runs.
 
 ### 2. Token Refresh & Memoization Gotcha (`token`)
 
@@ -181,14 +186,52 @@ The generated auth scheme resolver wraps `config.token` with Smithy's `memoizeId
 - By default, Smithy uses `standard` retry mode with `maxAttempts: 3`.
 - Responses with HTTP **`429`**, **`500`**, and **`503`** are retried automatically up to `maxAttempts`. Client statuses (`400`, `401`, `402`, `403`, `404`, `409`, `413`, `415`) are never retried automatically.
 - To handle `429` or `503` immediately in UI without automatic backoff delays, configure `maxAttempts: 1`.
-- Always send a fresh UUID v4 in `idempotencyKey` (`Idempotency-Key` header) on:
+- Assign a fresh UUID v4 to each new operation. Send it as `idempotencyKey` (`Idempotency-Key` header). Reuse that key and the identical body when retrying a transport failure.
   - `ProductConnectionChat` (optional, recommended — becomes `requestId` and prevents duplicate turn storage on retry)
   - `PurchaseMrOneHookPro` (**required** — prevents double charges)
   - `ContinueMrOneHookProAfterMembership` (**required**)
 
+#### Sending a member turn
+
+The application supplies a token provider and the SDK sends JSON. Keep the key with the in-flight message until the outcome is known. A context continuation is a new operation. This sequence shows a client configured with a token provider and `maxAttempts: 3`.
+
+```mermaid
+sequenceDiagram
+  accTitle: Member authentication, retries and response handling
+  autonumber
+  participant App
+  participant SDK as Smithy client
+  participant Auth as Token provider
+  participant API as Mr OneHook
+  App->>SDK: Send turn with UUID and optional session ID
+  opt No cached token or near expiry
+    SDK->>Auth: Request current credentials
+    Auth-->>SDK: ID token and expiration
+  end
+  SDK->>API: Authenticated POST
+  opt Eligible transient failure
+    API-->>SDK: Retryable error
+    SDK->>SDK: Back off within attempt budget
+    SDK->>API: Same body and idempotency key
+  end
+  alt Final answer
+    API-->>SDK: Reply and session metadata if saved
+    SDK-->>App: Display reply and retain session ID
+  else More context allowed and needed
+    API-->>SDK: Bounded context request
+    SDK-->>App: Select and certify messages locally
+    App->>SDK: New UUID and original contextRequestId
+  else Refusal or retries exhausted
+    API-->>SDK: Error response
+    SDK-->>App: Handle status and service code
+  end
+```
+
+A duplicate can return a stored answer only while the session and exchange remain accessible. If the journal reports a conflict, reconcile with the [saved session](#saved-chat-sessions--lru-eviction) before offering to submit another turn. See [error handling](#error-handling) for the runtime exception shape.
+
 ### 4. Rate Limits, Payload Limits & Feature Gates
 
-- **Member rate limit:** **20 requests/minute per member** shared across all member routes (`429 RATE_LIMITED`), **except** `GetChatAttachment`, which has its own **60 requests/minute per member** budget for status polling.
+- **Member rate limits** are per member and per API replica. Most member routes share 20 requests per minute. `SubmitChatFeedback` has its own 20 requests per minute and `GetChatAttachment` has 60 for status polling. Feedback consumes no daily chat quota.
 - **Public chat rate limit:** **10 requests/minute per client IP** (`429`).
 - **JSON body cap:** **32 KB**, **256 KB** on `ProductConnectionChat` (its body carries message certificates) (`413 PAYLOAD_TOO_LARGE` / `PayloadTooLargeError`).
 - **Attachment upload cap:** **1 byte to 5 MiB** raw binary body (`413 ATTACHMENT_TOO_LARGE`).
@@ -271,11 +314,70 @@ async function askAboutMatch(
 
 Every signed-in member may persist conversations (when `CHAT_SESSION_STORAGE_ENABLED=true`):
 
-- **Free plan (`FREE`):** up to **1** saved session, **10** messages per UTC day (`remainingMessages` is returned on each Free turn).
+- **Free plan (`FREE`):** up to **1** saved session, **10** messages per UTC day (look for `remainingMessages` on chargeable Free turns).
 - **Pro plan (`PRO`):** up to **3** saved sessions, **unlimited** messages (subject to 20 req/min rate limit), and file attachments.
 - Starting a new session (`sessionOptions: { persist: true }` without `sessionId`) when already at the plan cap automatically evicts the least recently active session(s) and returns their IDs in `evictedSessionIds`.
 - Continuing a session (`sessionOptions: { sessionId }`) implies persistence (never combine `sessionId` with `persist: false`).
 - `sessionOptions.replaceLeastRecent` is deprecated and ignored (LRU replacement is automatic).
+
+To restore a conversation after relaunch, call `listChatSessions({})` and then `getChatSession({ sessionId })` for the selected entry. Render the returned messages and any saved ratings. A new `persist: true` request without the previous ID starts another session and may evict the one the member wanted to continue.
+
+### Continuing a task across turns
+
+Reuse the session ID for a follow-up. Give each distinct message its own key. The example uses a personal conversation and does not change Discover preferences.
+
+```ts
+import type { MrOneHookService } from "onehook-mr-onehook-client";
+
+export async function planTogether(client: MrOneHookService) {
+  const first = await client.productConnectionChat({
+    idempotencyKey: crypto.randomUUID(),
+    message: "Help me plan a date.",
+    sessionOptions: { persist: true },
+  });
+  const sessionId = first.session?.sessionId;
+  if (!sessionId) throw new Error("A saved session is required for this follow-up");
+
+  return client.productConnectionChat({
+    idempotencyKey: crypto.randomUUID(),
+    message: "Make it a pottery date. Don't save anything.",
+    sessionOptions: { sessionId },
+  });
+}
+```
+
+Use the latest unexpired `nextStep`. A `matches` reply can carry up to five `profiles` and a short-lived `viewPass`. Use the pass for the thumbnail and read-only profile preview. Keep cards, photo keys, passes and receipts out of logs and persistent history. A retry or a restored conversation does not reissue cards.
+
+Send up to 15 `recommendationEvents` with the next personal turn. Each event combines the supplied receipt with `.open`, `.dwell` or `.skip`. Loading a photo alone generates no event. Match recommendations do not change Discover filters. Clients should allow a typed follow-up or a suggested reply. Older confirmation codes cannot save a preference through the current recommendation planner.
+
+The generated client consumes JSON. A custom HTTP client can request `Accept: text/event-stream` on a member turn. Display `progress` phases while waiting and render answer text only on `result`. Handle both an initial HTTP error and a terminal `failure` event. If the connection drops without a terminal event, retry the same turn with the original body and key.
+
+### Rating an assistant reply
+
+Offer thumbs up and down only when the reply carries a `feedbackToken`. Explain that submitting feedback retains a limited review record separately from chat history, even if the member later deletes the session. Submit the vote immediately, lock the choice and make the optional note easy to dismiss. A vote succeeds without an explanation.
+
+```ts
+import type { MrOneHookService } from "onehook-mr-onehook-client";
+
+export async function rateReply(
+  client: MrOneHookService, feedbackToken: string, helpful: boolean,
+) {
+  const result = await client.submitChatFeedback({ feedbackToken, helpful });
+  return result.rating;
+}
+
+export async function explainVote(
+  client: MrOneHookService, feedbackToken: string, helpful: boolean, note: string,
+) {
+  const detail = note.trim();
+  if (!detail) return;
+  return client.submitChatFeedback({ feedbackToken, helpful, detail });
+}
+```
+
+- Send the same token and original choice for the optional note. Use the server’s `rating.explainUntil` and `hasDetail` to determine whether the editor is available. See [SubmitChatFeedback](#submitchatfeedback) for the typing extension and conflict codes.
+- After an interrupted submission, request `statusOnly: true` with the original choice. Use `rating` from a conflict or a restored assistant message to keep the vote locked across devices. Keep drafts, notes and tokens out of logs.
+- `accepted` describes the submission. `reviewed` describes intake processing. Neither field claims that an engineering fix has shipped.
 
 ### Attachments: Upload, Poll, Chat, and Download (Pro Only)
 
@@ -590,20 +692,20 @@ Anonymous mascot chat on the public site. Rate-limited at 10 requests/minute per
 
 ### `ProductConnectionChat`
 
-One chat turn with Mr OneHook for a signed-in member: either a product question (omit `matchId`) or connection help about a match (supply `matchId`). Supports match messages as Chat message certificates (`ephemeralMessageContext`), follow-up search answers (`contextRequestId`), saved sessions (`sessionOptions`), and Pro attachments (`attachmentIds`).
+Send a personal turn for product help, planning, support or matching without `matchId`. Supply `matchId` for help with an authorized connection. Supports match messages as Chat message certificates (`ephemeralMessageContext`), follow-up search answers (`contextRequestId`), saved sessions (`sessionOptions`), and Pro attachments (`attachmentIds`).
 
 - **HTTP:** `POST /api/member/product-connection-chat` · **Auth:** `cognito` · **Success:** `200`
 - **Command:** `ProductConnectionChatCommand`
 - **Aggregated method:** `client.productConnectionChat(args, options?)`
 - **Input:** `ProductConnectionChatCommandInput` (`ProductConnectionChatRequest`) — `message` (required; may be `""` when `attachmentIds` is non-empty), optional `idempotencyKey` (`Idempotency-Key` header), `matchId`, `contextOptions`, `ephemeralMessageContext`, `contextRequestId`, `sessionOptions`, `attachmentIds` (up to 3), `attachmentCertificates` (up to 3, binding match-chat files).
-- **Output:** `ProductConnectionChatCommandOutput` (`ProductConnectionChatResponse` & `__MetadataBearer`) — `reply`, `mood`, `contextUsed`, `requestId`, optional `needsMoreContext`, `contextRequest`, `remainingMessages`, `matchSuggestion`, `session`, `evictedSessionIds`, `plan`.
+- **Output:** `ProductConnectionChatCommandOutput` (`ProductConnectionChatResponse` & `__MetadataBearer`) — `reply`, `mood`, `contextUsed`, `requestId`, optional `needsMoreContext`, `contextRequest`, `remainingMessages`, `matchSuggestion`, `session`, `evictedSessionIds`, `plan`, `nextStep` and `feedbackToken`.
 - **Errors:** `BadRequestError` (`400`: `INVALID_CONTEXTUAL_CHAT_REQUEST`, `ATTACHMENT_NOT_USABLE`, `ATTACHMENT_HASH_MISMATCH`), `UnauthorizedError` (`401`: `AUTH_REQUIRED`, `INVALID_ACCESS_TOKEN`), `MessageLimitReachedError` (`402`: `MESSAGE_LIMIT_REACHED`), `ForbiddenError` (`403`: `CHAT_SESSION_NOT_INCLUDED_IN_TIER`, `MESSAGE_CONTEXT_NOT_ALLOWED`, `PRO_REQUIRED`, `MESSAGE_CERTIFICATE_INVALID`), `NotFoundError` (`404`: `MATCH_NOT_AVAILABLE`, `CHAT_SESSION_NOT_FOUND`, `ATTACHMENT_NOT_FOUND`, `ENDPOINT_NOT_FOUND`), `ChatSessionLimitReachedError` (`409`: `CHAT_SESSION_LIMIT_REACHED`), `ConflictError` (`409`: `ATTACHMENT_NOT_READY`), `PayloadTooLargeError` (`413`), `TooManyRequestsError` (`429`: `RATE_LIMITED`, `AI_RATE_LIMITED`), `InternalServerError` (`500`), `ServiceUnavailableError` (`503`: `CONTEXT_NOT_CONFIGURED`, `CHAT_SESSION_STORAGE_NOT_CONFIGURED`, `CHAT_TEMPORARILY_UNAVAILABLE`, `CONTEXT_TEMPORARILY_UNAVAILABLE`, `ATTACHMENTS_NOT_CONFIGURED`)
 
 ---
 
 ### `ReviewChatFeedback`
 
-List open gamma tickets. Supply an opaque revision handle to resolve one. Configure a separate service client with a portal super-admin ID token for this route. Member credentials are refused.
+List open gamma tickets with a separate portal super-admin client. Member credentials are refused. Use the current opaque handle for a manual resolution or a permitted investigation resume. Refresh the list after a revision conflict. For automated fixes, leave resolution to the worker after the deployed gamma replay passes.
 
 - **HTTP:** `POST /api/admin/mr-onehook/feedback` · **Auth:** `cognito` · **Success:** `200`
 - **Command:** `ReviewChatFeedbackCommand`
@@ -616,7 +718,7 @@ List open gamma tickets. Supply an opaque revision handle to resolve one. Config
 
 ### `SubmitChatFeedback`
 
-The first choice is final. A member may add one explanation to that choice before the server deadline, five minutes after the first vote. When the editor is active with a recent nonblank edit in the final ten seconds, send the same vote with `extend: true` and omit `detail`. The server accepts this only in the last 30 seconds and adds exactly two minutes to the original deadline once. Use the returned `explainUntil` and `extensionUsed` across devices. Never send drafts. Review waits for the explanation or deadline. HTTP 409 returns `FEEDBACK_VOTE_LOCKED` for any second vote, `FEEDBACK_DETAIL_LOCKED` for an existing note, `FEEDBACK_WINDOW_EXPIRED` at or beyond the deadline, `FEEDBACK_EXTENSION_TOO_EARLY` or `FEEDBACK_EXTENSION_USED` for a refused extension, and `FEEDBACK_VOTE_REQUIRED` for a missing vote. Read the current rating from this error or request it with the original choice and `statusOnly: true` without sending a note or extension. Hide editing at expiry even if a request is pending. Restore the saved selection from `rating` on the assistant turn. Show the retention notice before rating. A rated excerpt survives chat deletion until the ticket is closed. Never log the token or note.
+The first choice is final. A member may add one explanation to that choice before the server deadline, five minutes after the first vote. When the editor is active with a recent nonblank edit in the final ten seconds, send the same vote with `extend: true` and omit `detail`. The server accepts this only in the last 30 seconds and adds exactly two minutes to the original deadline once. Use the returned `explainUntil` and `extensionUsed` across devices. Never send drafts. Review waits for the explanation or deadline. HTTP 409 returns `FEEDBACK_VOTE_LOCKED` for any second vote, `FEEDBACK_DETAIL_LOCKED` for an existing note, `FEEDBACK_WINDOW_EXPIRED` at or beyond the deadline, `FEEDBACK_EXTENSION_TOO_EARLY` or `FEEDBACK_EXTENSION_USED` for a refused extension, and `FEEDBACK_VOTE_REQUIRED` for a missing vote. Read the current rating from this error or request it with the original choice and `statusOnly: true` without sending a note or extension. Hide editing at expiry even if a request is pending. Restore the saved selection from `rating` on the assistant turn. Show the retention notice before rating. A negative rating retains its eligible evidence through chat deletion until resolution. A positive rating does not create a review ticket. Never log the token or note.
 
 - **HTTP:** `POST /api/member/product-connection-chat/feedback` · **Auth:** `cognito` · **Success:** `200`
 - **Command:** `SubmitChatFeedbackCommand`
@@ -795,8 +897,8 @@ These TypeScript symbols are exported from the package root (`onehook-mr-onehook
   - `RuntimeExtension` — plugin extension interface (`{ configure(extensionConfiguration: MrOneHookServiceExtensionConfiguration): void }`).
   - `MrOneHookServiceExtensionConfiguration` — configuration builder passed to `RuntimeExtension.configure`.
 - **Union Types:**
-  - `ServiceInputTypes` — union of all 15 `*CommandInput` types.
-  - `ServiceOutputTypes` — union of all 15 `*CommandOutput` types.
+  - `ServiceInputTypes` — union of all 17 `*CommandInput` types.
+  - `ServiceOutputTypes` — union of all 17 `*CommandOutput` types.
 - **Command Type Helpers:**
   - `UploadChatAttachmentCommandInputType` — input type rewriting `UploadChatAttachmentRequest["body"]` to `BlobPayloadInputTypes`.
   - `GetChatAttachmentContentCommandOutputType` — output type rewriting `GetChatAttachmentContentResponse["body"]` to `Uint8ArrayBlobAdapter`.
@@ -1023,7 +1125,7 @@ Empty response object `{}` returned on `204 No Content`.
 |---|---|---|---|
 | `cursor` | `string` | No | Continue a listing. |
 | `resolve` | `string` | No | Current ticket handle for a manual closure request. |
-| `reason` | `string` | No | Required with resolve. Use verified_manually, duplicate, expected_behavior, withdrawn or acknowledged for praise. |
+| `reason` | `string` | No | Required with resolve. Use `verified_manually`, `duplicate`, `expected_behavior` or `withdrawn`. The legacy `acknowledged` value is reserved for praise. |
 | `resume` | `string` | No | Current handle for a paused investigation. |
 | `focus` | `string` | No | Required investigation area with resume. |
 | `expectation` | `string` | No | Required behavioral check with resume. |
@@ -1054,7 +1156,7 @@ Empty response object `{}` returned on `204 No Content`.
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `closing` | `boolean` | No | Waiting for engineering synchronization. |
-| `evidenceState` | `string` | No | Retained, repairing or legacy. |
+| `evidenceState` | `string` | No | The service reports `retained` or `blocked`. A blocked case cannot be resolved or resumed. |
 | `board` | `number` | No | Azure Boards work item number. |
 | `pullRequest` | `number` | No | Linked pull request number. |
 | `build` | `number` | No | Gamma verification run. |
@@ -1169,7 +1271,7 @@ The optional boolean `extensionUsed` indicates that the original deadline was ex
 | `needsMoreContext` | `boolean` | No | Connection chats only: `true` when Mr OneHook needs more local messages. |
 | `contextRequest` | `ContextRequest` | No | Present when `needsMoreContext` is `true`. |
 | `remainingMessages` | `number` | No | Free plan only: remaining daily messages after this turn. |
-| `matchSuggestion` | `MatchSuggestionResult` | No | Product chats only, when the member asked to find someone. |
+| `matchSuggestion` | `MatchSuggestionResult` | No | Personal chat only. A preview or a read-only search does not imply a saved preference. |
 | `contextUsed` | `ContextUsed` | Yes | Summary of context sources included in the prompt. |
 | `requestId` | `string` | Yes | UUID of this turn. |
 | `session` | `SavedSessionRef` | No | Present when the turn was saved to a session. |

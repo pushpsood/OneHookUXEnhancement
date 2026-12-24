@@ -1,262 +1,316 @@
-# OneHook UX Enhancement: Mr OneHook backend and infrastructure
+# Mr OneHook
 
-This repository is the backend of **Mr OneHook**, the OneHook chat assistant. It is a Node.js/Express
-service (`backend/`). Gamma uses [Azure Container Apps and Functions](serverless/README.md). In gamma the [task router](backend/src/agent/chatRouting.ts)
-uses **GPT-6.2 Sol** for relationship advice and matchmaking and **GPT-6 Luna** for quick replies,
-openers and homepage chat. Model calls use the Azure OpenAI v1 API. Member completions use a strict
-schema. The [feedback workers](docs/feedback-and-guardrails.md) also use **GPT-6.3 Astra** for complex bugs.
-Infrastructure uses **Terraform** and **Bicep**, deployed per stage by **[Azure Pipelines](docs/azure-pipelines.md)** using workload identity federation.
-GitHub hosts the source. CI tests the release before and after deploying to gamma. Production access remains disabled.
+Mr OneHook is OneHook’s chat assistant for matchmaking, date planning, relationship conversations, emotional support and product help. This repository contains the Node.js API, the Smithy SDK, the feedback workers and their Azure infrastructure. The web and mobile apps and the AWS services that own profiles, eligibility and matching live in other repositories.
 
-[Investigating gamma failures](docs/gamma-monitoring.md) explains how to follow a request across the API and feedback worker, interpret Azure alerts and check email delivery.
+**Start here** · [Run locally](#local-development) · [API reference](#api-endpoints) · [Client SDK](sdk/README.md) · [Feedback and review](#feedback-and-review) · [Geography and forecasts](backend/data/README.md) · [Deployment](#deployment) · [Gamma operations](serverless/README.md)
 
-Try the [gamma product guide](https://chatbot.gamma.onehook.club/guide/) in a browser. In a signed-in personal chat, send “What can you do?” to explore the member tools.
+Try the [public gamma guide](https://chatbot.gamma.onehook.club/guide/) for product questions. To test multi-turn planning, sign in and use the **same saved personal chat** for all three messages.
 
-[Feedback automation](automation/review/README.md) describes gamma ticket routing, the private developer queue, review requirements and release verification.
+| Member message | What to check |
+| --- | --- |
+| Help me plan a date. | Mr OneHook asks for a city or town when it needs one. |
+| Make it a pottery date. Don't save anything. | The active task stays date planning. The reply acknowledges pottery without creating a saved preference. |
+| Pune, India | The plan uses the supplied city and the activity from the conversation. |
 
-[How the agent works](docs/agent.md) covers fast local answers, model-assisted turns, verified connection context and the separate Discover write path.
-
-The service's HTTP API is modelled in Smithy as `MrOneHookService` in this repo,
-`sdk/model/mr-onehook.smithy`, and published as the npm package **`onehook-mr-onehook-client`** (see
-[The Mr OneHook SDK](#the-mr-onehook-sdk-onehook-mr-onehook-client)). To reach OneHook data in AWS, the App
-Service's managed identity is federated into the AWS role `OneHook-MrOneHook-<stage>-Role` (see
-[AWS federation](#aws-federation-and-outbound-calls)).
-
----
+The client controls chat persistence through `sessionOptions`. Chat history and match learning have separate controls.
 
 ## Architecture
 
+Use the diagrams to follow [routing](#specialist-selection-and-model-calls), [response checks](#response-checks-and-streaming), [sessions](#session-lifecycle-order), [personal memory](#personal-memory-and-deletion), [chat recommendations](#from-an-interest-to-a-profile), [identity](#trust-boundaries), [releases](#deployment) and [telemetry](#gamma-monitoring).
+
 ```mermaid
-flowchart LR
-  subgraph Clients["Client devices"]
-    Anonymous["Anonymous client"]
-    MemberApp["Signed-in iOS, Android, or client app"]
-    LocalMessages[("End-to-end encrypted match messages<br/>decrypted only on the user device")]
-    LocalSearch["Search recent and relevant<br/>messages locally"]
-    Confirm["Optional user confirmation<br/>for selected messages"]
-  end
-
-  subgraph AWS["Amazon Web Services · AWS"]
-    Cognito["Amazon Cognito<br/>ID token JWKS + custom:subscriptionTier"]
-    UxQueue[("SQS OneHook-Matching-&lt;stage&gt;-UxErasure<br/>UserDeleted from Profile")]
-  end
-
-  subgraph OneHookPlatform["OneHook platform services"]
-    OneHookData["State: AI-visible match/profile policy<br/>GET /api/ai-context/matches/:matchId"]
-    MatchingStatus["State: member matching mode<br/>GET /state/internal/users/:userId/matching"]
-    Suggestions["Matching: record suggestion<br/>POST /matching/internal/suggestions"]
-    ChatCertify["Chat: certify messages (franking)<br/>POST /chat/messages/certify"]
-    ChatKeys["Chat: certificate verifying keys<br/>GET /chat/message-certificates/keys"]
-  end
-
-  subgraph Azure["Microsoft Azure"]
-    subgraph UX["Mr OneHook · Azure Container Apps in gamma"]
-      PublicRoute["POST /api/public/product-chat"]
-      MemberRoute["POST /api/member/product-connection-chat"]
-      UserAuth["Verify Cognito ID token<br/>issuer · audience · JWKS<br/>20 requests/min per member"]
-      MatchGate{"matchId supplied?"}
-      MatchAuth["Authorize active match<br/>and AI-visible profile policy"]
-      ValidateExcerpts["Verify Chat message certificates<br/>build and trim excerpts<br/>Never persist or log them"]
-      FreeQuota["Free plan only: take 1 of<br/>10 daily messages"]
-      SessionGate{"sessionOptions.persist?"}
-      TierPolicy["Resolve the Mr OneHook plan<br/>(verified tier, then Pro table)<br/>and enforce its session policy"]
-      SessionStore["Load or save user-scoped<br/>application-readable AI session"]
-      Assemble["Assemble minimized untrusted prompt<br/>product + profile + certified excerpts + AI session"]
-      ContextDecision{"More local context needed?"}
-      ContextRequest["Return bounded search terms<br/>date range + max messages"]
-      PublicResult["Product reply + mood"]
-      MemberResult["Member reply + mood<br/>contextUsed + optional session metadata"]
-      SuggestionGate{"Confirmed personal preview<br/>and current matching generation?"}
-      ErasureWorker["Isolated erasure job<br/>reads UserDeleted from SQS"]
-    end
-
-    subgraph AzureServices["Azure managed services"]
-      ProductBlob[("Private codecontext container<br/>CRUX.md")]
-      SessionBlob[("Private aisessions container<br/>AI turns + hashed session index")]
-      QuotaTable[("Table chatquota<br/>free-tier daily counters")]
-      OpenAI["Azure OpenAI<br/>structured completion"]
-    end
-  end
-
-  Anonymous --> PublicRoute
-  ProductBlob --> PublicRoute
-  PublicRoute <-->|"Structured completion"| OpenAI
-  PublicRoute --> PublicResult --> Anonymous
-
-  MemberApp --> MemberRoute --> UserAuth
-  Cognito -->|"Validate token and verified tier claim"| UserAuth
-  UserAuth --> MatchGate
-  MatchGate -->|"No · product only"| FreeQuota
-  MatchGate -->|"Yes · connection context"| MatchAuth
-  MatchAuth <-->|"SigV4: authorize match and profiles"| OneHookData
-  MatchAuth --> ValidateExcerpts --> FreeQuota
-  FreeQuota <-->|"ETag-conditional counter"| QuotaTable
-  FreeQuota --> Assemble
-  ProductBlob --> Assemble
-
-  LocalMessages --> LocalSearch --> Confirm
-  Confirm -->|"Memory-only ephemeralMessageContext"| MemberRoute
-  ContextRequest --> MemberApp
-  MemberApp -->|"Local search and retry"| LocalSearch
-
-  UserAuth --> SessionGate
-  SessionGate -->|"Yes"| TierPolicy --> SessionStore
-  SessionStore <-->|"Plaintext at application layer<br/>Azure platform encryption still applies"| SessionBlob
-  SessionStore -->|"Bounded prior AI turns"| Assemble
-
-  Assemble <-->|"Structured completion"| OpenAI
-  Assemble --> ContextDecision
-  ContextDecision -->|"Yes"| ContextRequest
-  ContextDecision -->|"No"| MemberResult --> MemberApp
-  MemberResult -->|"Persist completed AI exchange when requested"| SessionStore
-  MemberResult --> SuggestionGate
-  SuggestionGate <-->|"SigV4: read status first (fail closed)"| MatchingStatus
-  SuggestionGate -->|"SigV4 + member ID token, only when ON"| Suggestions
-
-  UxQueue -->|"SigV4, federated role"| ErasureWorker
-  ErasureWorker -->|"Delete the member's sessions + session index"| SessionBlob
-  ErasureWorker -->|"Delete the member's counter rows"| QuotaTable
-  ErasureWorker -->|"Delete the message only after both"| UxQueue
-
-  style AWS fill:#fff7e6,stroke:#ff9900,stroke-width:2px
-  style OneHookPlatform fill:#f7f3ff,stroke:#6f42c1,stroke-width:2px
-  style Azure fill:#eef6ff,stroke:#0078d4,stroke-width:2px
+flowchart TD
+  accTitle: Where a chat request goes
+  Guest[Public guide] --> Public[Product chat]
+  Client[Signed-in app] --> Auth[Verify member and plan]
+  Auth --> Turn[Member turn coordinator]
+  Public --> Local[Local answers and tools]
+  Turn --> Router[Specialist router]
+  Turn <-->|Authorized context| AWS[OneHook services]
+  Turn <-->|Encrypted conversations and memory| Store[(Gamma Cosmos DB)]
+  Turn <-->|Encrypted files| Files[(Private Blob Storage)]
+  Turn -->|Personal recommendations| Planner[MACRS planner]
+  Planner -->|Authorized lookup| AWS
+  Planner --> Guard
+  Router --> Local
+  Router --> Model[Azure OpenAI]
+  Public -->|Guide and prompt| Model
+  Local --> Guard[Check before delivery]
+  Model --> Guard
+  Guard --> Reply[Reply to the caller]
+  Reply -->|Optional member rating| Feedback[Encrypted feedback inbox]
+  Feedback -->|Thumbs up| Positive[Locked member rating]
+  Feedback -->|Thumbs down after note or deadline| Intake[Queue and intake Function]
+  Intake --> Admin[OneHook Admin ticket]
+  Intake -->|Actionable| Worker[Engineering Function]
+  Worker --> Boards[Azure Boards]
+  Worker -->|Scoped change| Review[GitHub review and Azure Pipelines]
 ```
 
-The anonymous route answers product questions only. The member route selects relevant product guidance when needed. See the [gamma journeys and data boundaries](docs/agent.md). A `matchId` adds freshly authorized profile/match policy, and the app may attach a bounded `ephemeralMessageContext` selected after local decryption. UX Enhancement uses those excerpts only in memory for the current model request and never mirrors match messages in Azure. Separately, every signed-in member may opt into application-readable Mr OneHook AI sessions stored in a private Azure container, limited per plan (Free 1, Mr OneHook Pro 3); Azure platform encryption at rest still applies. [Mr OneHook Pro](docs/mr-onehook-pro.md) (a subscription of its own, included with Infinity) adds unlimited messages, three sessions and attachments.
+### How a member turn works
+
+1. [Member routes](backend/src/contextRoutes.ts) authenticate the caller. The [turn coordinator](backend/src/agent/runTurn.ts) handles urgent support, validates session and match access, and manages quota, idempotency and confirmed actions. A personal turn omits `matchId`. A connection turn needs fresh authorization from OneHook.
+2. The [specialist router](backend/src/agent/specialists.ts) selects product help, support, relationships, dates, public information or matching. Each specialist has a limited set of reads. Date planning can delegate to public information. Local tools answer supported requests directly.
+3. When inference is needed, the [task router](backend/src/agent/chatRouting.ts) selects GPT-6.2 Sol for advice, matchmaking and planning or GPT-6 Luna for quick drafts, openers and product help. Urgent cues take precedence. The [orchestrator](backend/src/agent/orchestrator.ts) checks structured model output and permits up to three distinct reads before synthesis.
+4. [Guardrails](backend/src/agent/guardrails.ts) check answers and suggested actions before delivery. JSON is the default. A member POST with `Accept: text/event-stream` can emit `progress` events, followed by a checked `result` or a `failure`. Progress contains phase and timing only. Clients must handle a failure event even after HTTP 200.
+5. The app can continue a saved session, follow a bounded context request or offer feedback. A model response cannot save a Discover preference. See [member turns and retry behavior](docs/agent.md) and [the specialist and safety guide](docs/feedback-and-guardrails.md).
+
+### Specialist selection and model calls
+
+The [specialists](backend/src/agent/specialists.ts) run inside the API. The coordinator handles urgent support, member controls and personal profile requests before asking the [orchestrator](backend/src/agent/orchestrator.ts) for a general answer. This diagram follows the turns that reach it.
+
+```mermaid
+flowchart TD
+  accTitle: Specialist selection and local answers
+  Scope[Remove unauthorized reads] --> Simple{Simple turn?}
+  Simple -->|Yes| Local[Product, support or relationship]
+  Local -->|No answer| Dates[Dates may delegate to public information]
+  Dates -->|No answer| Direct[Try a direct read]
+  Local -->|Handled| Pick
+  Dates -->|Handled| Pick
+  Direct --> Pick[Resolve lead and follow-up]
+  Simple -->|No| Pick
+  Pick -->|Usable local answer| Checks[Check the draft]
+  Pick -->|Needs a model| Reads[Scope reads to the lead]
+```
+
+A simple turn has no files, certified excerpts or context retry. Product, support and relationship handlers run first. Dates can delegate once to public information. A quick opener can require a fresh draft even when a local result exists.
+
+The [task classifier](backend/src/agent/chatRouting.ts) also considers the question, ongoing step and whether a connection is present. Without a specialist match, the general route retains the scope-filtered reads. A model can select registered reads. Only the coordinator can authorize a write.
+
+| Lead specialist | Registered reads within the caller’s scope |
+| --- | --- |
+| Product | Guide and product handlers, no model-selected reads |
+| Support | `grounding`, `loneliness`, `boundaries`, `rejection`, `reflection` |
+| Relationship | `checkIn`, `repair`, `opener`, `commonGround`, `boundaries`, `reflection` |
+| Dates | `datePlan`, `celebration`, `opener`, `commonGround` |
+| Public information | `datePlan` and the [local geography and forecast workflow](backend/data/README.md#city-time-and-forecast-decisions) |
+| Matching | `preferences`, `commonGround`, `opener` |
+
+#### When the specialist needs a model
+
+[Model selection](backend/src/agent/model.ts) and [answer validation](backend/src/agent/memberOutput.ts) share a bounded recovery budget with the orchestrator. Provider failover or a retry uses the same allowance as a draft repair. A filter rejection cannot spend it.
+
+```mermaid
+sequenceDiagram
+  accTitle: Model selection, optional tool reads and validation
+  autonumber
+  participant Agent as Orchestrator
+  participant Model as Azure OpenAI
+  participant Tools as Allowed reads
+  Agent->>Agent: Classify the task
+  alt Advice or planning
+    Agent->>Model: Advisor deployment
+  else Short draft or product help
+    Agent->>Model: Quick deployment
+  end
+  Model-->>Agent: Structured decision
+  opt Model requests permitted reads
+    Agent->>Tools: One to three distinct names
+    Tools-->>Agent: Local observations
+    Agent->>Model: Synthesize without more tools
+    Model-->>Agent: Final decision
+  end
+  Agent->>Agent: Validate reply or context request
+  opt Eligible malformed draft and budget left
+    Agent->>Model: Repair once with existing observations
+    Model-->>Agent: Replacement draft
+    Agent->>Agent: Validate again
+  end
+```
+
+### Response checks and streaming
+
+Read [route validation](backend/src/contextRoutes.ts), [response checks](backend/src/agent/guardrails.ts) and the [delivery channel](backend/src/agent/channel.ts) together. A progress event contains a phase and elapsed time. Only a final result can contain an answer.
+
+```mermaid
+sequenceDiagram
+  accTitle: Member request checks and the two possible streaming outcomes
+  autonumber
+  participant Client
+  participant Route as Member API
+  participant Turn as Coordinator
+  participant Guard as Delivery check
+  Client->>Route: ID token, turn and Accept
+  Route->>Route: Authenticate, rate limit and parse request
+  alt Rejected before the channel opens
+    Route-->>Client: HTTP error
+  else Valid input
+    opt Event stream requested
+      Route-->>Client: progress with accepted phase
+    end
+    Route->>Turn: Resolve plan and run turn
+    Note over Route,Turn: Progress carries no draft text
+    opt Model needed
+      Turn->>Turn: Check filters and schema
+      Turn->>Turn: Check draft and actions
+    end
+    alt Answer available
+      Turn-->>Route: Reply and permitted actions
+      Route->>Guard: Final text and controls
+      Guard-->>Route: Safe body or refusal
+      Route-->>Client: JSON or result event
+    else Request cannot complete
+      Turn-->>Route: Typed failure
+      Route-->>Client: HTTP error or failure event
+    end
+  end
+```
+
+After the first progress event, HTTP 200 can still end in `failure`. Treat a disconnected stream without a terminal event as incomplete. The same delivery check applies to local answers and replies restored on retry.
+
+### Feedback and review
+
+When the API supplies a `feedbackToken`, the member can rate that reply and optionally explain the vote. The first vote is final. The [SDK workflow](sdk/README.md#rating-an-assistant-reply) covers the explanation deadline, voting conflicts and restoring a rating.
+
+A thumbs-up stays with the member. A thumbs-down starts review after the note arrives or its window closes. Intake binds the encrypted [execution snapshot](docs/feedback-resolution.md) to the ticket. It survives deletion of the chat until resolution. Missing evidence blocks processing and closure and triggers an alert. Account erasure separately removes member feedback.
+
+| Stage | What must happen |
+| --- | --- |
+| Triage | The intake Function sends actionable reports to the [engineering worker](automation/review/README.md). Azure Boards shows the affected components. Client, AWS backend and mixed changes go to the owning developers. |
+| Reproduce | A synthetic account runs the ticket’s conversation through the authenticated gamma API. A specific behavioral expectation must fail. |
+| Prove the fix | The regression must fail on the base and pass on the candidate. The same conversation must pass through the compiled candidate API in isolation before publication or revision of a feedback PR. |
+| Review | The GitHub App may merge its own eligible ticket PR after one authorized human approves the current commit and Azure validation passes. Drafts, worker changes and other PRs keep their normal human merge process. |
+| Verify | After a successful gamma release, the worker replays the conversation against the deployed merge revision. Failure keeps the ticket open. Success allows resolution in Admin and Boards, email notification and checked branch cleanup. |
+
+For a stalled case, start with the [review lifecycle and status checks](automation/review/README.md#review-lifecycle-in-gamma). For a failed API request, follow the [gamma monitoring guide](docs/gamma-monitoring.md).
 
 ### How to read the arrows
 
-The architecture flowchart shows **which components may communicate**; its arrows are dependency/data-flow links, not a single execution timeline. For exact runtime order, use the auto-numbered sequences below: `alt` means one mutually exclusive path, `opt` means a conditional step, and `loop` means the client may retry after a local search.
+Solid arrows show calls and dashed arrows show returns in the sequences below. The member sequence focuses on connection context. [Session storage](#session-lifecycle-order) and [model routing](#specialist-selection-and-model-calls) also apply to personal turns.
 
 #### Public product chat sequence
 
 ```mermaid
 sequenceDiagram
+  accTitle: Anonymous product chat with a local shortcut and guide fallback
   autonumber
-  actor Anonymous as Anonymous client
-  participant PublicAPI as Public product API
-  participant ProductBlob as Azure Blob: codecontext
-  participant AOAI as Azure OpenAI
-
-  Anonymous->>PublicAPI: POST /api/public/product-chat
-  PublicAPI->>PublicAPI: Apply rate limit (10/min per X-Forwarded-For value)
-  PublicAPI->>PublicAPI: Reject populated honeypot
-  PublicAPI->>PublicAPI: Validate messages array
-  alt Product context cache is valid
-    PublicAPI->>PublicAPI: Reuse cached CRUX.md
-  else Cache miss or expired
-    PublicAPI->>ProductBlob: Download CRUX.md
-    ProductBlob-->>PublicAPI: Static product context
+  actor Guest
+  participant API as Public API
+  participant Guide as Product guide
+  participant Model as Azure OpenAI
+  Guest->>API: Public product question
+  API->>API: Check limits and input
+  alt Known or urgent answer
+    API->>API: Compose a local response
+  else Needs the product guide
+    API->>Guide: Look up relevant sections
+    opt Refresh due
+      Guide->>Guide: Refresh CRUX.md from Blob Storage
+    end
+    Guide-->>API: Sections or unavailable
+    API->>Model: Product prompt and messages
+    Model-->>API: Structured reply and mood
+    API->>API: Decode and check plan claims
   end
-  PublicAPI->>PublicAPI: Build product-only structured prompt
-  PublicAPI->>AOAI: Request JSON completion
-  AOAI-->>PublicAPI: reply and mood JSON
-  PublicAPI-->>Anonymous: 200 reply and mood
+  API->>API: Check final response
+  API-->>Guest: JSON or final result event
 ```
 
 #### Authenticated member and local-context retry sequence
 
 ```mermaid
 sequenceDiagram
+  accTitle: A connection turn that needs selected messages from the device
   autonumber
-  actor User
-  participant App as iOS / Android / client app
-  participant Local as Local encrypted message store
-  participant MemberAPI as Member product/connection API
-  participant Cognito as Amazon Cognito
-  participant Chat as OneHook Chat service
-  participant OneHookData as OneHook match/profile API
-  participant ProductBlob as Azure Blob: codecontext
-  participant SessionBlob as Azure Blob: aisessions
-  participant AOAI as Azure OpenAI
-
-  User->>App: Ask Mr OneHook a question
-  opt App can identify useful context before the first request
-    App->>Local: Search recent/relevant messages locally
-    Local-->>App: Decrypted messages (exact bytes and franking keys)
-    App->>User: Optional confirmation of selected messages
-    App->>Chat: CertifyMessages (purpose mr_onehook): reveal the selected messages
-    Chat-->>App: Signed message certificate (sender, time, kind, text per message)
-  end
-  App->>MemberAPI: POST question, matchId and optional ephemeralMessageContext
-  opt JWKS cache miss or signing-key rotation
-    MemberAPI->>Cognito: Fetch signing keys
-    Cognito-->>MemberAPI: JWKS
-  end
-  MemberAPI->>MemberAPI: Verify ID token signature, issuer, audience, expiry and subject; read tier claim
-  MemberAPI->>MemberAPI: Apply per-member rate limit and validate request budgets
-  opt matchId supplied
-    MemberAPI->>OneHookData: SigV4 GET /api/ai-context/matches/{matchId}
-    OneHookData-->>MemberAPI: Authorized projection and messageHistoryAllowed
-  end
-  opt Existing sessionId supplied
-    MemberAPI->>SessionBlob: Load user-scoped application-readable AI session
-    SessionBlob-->>MemberAPI: Bounded prior AI turns
-    MemberAPI->>MemberAPI: Verify user and product/match scope binding
-  end
-  opt ephemeralMessageContext supplied
-    opt Certificate keys not cached (10 minutes) or unknown kid
-      MemberAPI->>Chat: SigV4 GET /chat/message-certificates/keys
-      Chat-->>MemberAPI: JWKS (ES256)
+  participant App
+  participant Chat as OneHook Chat
+  participant API as Mr OneHook
+  participant State as OneHook State
+  App->>API: Question and match ID
+  API->>API: Validate member, request and plan
+  API->>State: Request match context
+  State-->>API: Scope and permissions
+  API->>API: Check session and quota
+  alt Enough context
+    API-->>App: Checked reply
+  else Need authorized excerpts
+    API->>API: Bind continuation
+    API-->>App: needsMoreContext and limits
+    App->>App: Select local messages
+    App->>Chat: Certify messages
+    Chat-->>App: Signed message certificate
+    App->>API: Continuation and certificate
+    API->>State: Reauthorize context
+    State-->>API: Current projection
+    opt Key missing or rotated
+      API->>Chat: Fetch certificate keys
+      Chat-->>API: Verification keys
     end
-    MemberAPI->>MemberAPI: Verify every certificate; build excerpts from certified items, only in memory
-  end
-  opt Chargeable Free turn (Must or Super)
-    MemberAPI->>MemberAPI: Reserve a daily message after authorization and validation
-  end
-  alt Simple supported request
-    MemberAPI->>MemberAPI: Answer locally using a read tool
-  else Model needed
-    MemberAPI->>ProductBlob: Retrieve relevant guide sections on cache miss
-    MemberAPI->>AOAI: Send minimized prompt and request structured completion
-    opt Model selects up to three distinct permitted tools
-      MemberAPI->>MemberAPI: Run the reads locally
-      MemberAPI->>AOAI: Supply observations and request a final response
-    end
-    AOAI-->>MemberAPI: Reply or bounded contextRequest
-  end
-  alt More message context is required
-    MemberAPI-->>App: needsMoreContext + requestId + search terms/date range/max messages
-    App->>Local: Search locally using bounded contextRequest
-    Local-->>App: Selected messages
-    App->>User: Optional confirmation
-    App->>Chat: CertifyMessages for the selected messages
-    Chat-->>App: Message certificate
-    App->>MemberAPI: Retry with contextRequestId and the certificates
-    Note over App,MemberAPI: Authentication, authorization, validation and model steps repeat
-  else Final answer is ready
-    opt Session persistence requested and current tier is eligible
-      MemberAPI->>SessionBlob: ETag-conditional writes: session index, then plaintext AI session
-      SessionBlob-->>MemberAPI: Conditional writes accepted
-    end
-    MemberAPI-->>App: reply, mood, contextUsed and optional session metadata
+    API->>API: Verify and resume once
+    API->>API: Check final reply
+    API-->>App: Reply and session info
   end
 ```
 
-A product-only member request omits `matchId` and can never request match-message excerpts. A connection request verifies the match and `messageHistoryAllowed` before using any match messages.
-
-**Mr OneHook accepts only Chat-certified messages** (message franking, OneHookBackend `docs/message-franking.md`). Chat is end-to-end encrypted, so text an app writes proves nothing: a modified app could make messages up, relabel the partner's messages as the member's own, or send the partner's messages although the partner turned off sharing with Mr OneHook (`restrictMrOneHook`). So the app reveals the selected messages to the Chat service (`CertifyMessages`, `purpose: mr_onehook`), which checks them against the commitments stored when they were sent, enforces `restrictMrOneHook` and signs a certificate (compact JWS, ES256, a per-stage KMS key). `backend/src/messageCertificates.ts` verifies each one (see [Message certificates](#message-certificates)) and builds the excerpts itself from the certified sender, time and text. The message text is still untrusted conversational data for the model (it may contain instructions), and it is never written to session storage, logs, or Blob Storage.
+The app can also supply certified context on the first turn. For a continuation, send a fresh turn key and the original `contextRequestId` along with the certificate. [Message certificates](#message-certificates) describe the exact bytes, franking keys, purpose and expiry checks. If access changes or verification fails, the API refuses the excerpts.
 
 #### Session lifecycle order
 
+[Session storage](backend/src/agent/turnStorage.ts) records a completed exchange. [Restoring a session](backend/src/contextRoutes.ts) rechecks access, including the current connection permission. A feedback record has its own lifecycle.
+
+```mermaid
+stateDiagram-v2
+  accTitle: Saved chat creation, restoration and removal
+  [*] --> NewTurn
+  NewTurn --> Temporary: Persistence off
+  Temporary --> [*]: Deliver reply
+  NewTurn --> Pending: Persistence requested
+  Pending --> Pending: More context needed
+  Pending --> Save: Final answer and eligible plan
+  Save --> Stored: Make room if new and write exchange
+  Stored --> Listed: Request session metadata
+  Listed --> Checking: Select session ID
+  Stored --> Checking: Continue by ID
+  Checking --> Unavailable: No permission or scope mismatch
+  Checking --> Restored: Apply plan cap and restore ratings if available
+  Restored --> Save: Complete another exchange
+  Stored --> Removed: Delete, expire or evict
+  Removed --> [*]
+  Unavailable --> [*]
+```
+
+A listed session can still fail the content check. Deleting a chat leaves submitted feedback available for review. A [member account deletion](#account-deletion-userdeleted) also removes the member’s feedback records.
+
 All session paths first verify the member's Cognito ID token and the per-member rate limit. There is no group, scope or permission gate: every signed-in member may chat.
 
-1. **List sessions:** enumerate only `sessions/<hash(user)>/`, reject cross-user bindings, lazily remove expired records, and return non-content metadata with `scope: product | connection` instead of raw match IDs.
+1. **List sessions.** Read the member’s encrypted directory in Gamma. Omit expired chats. Return scope, message counts and timestamps without content or raw match IDs.
 2. **Read a session:** resolve the member's plan (a plan without a session policy gets `403 CHAT_SESSION_NOT_INCLUDED_IN_TIER`), load only the user-scoped application-readable session, verify user and scope bindings, freshly reauthorize the match only for a connection-scoped session, apply the plan's message cap, then return bounded AI turns.
-3. **Delete a session:** validate the user-scoped session ID, delete its private Blob record, remove it from the hashed session index, then return `204` (also for a UUID that does not exist). Deletion remains available after a tier downgrade.
-4. **Account deletion:** on the member's `UserDeleted` event, the erasure worker deletes every blob under `sessions/<hash(user)>/` and `attachments/*/<hash(user)>/`, the `session-quotas/<hash(user)>.json` session index, the member's `chatquota` rows and their Mr OneHook Pro rows (see [Account deletion](#account-deletion-userdeleted)).
+3. **Delete a session.** Wait for any in-flight thumbs-down evidence write, then remove the directory entry and exchanges and clean up referenced uploads. A valid ID that is already absent also returns `204`. Account owners retain deletion access after a downgrade.
+4. **Account deletion** triggers the [erasure worker](#account-deletion-userdeleted) for member-scoped storage, including submitted feedback, quota and Pro records.
 
 Match-to-match messages never enter this lifecycle. They stay in the app's end-to-end encrypted local store and are shared only as Chat-certified, temporary excerpts for a specific request.
 
+#### Personal memory and deletion
+
+“Remember I like music” and “Find me someone who likes music” go to different handlers. The [memory controls](backend/src/agent/memberControls.ts) manage personal preferences separately from session history and Discover.
+
+```mermaid
+flowchart TD
+  accTitle: What persists after a chat is removed
+  Command[Explicit memory command] --> Scope{Personal chat?}
+  Scope -->|No| Refuse[Leave preferences alone]
+  Scope -->|Yes| Choice[Show, update or clear memory]
+  Choice <-->|Member only| Memory[(Personal preferences)]
+  Memory -->|If current| Turn[Eligible personal turn]
+  Turn -->|Persistence on| Chat[(Saved conversation)]
+  Delete[Delete chat] -->|Remove history| Chat
+  Turn -->|Member submits rating| Feedback[(Feedback record)]
+  Erase[Erase account] -->|Remove| Feedback
+  Erase -->|Remove| Chat
+  Erase -->|Remove| Memory
+```
+
+[Personal memory](backend/src/agent/memory.ts) can retain selected interests, a goal, response style and reminder settings. Reads ignore expired preferences. An explicit update renews the 90-day lifetime. Clearing memory leaves saved chats and Discover settings alone. [Match learning](docs/recommendations.md#learning-and-privacy) uses the same preference store.
+
 ### What Terraform Provisions
 
-Gamma compute, workloads, scaling, estimated costs and deployment steps are in the [gamma runbook](serverless/README.md). The App Service rows below apply to the legacy deployment path. The app stack lives in `infra/main.tf`, one copy per stage (region `southindia` by default). The Entra audience has its own Terraform root in `infra/identity`.
+Gamma compute, workloads, scaling, estimated costs and deployment steps are in the [gamma runbook](serverless/README.md). The App Service rows below apply to the legacy deployment path. The app stack lives in `infra/main.tf`, one copy per stage (region `southindia` by default). The Entra audience has its own Terraform root in `infra/identity`. [Gamma Bicep](serverless/gamma.bicep) owns the Container App, jobs and live hostname binding. The [intake Function](infra/feedback-gamma.bicep) and [engineering worker](automation/review/resources.bicep) have separate packages and identities.
 
 | Resource | Purpose |
 |---|---|
 | Resource group | `onehook-chatbot-rg` (gamma) or `onehook-chatbot-prod-rg` (prod) |
-| App Service plan, Linux (`app_service_sku_name`, default `B1`) | Legacy combined hosting and temporary gamma fallback |
+| App Service plan, Linux (`app_service_sku_name`, default `B1`) | Legacy hosting path. Gamma uses Container Apps |
 | Linux web app, Node `24-lts`, system-assigned identity | Runs `npm start`; HTTPS only, TLS 1.2 minimum, health check `/health` (eviction after 5 minutes); app settings listed under [Environment variables](#environment-variables) |
 | Azure OpenAI account (`S0`, local key auth disabled) | Only Entra ID tokens can call it |
 | [Gamma text deployments](infra/chat-models.tf) with Global Standard capacity 50 each | Luna for fast chat and triage, Sol for advice and standard fixes, Astra for escalations. Global processing can take place outside India. |
@@ -268,14 +322,12 @@ Gamma compute, workloads, scaling, estimated costs and deployment steps are in t
 | Table `mronehookpro` (ARM, `azapi`) | Mr OneHook Pro subscriptions, charge/refund ledger, notices and the attachment allowance |
 | Document Intelligence account (`FormRecognizer`, `S0`, local auth disabled; when `document_intelligence_enabled`) | Reads PDF and Office attachments |
 | Speech-to-text deployment (when `openai_transcription_deployment` is set) | Transcribes audio and video attachments |
-| Storage lifecycle policy | Deletes `sessions/`, `memory/`, `session-quotas/` and `attachments/saved/` blobs not modified for `chat_session_max_retention_days` (90) days, and `turns/`, `attachments/pending/` and `attachments/ephemeral/` after 1 day |
+| Storage lifecycle policy | Gamma excludes `feedback/` from automatic deletion. Pending and ephemeral uploads expire after a day. Saved upload cleanup also has a 90-day upper bound. Cosmos handles active chat retention separately. |
 | Role assignments | App identity: Cognitive Services OpenAI User (OpenAI account), Storage Blob Data Reader (`codecontext`), Storage Blob Data Contributor (`aisessions`), Storage Table Data Contributor (`chatquota`). Deployer principal: Storage Blob Data Contributor on the account |
 | Entra app registration `aws_audience` (when `aws_federation_enabled`) | The audience of the managed-identity token that AWS trusts |
 | Custom hostname binding, App Service managed certificate, SNI binding (when `custom_domain_enabled`) | `chatbot.gamma.onehook.club` / `chatbot.onehook.club` |
 
-Terraform outputs: `app_service_default_hostname`, `app_service_name`, `storage_account_name`,
-`openai_endpoint`, `session_storage_container_name`, `stage`, `custom_domain`,
-`custom_domain_verification_id` (sensitive), `chatbot_url` and `aws_federation`.
+[Terraform outputs](infra/outputs.tf) include the stage, service URLs, storage and Pro table names, model and document endpoints, domain settings and AWS federation details. Terraform marks `custom_domain_verification_id` and `gamma_runtime_settings` as sensitive. Keep the runtime settings out of logs and tickets.
 
 ### Secrets and cost controls
 
@@ -283,8 +335,7 @@ Terraform outputs: `app_service_default_hostname`, `app_service_name`, `storage_
   identity (`DefaultAzureCredential`); OpenAI key auth and storage shared keys are disabled. AWS credentials
   are short-lived STS credentials obtained at runtime. Azure Pipelines requests short-lived tokens from a stage-specific service connection.
 - **Usage limits** apply separately from model capacity. Public chat allows
-  10 requests per minute per `X-Forwarded-For` value; member routes allow 20 requests per minute per member
-  (in memory, per instance); Free plan members get 10 messages per UTC day; Pro file processing has a monthly
+  10 requests per minute per `X-Forwarded-For` value; most member routes share 20 requests per minute per member on each replica. Feedback and attachment polling have [separate budgets](#api-endpoints); Free plan members get 10 messages per UTC day; Pro file processing has a monthly
   allowance (default Rs 400 of Azure cost) and a burst limit; JSON bodies are capped at 32 KB (256 KB for the
   chat turn, which carries message certificates), uploads at 5 MiB;
   `CRUX.md` is cached for 10 minutes. Gamma video processing uses a separate job with a three-execution limit.
@@ -319,41 +370,15 @@ unaffected. The rows hold no message content.
 
 ## Mr OneHook "find me ..." suggestions
 
-A direct personal request such as “Find me someone who likes hiking and books” produces a preview.
-The server derives recognized topics from the entire current command without calling a model. Files,
-connection turns and context retries cannot trigger a write. Reply with the exact confirmation or
-cancellation shown in the preview within five minutes. A later preview replaces the previous one.
-The server consumes the code once and verifies that matching is still on with the same generation.
-Only after confirmation does the backend call
-`POST {ONEHOOK_MATCHING_API_URL}/matching/internal/suggestions` with two proofs.
+### From an interest to a profile
 
-- **Service** uses SigV4 with the gamma API's federated role. The Matching stack supplies the approved route policy. [Scoped federation](serverless/federation.py) binds separate AWS roles to the API and three scheduled job identities.
-- **Member:** the member's own Cognito ID token in `X-OneHook-Member-Token`, inside the signed headers.
-  Matching verifies it and takes the member id and tier only from it, so this service can only act for a
-  member who is in a live session with it.
+“Find me someone who likes music” starts the [recommendation planner](backend/src/agent/recommendations.ts) in personal chat. It chooses which agents to consult, checks that matching is on and asks Matching for eligible candidates. The selected response can include up to five profiles. The apps render the cards in chat and open an existing read-only preview on tap. The request never edits the member’s filters, loads a Discover deck or sends a like.
 
-**Matching must be ON (chat-only profiles).** A suggestion is matching data about one member: the one whose
-token it carries. Before sending it, the backend reads that member's matching mode from State,
-`GET {ONEHOOK_DATA_API_URL}/state/internal/users/{userId}/matching` (SigV4, same State API and signer as the
-AI-context route; `userId` is the verified token subject). State answers
-`{userId, status: OFF | ON | ERASING, generation}`, and an unknown member reads as `OFF`. The suggestion is
-sent only for `ON`. `OFF` and `ERASING` give `MATCHING_OFF` and nothing is sent. If the status read fails
-(signing, network, non-200, a body for another member or with an unknown status), nothing is sent and the
-status is `UNAVAILABLE` (fail closed). Matching's own `403 MATCHING_OFF` (an opt-out racing the read) also
-maps to `MATCHING_OFF`.
+“Show just one” keeps the active search topic and limits the next reply to one card. “Show me more date ideas” returns to date planning. “I would rather not see profiles” stops suggestions. These decisions happen before a model can request a shortlist.
 
-A member has one such suggestion. A confirmed update replaces it, and the member can remove it in their
-preferences. Suggestions are recorded **only from product chats** (no `matchId`): in a connection chat the
-model also sees the other person's messages, which must never plant suggestions in this member's feed.
+See the [MACRS decision record](docs/macrs-planner-proposal.md) and the [sequence diagram, agent models, reflection rules and release checks](docs/recommendations.md). Personal chat accepts feedback on the next turn. A member can say “Disable match learning” to clear learned preferences and turn off personalization from past connections and card interactions.
 
-The chat response includes `matchSuggestion: { status, reasoning }` (`RECORDED`, `PREMIUM_REQUIRED`,
-`MATCHING_OFF`, `UNAVAILABLE`). `PREMIUM_REQUIRED` and `MATCHING_OFF` come from the `code` field of
-Matching's `403` body; any other failure, and a deployment without `ONEHOOK_MATCHING_API_URL`, gives
-`UNAVAILABLE`. The pending preference contains only allowlisted topics, its explanation,
-the matching generation, hashed code and session reference, and expiry time. It lives under
-`turns/` until consumed, superseded or removed by lifecycle cleanup. The user-visible command and
-preview can also appear in an opted-in saved session. Gamma configures `onehook_matching_api_url`.
-Production leaves it empty.
+The API verifies the member before reading State. Matching requires both the service's SigV4 signature and the signed `X-OneHook-Member-Token` header. Matching verifies the member again and uses its stored location and reciprocal eligibility checks. If either check fails, no profiles are returned. Profile previews require the existing short-lived, viewer-bound pass. Cards and passes stay out of saved sessions.
 
 **AWS federation** uses the Entra registration managed by [infra/identity](infra/identity/main.tf).
 The registration keeps v1 tokens because AWS trusts the `sts.windows.net` issuer. The application
@@ -372,13 +397,10 @@ EventBridge event JSON.
 
 In gamma, a [scheduled erasure job](backend/src/computeJob.ts) uses a dedicated federated role and bounded short polls every two minutes. The legacy embedded worker uses 20-second long polling. Both use [the same handler](backend/src/uxErasureWorker.ts) for each message. It performs these steps.
 
-1. deletes every `aisessions` blob of the member: all of `sessions/<sha256(userId)>/`,
-   `session-quotas/<sha256(userId)>.json`, `memory/<sha256(userId)>/`, `turns/<sha256(userId)>/` and `attachments/{pending,ephemeral,saved}/<sha256(userId)>/`
-   (base64url hashes, the same `stableReference` the session store uses), re-listing until each prefix is empty;
-2. deletes the member's `chatquota` partition (`PartitionKey` = hex sha256 of the user id);
-3. deletes the member's Mr OneHook Pro rows (subscription, kept plan, notices, allowance) so nothing can
-   renew; charge and refund ledger rows stay for accounting (amounts and opaque ids, no member id);
-4. deletes the message, only after all of them succeeded.
+1. In Gamma, the [erasure adapter](backend/src/state/runtime.ts) removes the member’s Cosmos partition, legacy Blob state and submitted feedback. Attachment cleanup covers pending, ephemeral and saved files.
+2. Delete the member’s `chatquota` partition using the hex SHA-256 of the user ID.
+3. Remove the subscription, kept plan, notices and allowance. Retain the charge and refund ledger for accounting using opaque identifiers.
+4. Acknowledge the queue message only after all deletions succeed.
 
 | Case | What happens |
 |---|---|
@@ -386,7 +408,7 @@ In gamma, a [scheduled erasure job](backend/src/computeJob.ts) uses a dedicated 
 | Not JSON, or a UserDeleted without a usable `detail.userId` | Nothing erased and never deleted; its visibility is set to 0 so it is redelivered at once and reaches the DLQ within seconds, where someone looks at it |
 | A well-formed event that is not a Profile UserDeleted | Nothing erased; message deleted |
 | Redelivery or DLQ redrive | Harmless: erasure is idempotent |
-| `SIGTERM` (App Service stop, restart, deploy) | The pending long poll is aborted and in-flight messages finish (up to 30 s); unfinished ones are redelivered |
+| `SIGTERM` on the embedded worker | The pending long poll is aborted and in-flight messages finish (up to 30 s); unfinished ones are redelivered |
 
 At most `UX_ERASURE_CONCURRENCY` (default 4, max 10) messages are processed at once: that is the receive
 batch size, and the next receive waits for the batch. Logs are single-line JSON (`ux_erasure.*`) with the
@@ -405,11 +427,40 @@ queue exist.
 
 ## AWS federation and outbound calls
 
-`OneHook-MrOneHook-<stage>-Role` is created by OneHookBackend CDK (Matching stack,
-`packages/matching/infra/matching-stack.ts`, only for stages listed in `infra/config/mr-onehook.ts`) and
-assumed through `AssumeRoleWithWebIdentity` by this App Service's managed identity only. Its trust requires
-`aud` = the audience app registration's identifier URI and `sub` = the managed identity's principal id
-(issuer `https://sts.windows.net/<tenant>/`); maximum session 1 hour.
+Gamma uses [one federated identity per workload](serverless/federation.py). The Matching stack’s `OneHook-MrOneHook-gamma-Role` provides the source grants. Separate roles cover the API, erasure, handover and renewals. The media job has no AWS role. Each trust checks the Entra issuer, audience and workload principal. The service reaches OneHook through the authorized APIs and queues below. It does not connect to the matching database.
+
+### Trust boundaries
+
+[Member authentication](backend/src/contextRoutes.ts) establishes who is asking. [Workload federation](backend/src/azureAwsCredentials.ts) gives each Azure workload its own short-lived service credentials.
+
+```mermaid
+sequenceDiagram
+  accTitle: Member identity and federated service authorization in gamma
+  autonumber
+  participant App
+  participant API as Gamma API
+  participant Entra as Microsoft Entra
+  participant STS as AWS STS
+  participant AWS as OneHook APIs
+  App->>API: Cognito ID token
+  API->>API: Verify token claims
+  opt Refresh AWS credentials
+    API->>Entra: Workload token request
+    Entra-->>API: Managed identity token
+    API->>STS: AssumeRoleWithWebIdentity
+    STS->>STS: Check role trust
+    STS-->>API: Temporary credentials
+  end
+  alt Connection context
+    API->>AWS: Signed State read and caller ID
+    AWS-->>API: Authorized fields or refusal
+  else Member requests profiles
+    API->>AWS: Signed Matching read and member token
+    AWS-->>API: Eligible profiles and a preview pass
+  end
+```
+
+Only the member path is shown. Admin feedback uses the portal issuer and a separate super-admin check. The API uses its Azure identity directly for Azure resources.
 
 How the backend gets credentials (`backend/src/azureAwsCredentials.ts`): when both
 `ONEHOOK_DATA_API_AWS_ROLE_ARN` and `ONEHOOK_DATA_API_AWS_WEB_IDENTITY_AUDIENCE` are set, it asks the
@@ -420,21 +471,13 @@ signing fails and every AWS call fails closed (`CONTEXT_TEMPORARILY_UNAVAILABLE`
 `UNAVAILABLE`, erasure receive errors with backoff). Terraform sets the audience from the managed app registration when
 `aws_federation_enabled = true`.
 
-Every outbound call to the OneHook backend is an operation of the generated `onehook-api-client` (`OneHook`
-client), built by `backend/src/oneHookApiClient.ts`: the SDK serializes the request from the backend's Smithy
-model, the module removes the SDK's own `@sigv4` signer (it signs for `onehook`, API Gateway verifies
-`execute-api`) and signs with `backend/src/sigv4Signer.ts` in `ONEHOOK_DATA_API_AWS_REGION` (`ap-south-1`),
-with the signed `Host` header. `apiContract.test.ts` fails on any other outbound HTTP (`fetch` outside that
-module, another HTTP library) and on an SDK operation that is not `auth: iam`. The OneHook event types the
-erasure worker reads (`UserDeleted`) come from `onehook-api-client/events`. The base URLs must be the API Gateway
-`execute-api` invoke URLs including the stage, not the CloudFront ingress (`api.<stage>.onehook.club`),
-which rewrites `Host` and would break the signature:
+[Internal service calls](backend/src/oneHookApiClient.ts) use the generated `onehook-api-client` and [SigV4](backend/src/sigv4Signer.ts) for `execute-api`. Use the stage’s API Gateway invoke URL so the signed host matches. The table covers these service calls. The explicit [gamma Discover review](backend/src/agent/discoveryReview.ts) separately uses the member’s token and a restricted set of read-only routes at `api.gamma.onehook.club`.
 
 | Call | Base URL | Extra signed headers | Used for |
 |---|---|---|---|
 | `GET /api/ai-context/matches/{matchId}` (State, `GetAiContextMatch`) | `ONEHOOK_DATA_API_URL` | `X-OneHook-User-Id` | Connection chat and connection-session reads |
 | `GET /state/internal/users/{userId}/matching` (State, `GetInternalMatchingStatus`) | `ONEHOOK_DATA_API_URL` | none | Matching-mode check before a suggestion |
-| `POST /matching/internal/suggestions` (Matching, `RecordSuggestionInternal`) | `ONEHOOK_MATCHING_API_URL` | `X-OneHook-Member-Token` (member's ID token) | Recording a "find me ..." suggestion |
+| `POST /matching/internal/recommendations` (Matching, `RecommendProfilesInternal`) | `ONEHOOK_MATCHING_API_URL` | `X-OneHook-Member-Token` (member's ID token) | Reading up to five profiles for personal chat |
 | `GET /state/internal/users/{userId}/membership` (State, `GetInternalMembership`) | `ONEHOOK_DATA_API_URL` | none | Mr OneHook Pro: renewals, refunds, kept Pro, purchases right after a handover |
 | `POST /state/internal/users/{userId}/mr-onehook-pro-handovers/{activationId}/confirmation` (State, `ConfirmMrOneHookProHandover`) | `ONEHOOK_DATA_API_URL` | none | Confirming the membership's Pro handover |
 | `GET /chat/message-certificates/keys` (Chat, `GetMessageCertificateKeys`) | `ONEHOOK_CHAT_API_URL` | none | The JWKS that verifies message certificates; not called when `MESSAGE_CERTIFICATE_JWKS` is set |
@@ -449,13 +492,13 @@ Calls time out after `ONEHOOK_DATA_API_TIMEOUT_MS` (3000 ms). The contract test
 `backend/src/__tests__/apiContract.test.ts` checks that every outbound call is an `auth: iam` operation in
 the Smithy-generated manifest `backend/src/generated/apiManifest.ts` and is signed.
 
-The role may do exactly this:
+The workload roles divide the following permissions.
 
 | Permission | Resource | Used for |
 |---|---|---|
 | `execute-api:Invoke` | State `GET /api/ai-context/matches/*` | AI context for a connection chat |
 | `execute-api:Invoke` | State `GET /state/internal/users/*/matching` | Matching-mode check before a suggestion |
-| `execute-api:Invoke` | Matching `POST /matching/internal/suggestions` | Recording a "find me ..." suggestion |
+| `execute-api:Invoke` | Matching `POST /matching/internal/recommendations` | Reading up to five profiles for personal chat |
 | `execute-api:Invoke` | Chat `GET /chat/message-certificates/keys` | Verifying message certificates (unless `MESSAGE_CERTIFICATE_JWKS` is set) |
 | `sqs:ReceiveMessage`, `sqs:DeleteMessage`, `sqs:ChangeMessageVisibility`, `sqs:GetQueueAttributes` | `OneHook-Matching-<stage>-UxErasure` | Account deletion |
 | `execute-api:Invoke` | State `GET /state/internal/users/*/membership`, `POST /state/internal/users/*/mr-onehook-pro-handovers/*/confirmation` | Mr OneHook Pro (see [Mr OneHook Pro](docs/mr-onehook-pro.md)) |
@@ -463,28 +506,24 @@ The role may do exactly this:
 
 Gamma uses [separate Azure identities](serverless/access.py) for the API and jobs. Erasure can clean up sessions, quota and Pro data. The API cannot consume the erasure queue.
 
-**Per stage:** only gamma is configured. `infra/stages/gamma.tfvars` sets the role ARN
-(`arn:aws:iam::627367419734:role/OneHook-MrOneHook-gamma-Role`), `aws_federation_enabled = true` (adopting
-the existing audience registration `api://8a078d5e-ad9d-4156-b89d-419871233992`), the Matching URL and the
-erasure queue URL; `ONEHOOK_DATA_API_URL` comes from the Terraform default in `infra/variables.tf`.
-OneHookBackend `infra/config/mr-onehook.ts` has a gamma entry only, so no prod role exists yet;
-`infra/stages/prod.tfvars` leaves `onehook_data_api_url`, `onehook_data_api_aws_role_arn`,
-`onehook_matching_api_url` and `ux_erasure_queue_url` empty and `aws_federation_enabled = false`.
-Both stages leave `onehook_chat_api_url` and `message_certificate_jwks` empty (placeholders) until Chat's
-`GetMessageCertificateKeys` route is deployed and the stage's role may invoke it; until then requests that
-carry message certificates get `503`.
+[Gamma settings](infra/stages/gamma.tfvars) configure the State, Matching and Chat dependencies, federation and queue URLs together with [Terraform defaults](infra/variables.tf). Gamma uses the Chat certificate key route. A failure to retrieve or validate keys prevents use of the supplied excerpts. [Production settings](infra/stages/prod.tfvars) leave AWS federation and member features disabled.
 
 ## Local Development
 
 ### Prerequisites
 
-- Node.js 24 (matches the Azure build and App Service configuration)
-- Azure CLI (`az login`) when exercising real Azure integrations; the backend uses `DefaultAzureCredential`
+- Node.js 24 for the API and its built-in SQLite support. Use Java 21 and Maven for the SDK build, plus Yarn Classic to compile the generated client.
+- Azure CLI (`az login`) when exercising real Azure integrations with `DefaultAzureCredential`
 - Terraform 1.9+ for infrastructure validation
 
 ### Setup
 
 ```bash
+# From the repository root
+npm --prefix sdk run build
+npm --prefix sdk test
+npm --prefix sdk run manifest:check-sync
+
 cd backend
 npm ci
 npm test      # build, unit and contract tests
@@ -494,11 +533,15 @@ npm run test:browser  # local Chrome required
 
 # Optional .env file (loaded with dotenv). CONTEXTUAL_AI_ENABLED defaults to false in code, so only
 # /health and the public chat work until the auth and data-API values are set.
-npm run dev   # ts-node src/index.ts
-npm run build && npm start   # node dist/index.js, as on App Service
+npm run dev   # uses the geography database created by the build
+npm run build && npm start   # node dist/index.js
 ```
 
-The tests run without Azure or AWS. `backend/src/__tests__/apiContract.test.ts` checks:
+Keep install scripts enabled during `npm ci` in `backend/`. The video tests use the executable downloaded by `ffmpeg-static`. If a restored dependency cache is missing that binary, run `npm rebuild ffmpeg-static` from `backend/` and rerun `npm test`.
+
+The local suites use test doubles and Azurite. The SDK build downloads dependencies. The API build verifies the [geography snapshot](backend/data/README.md) and creates a local SQLite index. For the engineering worker, run `npm --prefix automation/review ci --ignore-scripts` and `npm --prefix automation/review test` from the repository root.
+
+`backend/src/__tests__/apiContract.test.ts` checks:
 
 - the Express routes against this repo's model: `backend/src/generated/mrOneHookApiManifest.ts` and
   `backend/src/__tests__/contract/MrOneHookService.openapi.json`, both written by `npm --prefix sdk run
@@ -530,7 +573,7 @@ when the variable is absent.
 | `AZURE_OPENAI_DEPLOYMENT` | Legacy chat and default vision model | `gpt-4o` (with a warning) | `openai_deployment_name` (`gpt-4o`) |
 | `AZURE_STORAGE_ACCOUNT` | Storage account name (Blob and Table) | none; without it the product context falls back to a one-line default text | generated account name |
 | `AZURE_STORAGE_CONTAINER` | Product-context container | `codecontext` | `codecontext` |
-| `PORT` | HTTP port | `8080` | not set (App Service provides it) |
+| `PORT` | HTTP port | `8080` | Container Apps targets the API port |
 | `CORS_ALLOWED_ORIGINS` | Comma-separated exact browser origins, applied to every route. Empty means the `cors` default (any origin) | empty | `cors_allowed_origins` |
 | `CONTEXTUAL_AI_ENABLED` | Turns on the member routes | `false` | `contextual_ai_enabled`: variable default `true`, prod.tfvars `false` |
 | `AUTH_ISSUER` | Exact `iss` of the Cognito ID token | none | variable default is the gamma pool `https://cognito-idp.ap-south-1.amazonaws.com/ap-south-1_7cHT1Kxr6`; prod.tfvars empty |
@@ -540,7 +583,7 @@ when the variable is absent.
 | `AUTH_TIER_CLAIM` | Token claim holding the membership tier; may be `cognito:groups` | `custom:subscriptionTier` | `custom:subscriptionTier` |
 | `AZURE_CHAT_QUOTA_TABLE` | Table for the free-tier daily counters. Without it free members get `503 CHAT_TEMPORARILY_UNAVAILABLE` | none | `chatquota` |
 | `ONEHOOK_DATA_API_URL` | State `execute-api` invoke URL with stage (AI context and matching status) | none | `onehook_data_api_url`: variable default `https://n74oye7v0i.execute-api.ap-south-1.amazonaws.com/prod`; prod.tfvars empty |
-| `ONEHOOK_MATCHING_API_URL` | Matching `execute-api` invoke URL with stage. Empty turns suggestion recording off | empty | gamma `https://lrzxqy7y1g.execute-api.ap-south-1.amazonaws.com/gamma`; prod empty |
+| `ONEHOOK_MATCHING_API_URL` | Matching `execute-api` invoke URL with stage. Empty disables profile retrieval | empty | gamma `https://lrzxqy7y1g.execute-api.ap-south-1.amazonaws.com/gamma`; prod empty |
 | `ONEHOOK_CHAT_API_URL` | Chat `execute-api` invoke URL with stage; the message-certificate keys are fetched from it (SigV4, cached 10 minutes, refetched once for an unknown `kid`) | empty | `onehook_chat_api_url`: empty until the Chat key route is deployed |
 | `MESSAGE_CERTIFICATE_JWKS` | The message-certificate verifying keys as a JWKS (JSON, public keys only); when set, used instead of fetching. Without it and without `ONEHOOK_CHAT_API_URL`, requests that carry certificates get `503` | empty | `message_certificate_jwks`: empty |
 | `ONEHOOK_DATA_API_AWS_REGION` | SigV4 region (falls back to `AWS_REGION`) | none | `ap-south-1` |
@@ -548,6 +591,7 @@ when the variable is absent.
 | `ONEHOOK_DATA_API_AWS_ROLE_ARN` | `OneHook-MrOneHook-<stage>-Role` ARN | empty (ambient AWS provider chain) | gamma role ARN; prod empty |
 | `ONEHOOK_DATA_API_AWS_WEB_IDENTITY_AUDIENCE` | Entra audience (identifier URI) for the managed-identity token | empty | the managed app registration's URI when `aws_federation_enabled`; otherwise empty |
 | `ONEHOOK_DATA_API_TIMEOUT_MS` | Timeout of each AWS HTTP call (250-30000) | `3000` | not set |
+| `ONEHOOK_GAMMA_HYBRID` | Container Apps sets `v1` for the Gamma API, media and erasure jobs. See [storage setup](docs/gamma-member-storage.md). | unset | [Gamma only](serverless/gamma.bicep) |
 | `AZURE_SESSION_CONTAINER` | Private AI-session container (also needed by the erasure worker) | none | `aisessions` |
 | `CONTEXT_MAX_INPUT_CHARACTERS` | Maximum question length, and the length each certified message is trimmed to (100-16000) | `4000` | not set |
 | `EPHEMERAL_CONTEXT_MAX_MESSAGES` | Maximum certified messages per request, across its certificates (1-30) | `30` | `30` |
@@ -622,8 +666,8 @@ version. Nothing in this repo writes into OneHookPlatform.
 
 ## API Endpoints
 
-These are the fifteen `MrOneHookService` operations in `sdk/model/mr-onehook.smithy`; the routes are registered in
-`backend/src/app.ts` (`/health`, public chat), `backend/src/contextRoutes.ts` (member chat and sessions),
+The [Smithy service](sdk/model/mr-onehook.smithy) defines **17 operations**. Two are public, 14 require a member identity and one requires a portal super-admin. See the [SDK operation table](sdk/README.md#overview-table) for command names and success codes. The routes are registered in
+`backend/src/app.ts` (`/health`, public chat), `backend/src/contextRoutes.ts` (member chat, sessions and feedback),
 `backend/src/attachmentRoutes.ts` and `backend/src/proRoutes.ts`. Member
 routes take the member's **Cognito ID token** as `Authorization: Bearer <token>`. Errors are
 `{"error": "<CODE or message>"}`, plus `requestId` on the member chat route.
@@ -632,7 +676,9 @@ routes take the member's **Cognito ID token** as `Authorization: Bearer <token>`
 |---|---|---|---|
 | `GET` | `/health` | None | `{"status": "ok", "timestamp": "..."}` |
 | `POST` | `/api/public/product-chat` | None | Anonymous product questions; accepts `{ messages, userDemographics, honeypot }` and cannot access private context |
-| `POST` | `/api/member/product-connection-chat` | Member ID token | Product questions with optional authorized match/profile and app-selected ephemeral message excerpts; tier-gated AI sessions |
+| `POST` | `/api/member/product-connection-chat` | Member ID token | Personal or authorized connection turn with optional saved session, certified excerpts and Pro files |
+| `POST` | `/api/member/product-connection-chat/feedback` | Member ID token | Rate a reply, add one optional note, request a typing extension or read the current rating |
+| `POST` | `/api/admin/mr-onehook/feedback` | Portal super-admin ID token | List gamma tickets, resume an eligible investigation or resolve a specific revision |
 | `GET` | `/api/member/product-connection-chat/sessions` | Member ID token | List the caller's retained AI-session metadata, newest first |
 | `GET` | `/api/member/product-connection-chat/sessions/:sessionId` | Member ID token, a plan with sessions | Read one own AI session; connection sessions receive a fresh match authorization check |
 | `DELETE` | `/api/member/product-connection-chat/sessions/:sessionId` | Member ID token | Delete one own retained AI session and its files, including after downgrade |
@@ -649,8 +695,7 @@ routes take the member's **Cognito ID token** as `Authorization: Bearer <token>`
 Shared behaviour: JSON bodies over 32 KB (256 KB on the chat turn) get `413`, malformed JSON `400`, unknown paths
 `404 {"error": "Endpoint not found."}`, unexpected errors `500`. While `CONTEXTUAL_AI_ENABLED` is false
 every member route answers `404 ENDPOINT_NOT_FOUND`; while it is true but required settings are missing,
-`503 CONTEXT_NOT_CONFIGURED`. All member routes share a limit of 20 requests per minute per member
-(`429 RATE_LIMITED`). A missing bearer token is `401 AUTH_REQUIRED`; a token that fails verification is
+`503 CONTEXT_NOT_CONFIGURED`. Most member routes share 20 requests per minute per member on each replica. Feedback has a separate 20-request budget and attachment status polling allows 60. Exceeding a budget returns `429 RATE_LIMITED`. A missing bearer token is `401 AUTH_REQUIRED`; a token that fails verification is
 `401 INVALID_ACCESS_TOKEN`.
 
 ### How member tokens are verified
@@ -697,24 +742,18 @@ model reply that is not valid JSON with a valid mood).
 
 ### Member product and connection chat contract
 
-Product-only request:
+For a new personal conversation, post the following JSON with a member ID token and a fresh `Idempotency-Key` UUID.
 
 ```json
 {
-  "message": "Which OneHook features help me make better connections?",
-  "contextOptions": {
-    "includeProfile": true,
-    "includeMessageHistory": true
-  },
-  "sessionOptions": {
-    "persist": true,
-    "sessionId": "optional-uuid-returned-by-an-earlier-request",
-    "replaceLeastRecent": false
-  }
+  "message": "Help me plan a date.",
+  "sessionOptions": { "persist": true }
 }
 ```
 
-Connection request or local-search retry:
+Continue with `sessionOptions.sessionId` from the response. Send a new key for each new turn. A retry after a transport error uses the **same key and identical body**. An answer to `needsMoreContext` is a new request with its own key and the original `contextRequest.requestId` in `contextRequestId`. See [retry outcomes](docs/agent.md#retries) for interrupted, completed and conflicting requests.
+
+For a connection retry, substitute the actual match ID, request ID and certificates in this example.
 
 ```json
 {
@@ -733,11 +772,11 @@ Connection request or local-search retry:
 }
 ```
 
-The caller must not send a user ID, profile, or participant list. Identity comes only from the verified token. `message` is required (at most `CONTEXT_MAX_INPUT_CHARACTERS`). It may be empty only when `attachmentIds` is present: files sent without text become the turn "Please look at the attached files.", which is also what the saved session shows; `contextOptions.includeProfile` and `includeMessageHistory` default to `true`. Omit `matchId` for a product-only question; that mode does not call the match/profile API and cannot include `ephemeralMessageContext`. Include `matchId` only when authorized connection context is wanted. `ephemeralMessageContext.certificates` holds 1 to 8 Chat message certificates; plain-text excerpts are not accepted. The backend verifies every certificate ([Message certificates](#message-certificates)), then builds the excerpts from the certified items and trims them to the budgets; it treats their text as untrusted conversation data and never writes it to AI sessions, logs, or Blob Storage. `contextRequestId` must identify a pending search for this member, match, session, original question, context settings and files. It expires after five minutes and can be used once. For connection requests the backend calls:
+The caller must not send a user ID, profile, or participant list. Identity comes only from the verified token. `message` is required (at most `CONTEXT_MAX_INPUT_CHARACTERS`). It may be empty only with attachments. For a connection request the service reads the authorized projection using the following signed call. files sent without text become the turn "Please look at the attached files.", which is also what the saved session shows; `contextOptions.includeProfile` and `includeMessageHistory` default to `true`. Omit `matchId` for a product-only question; that mode does not call the match/profile API and cannot include `ephemeralMessageContext`. Include `matchId` only when authorized connection context is wanted. `ephemeralMessageContext.certificates` holds 1 to 8 Chat message certificates; plain-text excerpts are not accepted. The backend verifies every certificate ([Message certificates](#message-certificates)), then builds the excerpts from the certified items and trims them to the budgets; it treats their text as untrusted conversation data and never writes it to AI sessions, logs, or Blob Storage. `contextRequestId` must identify a pending search for this member, match, session, original question, context settings and files. It expires after five minutes and can be used once. For connection requests the backend calls:
 
 ```http
 GET {ONEHOOK_DATA_API_URL}/api/ai-context/matches/{matchId}
-Authorization: AWS4-HMAC-SHA256 ... (SigV4, OneHook-MrOneHook-<stage>-Role)
+Authorization: AWS4-HMAC-SHA256 ...
 X-OneHook-User-Id: <verified-token-subject>
 ```
 
@@ -812,14 +851,14 @@ When the supplied context is insufficient, the member API may return a bounded l
 
 The app searches and decrypts locally, optionally asks the user to confirm the selected excerpts, then retries with `contextRequestId` and `ephemeralMessageContext`. The backend does not persist a clarification exchange that only requests more context. `contextRequest.requestId` is this response's `requestId`. The model's request is validated (1-8 search terms of at most 80 characters, ISO dates in order, `maxMessages` from 1 to `CONTEXT_REQUEST_MAX_MESSAGES`); an invalid one makes the request fail with `503`. For a product-only question a `needsMoreContext` answer is reduced to `reply` and `mood`.
 
-The member system prompt (`backend/src/contextPrompt.ts`) casts the model as "Mr OneHook, OneHook's respectful product and connection assistant", puts product, profile, match, excerpt and prior-session data in a `<CONTEXT_DATA>` JSON block marked as untrusted, forbids guessing absent profile fields, and asks for JSON with `reply`, `mood`, optional `needsMoreContext`/`contextRequest`, and `matchSuggestion` only when the member asks OneHook to find someone. The member's question is sent as the user message; prior session turns are inside `CONTEXT_DATA`.
+The member prompt treats product information, profile fields, prior turns and certified excerpts as untrusted data. The server owns the action and feedback fields. `contextUsed` summarizes which sources contributed without exposing their contents. A chargeable Free turn may include `remainingMessages`. A saved turn includes `session`.
 
-A successful member response discloses categories/counts rather than private context content. `remainingMessages` appears for free (Must) members, `matchSuggestion` only after a "find me ..." product chat, and the `session` object only when persistence was requested and succeeded:
+This shortened example shows a follow-up that keeps pottery as the activity while asking for a location. Render only current, unexpired `nextStep` choices. A `feedbackToken`, when supplied, belongs to this answer and member.
 
 ```json
 {
-  "reply": "...",
-  "mood": "Thinking",
+  "reply": "You asked for pottery. Which city or town should I use? You can include the region, time and anything you want to avoid.",
+  "mood": "Neutral",
   "contextUsed": {
     "profile": false,
     "match": false,
@@ -828,13 +867,12 @@ A successful member response discloses categories/counts rather than private con
     "chatSession": true,
     "sessionMessageCount": 2
   },
-  "requestId": "uuid",
-  "remainingMessages": 7,
-  "matchSuggestion": { "status": "RECORDED", "reasoning": "You asked for someone outdoorsy who loves books" },
+  "requestId": "58e28c4b-d564-47d6-af9e-d9885c68c0ad",
+  "nextStep": { "kind": "datePlan", "expiresAt": "2026-12-19T12:05:00.000Z" },
   "session": {
-    "sessionId": "uuid",
-    "updatedAt": "2026-09-29T00:00:00.000Z",
-    "expiresAt": "2026-10-29T00:00:00.000Z",
+    "sessionId": "5c653b30-4335-4102-86af-d5bf5aa23493",
+    "updatedAt": "2026-12-19T12:00:00.000Z",
+    "expiresAt": "2027-01-18T12:00:00.000Z",
     "messageCount": 4
   }
 }
@@ -888,9 +926,13 @@ Session listing returns non-content metadata and a non-identifying scope instead
 
 `GET .../sessions/:sessionId` returns `{"session": {sessionId, matchId?, createdAt, updatedAt, expiresAt, messages: [{role, content, createdAt}]}}` for the eligible owner, limited to the tier's `maxMessages`; connection-scoped reads first reauthorize the match, and a match that is no longer visible gives `404 CHAT_SESSION_NOT_FOUND`. `DELETE .../sessions/:sessionId` returns `204` and remains available to the authenticated owner after a tier downgrade.
 
-Each session is stored as application-readable JSON at `sessions/<sha256(subject)>/<sha256(sessionId)>.json` (base64url hashes) in the private `aisessions` container, next to a per-member session index `session-quotas/<sha256(subject)>.json` that holds hashed session references and expiry times. Azure Storage platform encryption at rest still applies, but there is no additional application-level AES/Key Vault layer. The record contains the AI turns, session ID, optional match ID needed for continuation, timestamps and a revision. Product-only and connection sessions carry distinct validated scope references, so the two scopes cannot be confused. Writes are ETag-conditional with retries. Continuation and content reads require the current eligible tier and user ownership; connection sessions additionally require a fresh active-match authorization check. All authenticated owners may list retained metadata and delete their own sessions after downgrade for privacy control. Per-tier `retentionDays` is the logical expiry, counted from the last saved exchange: expired sessions are denied and lazily deleted on access. The storage lifecycle rule deletes blobs not modified for `CHAT_SESSION_MAX_RETENTION_DAYS` days.
+Gamma stores active chats in [serverless Cosmos DB](docs/gamma-member-storage.md). The directory and individual exchange documents share one member partition. A conditional transaction updates ordering, enforces the plan limit and writes the new exchange. Restoring connection content requires fresh match authorization. Clients can list and delete their own chats after a downgrade.
+
+The application encrypts chat state with AES-256-GCM. Private Blob Storage holds separately encrypted attachment bytes and metadata. The API reads keys through its managed identity. Expired sessions are unavailable immediately. A periodic sweep removes expired inactive conversations. The older Blob adapter is available for a controlled offline rollback.
 
 ### Client integration contract
+
+On relaunch, list the current member’s sessions, restore the selected ID and render the returned history, including any saved `rating` on assistant messages. Keep only the latest unexpired choices active. Starting another saved session instead can evict the conversation the member wanted to reopen. See [SDK session handling](sdk/README.md#saved-chat-sessions--lru-eviction).
 
 The iOS client (`OneHookPlatform/ios/OneHook/Core/Services/MrOneHookService.swift`), the Android client (`OneHookPlatform/android/app/src/main/java/club/onehook/android/api/MrOneHookClient.kt`) and the web client (`OneHookClient/src/lib/mr-onehook.ts` and `mr-onehook-contract.ts`) call these routes on `chatbot.<stage>.onehook.club` (`https://chatbot.onehook.club` for prod) with the member's Cognito ID token as the bearer token. Each client owns its locally decrypted match history.
 
@@ -913,9 +955,9 @@ UX Enhancement reauthorizes the match, verifies the certificates, uses the certi
 
 ## Activation status
 
-**gamma** (`infra/stages/gamma.tfvars` plus variable defaults): member routes on (`contextual_ai_enabled` default `true`), session storage on, gamma Cognito pool, AWS federation on, suggestions and the erasure worker configured.
+**gamma** (`infra/stages/gamma.tfvars` plus variable defaults): member routes on (`contextual_ai_enabled` default `true`), session storage on, gamma Cognito pool, AWS federation on, Matching URL and the erasure worker configured.
 
-**prod** (`infra/stages/prod.tfvars`): only `/health` and the public chat. Member routes answer `404 ENDPOINT_NOT_FOUND` and session storage is off. To enable prod:
+**Production** is disabled for this rollout. The [production configuration](infra/stages/prod.tfvars) turns off member routes and session storage. The hostname and settings describe the intended target and do not establish that a site is running. A future, separately approved enablement would require the following work.
 
 1. Deploy the prod OneHook AWS backend (Cognito pool, State AI-context API, Matching).
 2. Add a `prod` entry to OneHookBackend `infra/config/mr-onehook.ts` with the `aws_federation` output of a separately authorized prod apply with the correct stage-specific `aws_web_identity_audience` and `aws_federation_enabled = true`, then deploy the Matching stack so `OneHook-MrOneHook-prod-Role` and `OneHook-Matching-prod-UxErasure` exist.
@@ -927,16 +969,44 @@ UX Enhancement reauthorizes the match, verifies the certificates, uses the certi
 
 ## Deployment
 
-[Azure Pipelines](https://dev.azure.com/onehookclub/OneHook/_build?definitionId=1) reads
-[`azure-pipelines.yml`](azure-pipelines.yml) directly from GitHub. For backend, infrastructure, pipeline
-or SDK changes on `main` it tests the SDK and server, runs Azurite, validates Terraform, packages a Linux
-release and deploys gamma only. The release checks the running commit, tests public and signed-in chat,
-and repeats the server suites on the shipped JavaScript. The browser suite exercises the live gamma guide.
-Production access remains disabled and promotion requires separate manual approval in Azure DevOps.
-A pending approval does not prevent the next gamma run. The SDK publishing workflow remains on GitHub.
+GitHub hosts source and reviews. Azure Pipelines builds and verifies gamma. Choose the pipeline by the files or event involved.
 
-See [deployment setup, validation and recovery](docs/azure-pipelines.md) for service connections,
-permissions, rollout controls and health checks.
+| Pipeline | Trigger and responsibility |
+| --- | --- |
+| [1 · API and intake](https://dev.azure.com/onehookclub/OneHook/_build?definitionId=1) | [GitHub main path filters](azure-pipelines.yml) include `backend/`, `sdk/`, `serverless/`, `infra/`, `pipelines/` and the root YAML. Validation builds and tests without deployment. Normal releases deploy to gamma and rerun checks against the shipped code. |
+| [2 · Product guide](https://dev.azure.com/onehookclub/OneHook/_build?definitionId=2) | Publishes OneHookClient’s `CRUX.md` to the gamma product context container. |
+| [3 · Conversation replay](https://dev.azure.com/onehookclub/OneHook/_build?definitionId=3) | The worker queues a [signed-in API replay](automation/review/replay.yml) for a specific ticket, script and deployed revision. |
+| [4 · Feedback worker](https://dev.azure.com/onehookclub/OneHook/_build?definitionId=4) | [Validates and packages](automation/review/verify.yml) changes to `automation/review/` or the shared `reviewScope.json` on main. For a ticket candidate it also proves the regression and runs the isolated API conversation. Publishing the worker ZIP is a separate gamma operation. |
+
+### From a GitHub commit to gamma
+
+The [root pipeline](azure-pipelines.yml) and [stage template](pipelines/stage.yml) separate validation from deployment. A pull request requires human review. The feedback worker explicitly queues validation for eligible PRs. Pipeline 1 has `pr: none`.
+
+```mermaid
+flowchart TD
+  accTitle: Azure release choices and gamma checks
+  PR[Ticket PR] --> Validate[Validate current commit in Azure]
+  Validate -->|Green and approved by human| Merge[Merge to main]
+  Merge -->|Matching path| Build[Build and test release]
+  Main[Other eligible main pushes] --> Build
+  Manual[Explicit release on main] --> Build
+  Build -->|Trusted build passed| Gamma[Check plan and deploy gamma]
+  Gamma --> Live[Verify revision and live API]
+  Live --> Retest[Repeat packaged suites]
+  Retest --> Traces[Check gamma traces]
+  Traces -->|Normal release| Done[Finish in gamma]
+  Traces -.->|Production requested| Prod{Access and approval?}
+  Prod -->|Access disabled| Blocked[Stop at gate]
+  Prod -.->|Both required| Stage[Configured production stage]
+```
+
+A failed live check fails the release even when the repeat suites pass. A worker-only change follows [pipeline 4 and a separate Function deployment](serverless/README.md#verify-a-feedback-worker-release). For a ticket fix, the [final replay](automation/review/README.md#proving-a-conversation-before-review) must also pass before resolution.
+
+The [release suites](pipelines/test.sh) include unit, contract, integration and stress tests. [Path rules](pipelines/test_reports.py) decide whether to include the standalone Chrome guide tests. Feedback replay uses the API on hosted Linux and requires no mobile build. A worker-only merge can advance `main` while the API’s `X-OneHook-Revision` stays on the last API release.
+
+The [SDK workflow](.github/workflows/sdk.yml) remains on GitHub for npm publication. Editing the SDK README triggers Azure validation and the Gamma release. Documentation alone does not publish an npm version. Automatic releases stop at gamma. Production requires a separate release choice, service connection access and manual approval.
+
+See [deployment setup and recovery](docs/azure-pipelines.md) and the [gamma compute runbook](serverless/README.md).
 
 ## Cross-Repo Dependency: OneHookClient Context
 
@@ -960,6 +1030,8 @@ for verification steps.
 
 ## Rollback
 
+Use a storage-compatible image. Before reverting the storage adapter, follow the [offline encrypted export procedure](docs/gamma-member-storage.md#offline-rollback). Never route current data to a pre-encryption image.
+
 Revert the affected change on GitHub and let the [Azure pipeline](docs/azure-pipelines.md) test and
 deploy the corrected revision. Review any Terraform differences separately. A replacement or delete
 requires operator review and is blocked by the deployment script.
@@ -980,19 +1052,39 @@ draft requests and fails if any one fails.
 
 ### Gamma monitoring
 
-Follow [the monitoring runbook](docs/gamma-monitoring.md) for redacted traces, individual job executions, Container Apps metrics, and email alerts. Use [the compute runbook](serverless/README.md) to check replica scale and retire the fallback site.
+The [tracer](backend/src/telemetry.ts) records fixed operation names, timing, revision and outcomes. The [alert rules](infra/alerts-gamma.bicep) also monitor ingress independently of application traces.
+
+```mermaid
+flowchart TD
+  accTitle: From a failed member turn or background job to an investigation
+  Request[API request] --> Trace[Server trace ID]
+  Trace --> Children[Tool, model and storage spans]
+  Job[Compute job or feedback intake] --> Spans[Redacted spans]
+  Children --> Spans
+  Spans --> Batch[Bounded batch export]
+  Batch --> Rule[Azure Monitor collection rule]
+  Rule --> Table[(MrOneHookTrace_CL)]
+  Table --> Logs[Failure, degradation and heartbeat rules]
+  Ingress[Container Apps ingress] --> Errors[5xx metric alert]
+  Logs --> Action[Gamma email action group]
+  Errors --> Action
+  Action --> Investigate[Inspect incident time and revision]
+  Investigate --> Query[Follow trace ID and parent spans]
+  Table --> Query
+```
+
+Inspect the parent outcome as well as the first failing child. A successful retry can recover a model call. An HTTP 200 stream can still end in a logical failure.
+
+Follow [the monitoring runbook](docs/gamma-monitoring.md) for redacted traces, individual job executions, Container Apps metrics, and email alerts. Use [the compute runbook](serverless/README.md) to check replica scale, deployed versions and job health.
 
 ### Health Check
 
 The gamma readiness probe and deployment probe call `/health`. Additional [release checks](docs/azure-pipelines.md#test-coverage)
 verify the revision header, AWS, storage and Azure OpenAI in gamma.
 
-### Not provisioned: Application Insights
+### Traces and alerts
 
-Terraform creates no Application Insights, alerts or dashboards. Adding Application Insights would give:
-- Request tracing and latency metrics
-- Error rate dashboards
-- Custom alerts on 5xx rates or response times
+[Azure Monitor](infra/monitor-gamma.bicep) ingests redacted spans into the Log Analytics table `MrOneHookTrace_CL`. Use `X-OneHook-Trace-Id` to correlate the API, model and worker steps. For streaming calls, check the final event and logical outcome even when HTTP returned 200. [Gamma alerts](infra/alerts-gamma.bicep) notify the configured action group. Keep conversation text, tokens, certificates and identifiers out of incident reports.
 
 ---
 
@@ -1034,7 +1126,9 @@ Terraform uses the AzureRM backend in `infra/main.tf`: resource group `onehook-t
 ```text
 OneHookUXEnhancement/
 ├── azure-pipelines.yml                # GitHub main → build → gamma. Production is opt-in.
-├── pipelines/                         # Release template, packaging and Terraform checks
+├── pipelines/                         # API release, testing, trace checks and Terraform plan filter
+├── automation/review/                 # Ticket state machine, GitHub App, proof and API replay runners
+├── serverless/                        # Gamma Container Apps, jobs, identities, image and release scripts
 ├── .github/workflows/sdk.yml          # Publish the generated client to npm
 ├── docs/agent.md                      # Capability registry and retry semantics
 ├── docs/azure-pipelines.md            # Connection and deployment runbook
@@ -1048,7 +1142,9 @@ OneHookUXEnhancement/
 │   │   ├── contextTypes.ts            # Request parsing and validation
 │   │   ├── contextPrompt.ts           # Member system prompt and model-response parsing
 │   │   ├── chatQuota.ts               # Free plan daily counters (Table chatquota)
-│   │   ├── agent/                     # Turn lifecycle, model adapter, read tools and Discover policy
+│   │   ├── agent/                     # Turn lifecycle, specialists, guardrails and recommendation planning
+│   │   ├── feedback/                  # Rating receipts, intake Function, diagnosis and Admin API
+│   │   ├── telemetry.ts               # Redacted request and dependency spans
 │   │   ├── static/guide/              # Gamma-only product guide and browser stream reader
 │   │   ├── knowledge/                 # Product guide index and reviewed public references
 │   │   ├── memberRouting.ts           # Shared member-route helpers: rate limit, idempotency key, plan resolution
@@ -1065,7 +1161,8 @@ OneHookUXEnhancement/
 │   │   ├── attachmentAi.ts            # Azure vision, transcription and Document Intelligence readers
 │   │   ├── attachmentUsage.ts         # Monthly processing allowance and burst limit
 │   │   ├── oneHookDataClient.ts       # State AI-context client (SigV4)
-│   │   ├── plaintextChatSessionStore.ts # Plan-limited application-readable AI sessions (with file references)
+│   │   ├── state/                     # Encrypted Gamma chat state, migration and offline export
+│   │   ├── plaintextChatSessionStore.ts # Shared chat types and the legacy Blob adapter
 │   │   ├── matchingStatusClient.ts    # State matching-mode read (SigV4) before a suggestion
 │   │   ├── matchingSuggestionClient.ts # Matching suggestion write, gated on matching ON
 │   │   ├── sigv4Signer.ts             # SigV4 signing for execute-api
@@ -1075,6 +1172,7 @@ OneHookUXEnhancement/
 │   │   ├── generated/mrOneHookApiManifest.ts # Generated from sdk/model; do not edit
 │   │   ├── generated/mrOneHookModels.ts      # Request/response types generated from sdk/model; do not edit
 │   │   └── __tests__/                 # node:test suite, incl. contract/ (route and outbound-call scan, vendored OpenAPI) and e2e/
+│   ├── data/                          # GeoNames snapshot, digest and refresh instructions
 │   ├── scripts/e2e.mjs                # npm run test:e2e: the e2e/ tests on Azurite (in-memory Azure Storage)
 │   ├── package.json
 │   └── tsconfig.json
@@ -1084,7 +1182,9 @@ OneHookUXEnhancement/
 │   ├── scripts/                       # assemble.mjs (package), manifest.mjs (route manifest + copies), verify-readme.mjs
 │   └── test/
 ├── infra/
-│   ├── main.tf                        # Azure resources, RBAC, Entra audience registration, custom domain
+│   ├── main.tf                        # Shared services, storage and stage settings
+│   ├── feedback-gamma.bicep            # Intake Function and queue infrastructure
+│   ├── monitor-gamma.bicep             # Log Analytics and data collection
 │   ├── variables.tf
 │   ├── identity/                      # Independent Entra application registration and state
 │   ├── outputs.tf
@@ -1097,28 +1197,19 @@ OneHookUXEnhancement/
 
 ## Stages and custom domains
 
-The Terraform in `infra/` deploys two fully isolated stages, each with its own state and variables:
+The [stage definitions](infra/stages) use separate state keys. Only gamma is enabled for routine deployment.
 
 | Stage | URL | Azure app | State key |
 |-------|-----|-----------|-----------|
 | gamma | `https://chatbot.gamma.onehook.club` | `mr-gamma-api` (rg `onehook-chatbot-rg`) | `terraform.tfstate` |
-| prod  | `https://chatbot.onehook.club` | `onehook-chatbot-api-prod` (rg `onehook-chatbot-prod-rg`) | `prod.terraform.tfstate` |
+| prod (configuration only) | `https://chatbot.onehook.club` | Separate App Service target, access disabled | `prod.terraform.tfstate` |
 
 ```sh
 cd infra
-terraform init -reconfigure -backend-config=stages/<stage>.backend.hcl
-terraform plan -var-file=stages/<stage>.tfvars
+terraform init -reconfigure -backend-config=stages/gamma.backend.hcl -backend-config=use_oidc=false
+terraform plan -var-file=stages/gamma.tfvars
 ```
 
-Locally, sign in with `az login`, export `ARM_SUBSCRIPTION_ID`, and add `-backend-config=use_oidc=false`
-to `init`. Use `terraform plan` for inspection. Routine deployments use Azure Pipelines.
+For local inspection, sign in with `az login` and export `ARM_SUBSCRIPTION_ID` for the gamma subscription before running these commands. Never commit state or saved plans. Routine deployment uses workload identity federation through Azure Pipelines.
 
-DNS for both hostnames (CNAME to the Azure host plus the `asuid.` TXT ownership record) lives in Route53
-in the frontend AWS account and is owned by `OneHookClient/infra/stacks/chatbot-dns-stack.ts`
-(`OneHook-ChatbotDns-prod`). On a new stage, deploy that DNS first, then set `custom_domain_enabled = true`.
-Azure issues and renews the managed TLS certificate.
-
-Prod runs with `contextual_ai_enabled = false` until the prod AWS backend (Cognito pool, AI-context API,
-cross-cloud role) exists: `/health` and the public product chat work, and member routes return
-`404 ENDPOINT_NOT_FOUND`, which clients show as "not configured". See
-[Activation status](#activation-status) for the steps to enable it.
+The OneHookClient DNS stack owns the Route 53 records. Gamma binds its custom hostname and managed TLS certificate in the Container Apps environment. See [domain setup and recovery](serverless/README.md#rebuilding-the-gamma-infrastructure) before changing DNS or TLS.

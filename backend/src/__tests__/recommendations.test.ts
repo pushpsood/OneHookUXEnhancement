@@ -197,3 +197,41 @@ test('capture search decisions without profile identities, passes, tokens or car
     assert.doesNotMatch(JSON.stringify(trace),/private-id|Private Name|viewer-proof|token-proof|photoKey|receipt/);
   });
 });
+
+test('a short batch request uses only the active matching conversation and honors the requested count', async () => {
+  const f = fixture();
+  assert.equal(await f.send('Show just one'), undefined);
+  await f.send('Find me someone who enjoys ice cream');
+  const one = await f.send('Show just one');
+  assert.equal(one?.step?.profiles?.length, 1);
+  assert.deepEqual(f.requests[1]?.topics, ['ice cream']);
+  assert.equal((await f.send('Show me only two'))?.step?.profiles?.length, 2);
+  assert.equal((await f.send('More profiles please'))?.step?.kind, 'matches');
+  await f.send('Just chat');
+  assert.equal(await f.send('Show just one'), undefined);
+  assert.equal(f.requests.length, 4);
+});
+
+test('a new task that starts with “more” does not grant permission to look up another profile', async () => {
+  for (const task of ['Show me more date ideas', 'More help with messaging', 'Next week plan a date']) {
+    const f = fixture();
+    await f.send('Find a match');
+    const calls = f.calls.length;
+    assert.equal(await f.send(task), undefined, task);
+    assert.equal(f.calls.length, calls);
+    assert.equal(await f.send('Next'), undefined);
+    assert.equal(f.requests.length, 1);
+  }
+});
+
+test('negative search requests cannot open the shortlist or grant permission for another turn', async () => {
+  for (const message of ['I would rather not see profiles', 'Please do not show me more matches', 'I no longer want to see profiles', 'I am not looking for matches']) {
+    const f = fixture();
+    await f.send('Find a match');
+    const stopped = await f.send(message);
+    assert.equal(stopped?.calls, 0, message);
+    assert.equal(stopped?.step, undefined);
+    assert.equal(await f.send('Next'), undefined);
+    assert.equal(f.requests.length, 1);
+  }
+});

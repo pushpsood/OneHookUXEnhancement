@@ -24,7 +24,19 @@ const rejection = /^(?:no\b|nope\b|wrong\b|not (?:really|these|interested|my typ
 const change = /^(?:stop|never ?mind|change (?:the )?(?:subject|topic)|let['’]?s (?:pause|talk)|just (?:chat|listen)|no more (?:matches|profiles))/i;
 const unrelated = /^(?:plan |help me |give me |what (?:is|are) |how (?:do|can|to) |tell me |draft |weekly |why |write |i feel |weather |can you help)/i;
 const explicit = /^(?:remember (?:that )?)?i (?:prefer|like|love|don'?t like|do not like|dislike|hate|avoid) (.+)$/i;
-const again = /^(?:more|next|again|try again|different (?:ones|people)|show (?:me )?(?:more|others)|someone else|surprise me|show my picks)\b/i;
+// A short follow-up is only a search request when the whole instruction
+// refers back to this task. "Next week" and "more date ideas" start other tasks.
+const continuationPrefix = /^(?:more|next|again|try again|different (?:ones|people)|show (?:me )?(?:more|others)|someone else|surprise me)\b/;
+const repeatRequest = /^(?:more(?: (?:profiles|matches|people))?|next(?: (?:one|match|profile))?|again|try again|different (?:ones|people)|show (?:me )?(?:more|others)|someone else|surprise me|show my picks)(?:,? please)?$/;
+const smallerBatch = /^show (?:me )?(?:(?:just|only) )?(?:one|two|three|four|five|[1-9]|a single)(?: more)?(?:,? please)?$/;
+const declineSearch = /\b(?:don'?t|do not|never|rather not|no longer|not) (?:want (?:you )?to )?(?:show|find|suggest|recommend|match|see|meet|look for|looking for|interested in seeing)\b/;
+function renewsSearch(text: string) {
+  const [request, ...explanation] = text.split(/[.!?]+\s*/);
+  if (!request || !(repeatRequest.test(request) || smallerBatch.test(request))) return false;
+  // A complaint can accompany a renewed request. Other instructions need
+  // their own routing decision before any profile lookup.
+  return explanation.every(part => rejection.test(part) && !unrelated.test(part));
+}
 const differences: Record<string, string> = {
   height: 'height range', interests: 'interests', preferredLanguages: 'languages', smoking: 'smoking',
   drinking: 'drinking', cannabis: 'cannabis', drugs: 'substance use', religion: 'religion', familyPlans: 'family plans',
@@ -106,13 +118,15 @@ export class RecommendationPlanner {
     const changes = corrections(text);
     const editing = !!height || !!(changes.liked.length + changes.avoided.length) ||
       !!explicit.test(text) && (inFlow || known.length > 0 || /\b(?:women|girls|men|guys|matches|partners)\b/.test(text));
-    const stop = (!!inFlow || direct) && (change.test(text) || /\b(?:don'?t|do not|never) (?:want (?:you )?to )?(?:show|find|suggest|recommend|match|see|meet)\b/.test(text));
+    const stop = (inFlow || direct) && (change.test(text) || declineSearch.test(text));
+    const renewed = inFlow && renewsSearch(text);
+    const otherTask = !renewed && continuationPrefix.test(text);
     const save = async () => {
       if (!learning) return;
       state.revision = requestId;
       await memory!.saveMatches(subject, state, prefs).catch(() => false);
     };
-    if (!stop && !direct && !editing && (!inFlow || asksForAdvice || unrelated.test(text) || text.length > 300)) {
+    if (!stop && !direct && !editing && (!inFlow || asksForAdvice || otherTask || unrelated.test(text) || text.length > 300)) {
       if (active) {
         state.outcomes = [...state.outcomes, 'switched' as const].slice(-6);
         delete state.last;
@@ -142,7 +156,7 @@ export class RecommendationPlanner {
       /\b(?:not every|every date|every time|keep showing|tired of|all (?:look|seem) the same)\b/.test(text));
     const repeated = active && state.outcomes.length >= 2 &&
       state.outcomes.slice(-2).every(o => ['ignored','passive','rejected'].includes(o));
-    const continuation = inFlow && (permission || again.test(text) ||
+    const continuation = inFlow && (permission || renewed ||
       known.length > 0 && !editing && (last?.question !== 'interest' || /^(?:what|how) about /.test(text)));
     const negative = /^(?:remember (?:that )?)?i (?:dislike|don'?t like|do not like|avoid|hate)/.test(text);
     if (height) state.height = height;

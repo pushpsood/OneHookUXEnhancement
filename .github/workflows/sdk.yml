@@ -15,7 +15,8 @@ on:
     paths: ['sdk/**', 'backend/src/__tests__/contract/**', 'backend/src/generated/mrOneHookApiManifest.ts', '.github/workflows/sdk.yml']
   push:
     branches: [main]
-    paths: ['sdk/**', '.github/workflows/sdk.yml']
+    # Documentation and workflow maintenance must not release an npm package.
+    paths: ['sdk/**', '!sdk/README.md']
   workflow_dispatch:
 
 concurrency:

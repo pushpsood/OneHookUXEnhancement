@@ -200,6 +200,17 @@ test('live release verification', { timeout: 300_000 }, async t => {
       const saved = restored.session.messages.at(-1).nextStep;
       assert.equal(saved?.kind, 'matches');
       assert.ok(!saved.code && !saved.profiles && !saved.viewPass);
+      // This fixture has matching disabled. A new search should reach State,
+      // while an explicit decline must stop before State or Matching.
+      const single = await send('Show just one');
+      assert.match(single.reply, /matching is off/i);
+      assert.equal(single.nextStep?.kind, 'matches');
+      assert.ok(!single.nextStep.profiles && !single.nextStep.viewPass);
+      const decline = await send('I would rather not see profiles');
+      assert.match(decline.reply, /leave matches/i);
+      assert.ok(!decline.nextStep && !decline.matchSuggestion);
+      const restart = await send('Show my picks');
+      assert.match(restart.reply, /matching is off/i);
       const stop = await send('Just chat');
       assert.ok(!stop.nextStep?.profiles && !stop.matchSuggestion);
     } finally {
