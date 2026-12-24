@@ -1,4 +1,5 @@
 // Run once on two fresh, disposable gamma QA profiles. No AWS admin API or production endpoint.
+import { isGammaMatchmakingMember } from './gamma-pair.mjs';
 import { randomUUID } from 'node:crypto';
 import { readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -20,14 +21,15 @@ async function poll(read, ready, label) {
 
 async function fixture() {
   const path = process.env.ONEHOOK_GAMMA_PAIR_FILE;
-  check(path && ((await stat(path)).mode & 0o077) === 0, 'Expected a private gamma QA pair file');
+  const file = path && await stat(path);
+  check(file && file.isFile() && file.uid === process.getuid() && (file.mode & 0o077) === 0, 'Expected a private gamma QA pair file');
   const tokens = JSON.parse(await readFile(path, 'utf8'));
   check(Array.isArray(tokens) && tokens.length === 2, 'Expected exactly two tokens');
   return tokens.map(token => {
     // These local checks prevent accidental use of a normal account. Both services verify the JWT.
     const c = JSON.parse(Buffer.from(token.split('.')[1], 'base64url'));
-    check(/^mr-onehook-qa-[a-f0-9]{26}$/.test(c['cognito:username']) && uuid.test(c.sub)
-      && c.token_use === 'id' && c.exp * 1000 > Date.now() + 300000, 'Fresh disposable QA identities required');
+    check(isGammaMatchmakingMember(c) && uuid.test(c.sub) && c.exp * 1000 > Date.now() + 300000,
+      'Fresh Gamma Identity registrations in the Mr OneHook series required');
     return { token, id: c.sub };
   });
 }

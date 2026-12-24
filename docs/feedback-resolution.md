@@ -14,7 +14,7 @@ The history budget is 52,000 serialized UTF-8 bytes within the 230,000-character
 
 ## Submission and deletion
 
-The server validates the proof and takes a renewable 15-second Azure lease on the bound chat blob before writing a negative vote. Delete, eviction and expiry respect that lease. The worker needs no access to the chat. The API releases the lease after the conditional write and before queue delivery. A failed write returns an error and releases the lease. A dead replica stops renewing. An already completed delete cannot invalidate the independently authenticated proof or recreate the chat. A later note appends to the same original evidence. The normal session copy expires or deletes with the chat. Account erasure explicitly removes feedback as well.
+The server validates the proof before writing a negative vote. Gamma puts a renewable 15-second deletion guard in the [encrypted session directory](../backend/src/state/sessions.ts). The legacy Blob adapter uses a Blob lease. Delete, eviction and expiry respect that guard. The worker needs no access to the chat. The API releases the guard after the conditional write and before queue delivery. A failed write returns an error and releases the guard. A dead replica stops renewing. An already completed delete cannot invalidate the independently authenticated proof or recreate the chat. A later note appends to the same original evidence. The normal session copy expires or deletes with the chat. Account erasure explicitly removes feedback as well.
 
 ## Investigation and retention
 

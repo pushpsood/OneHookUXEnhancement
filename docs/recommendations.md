@@ -52,6 +52,12 @@ sequenceDiagram
     App->>API: Include opaque interaction receipts on next personal turn
 ```
 
+## Follow-up requests
+
+After “Find me someone who enjoys hiking”, the active personal conversation can carry the search topic to “Show just one”. The server caps the result at one card. The same words outside a recommendation conversation do not authorize a lookup. A new task such as “Show me more date ideas” returns to the normal router. “I would rather not see profiles” ends suggestions without a lookup. The planner cannot override that decision.
+
+See the [planner decision record and acceptance cases](macrs-planner-proposal.md) for the implementation choices and evaluation plan.
+
 ## MACRS 2.0 act planning
 
 This adapts the [MACRS planning and reflection framework](https://arxiv.org/abs/2402.01135). The application enforces authorization and budgets. The table shows the deployments configured for Gamma. Other stages use their configured member models.
