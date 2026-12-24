@@ -1,5 +1,5 @@
 // Run once on two fresh, disposable gamma QA profiles. No AWS admin API or production endpoint.
-import { isGammaMatchmakingMember } from './gamma-pair.mjs';
+import { checkPairDate, configureMatching, isGammaMatchmakingMember } from './gamma-pair.mjs';
 import { randomUUID } from 'node:crypto';
 import { readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -72,15 +72,7 @@ async function run() {
       body: body ? JSON.stringify(body) : undefined,
     });
     const label = method + ' ' + path.split('?')[0].replace(/[0-9a-f-]{32,}/ig, '<id>');
-    if (expected === 'activation' && response.status === 403) {
-      const pending = await response.json();
-      if (pending.code === 'MATCHING_OFF') return null;
-    }
-    if (expected === 'ready' && response.status === 400) {
-      const pending = await response.json();
-      if (pending.error === 'Matching membership has changed' || pending.error === 'Introductions are unavailable right now') return null;
-    }
-    check(response.status === (typeof expected === 'string' ? 200 : expected), label + ' returned HTTP ' + response.status);
+    check(response.status === expected, label + ' returned HTTP ' + response.status);
     console.log(label, response.status, Math.round(performance.now() - start) + 'ms');
     return response.status === 204 ? {} : response.json();
   }
@@ -116,15 +108,7 @@ async function run() {
       const ack = await request(i, '/state/matching/enable', {});
       enabled.add(i);
       check(ack.status === 'ON', 'Matching activation failed');
-      // State publishes asynchronously. Wait for Matching to observe the new generation.
-      await poll(() => request(i, '/matching/suggestions', null, 'GET', 'activation'), x => x !== null, 'Matching activation');
-      const prefs = '/matching/' + users[i].id + '/preferences';
-      await request(i, prefs, { minAge: 30, maxAge: 40, maxDistanceKm: 3,
-        interestedInGenders: [i === 0 ? 'FEMALE' : 'MALE'] }, 'PUT');
-      await request(i, '/matching/location', location);
-      // The profile projection may follow the opt-in event several seconds later.
-      await poll(() => request(i, prefs, { readyForIntroductions: true }, 'PUT', 'ready'),
-        result => Boolean(result?.readyUntil), 'Profile readiness');
+      await configureMatching(request, poll, i, users[i].id, ack.generation, location);
     }
     const preferencePath = '/matching/' + users[0].id + '/preferences';
     // Multi-select preferences are sets. Instances may serialize them in different orders.
@@ -195,8 +179,7 @@ async function run() {
     check(status.reply.includes('Matching is on.') && (paired[0].effectiveCapacity !== 1 ||
       status.reply.includes('slot is occupied')), 'Review missed connection capacity');
     const date = await chat(1, 'Plan a date in Kyoto, Japan now', { matchId });
-    check(date.contextUsed.match && /both mentioned (the outdoors|music)/i.test(date.reply)
-      && date.reply.includes('Kyoto'), 'Plan missed shared context');
+    checkPairDate(date);
     await checkClients(users, matchId);
     await release();
   } catch (error) {
