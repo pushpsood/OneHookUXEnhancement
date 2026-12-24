@@ -26,3 +26,39 @@ test('matchmaking refuses direct QA users, Backend probes, other issuers and unv
     { phone_number_verified: false }, { phone_number_verified: 'false' }, { phone_number: undefined },
   ]) assert.equal(isGammaMatchmakingMember({ ...member, ...invalid }), false);
 });
+
+test('Gamma waits for this activation and saves versioned preferences before discovery', async () => {
+  const { configureMatching } = await import('./gamma-pair.mjs');
+  const states = [
+    { status: 'READY', generation: 2, discoveryAvailable: true },
+    { status: 'PREPARING', generation: 3, discoveryAvailable: false },
+    { status: 'READY', generation: 3, discoveryAvailable: true },
+  ];
+  const poll = async (read, ready) => {
+    while (states.length) if (ready(await read())) return;
+    assert.fail('Matching did not activate');
+  };
+  const paths = [];
+  async function request(i, path, body, method) {
+    paths.push(path);
+    if (path === '/matching/activation') return states.shift();
+    assert.equal(states.length, 0);
+    if (path === '/matching/location') return {};
+    if (!body) return { preferenceVersion: 8 };
+    assert.equal(method, 'PUT');
+    assert.equal(body.preferenceVersion, 8);
+    assert.equal(body.readyForIntroductions, undefined);
+    return { ...body, preferenceVersion: 9 };
+  }
+  await configureMatching(request, poll, 0, 'qa', 3, { lat: 1, lon: 1 });
+  assert.deepEqual(paths.slice(-3), ['/matching/qa/preferences', '/matching/qa/preferences', '/matching/location']);
+});
+
+test('the Kyoto plan must use one of the two shared interests in this fixture', async () => {
+  const { checkPairDate } = await import('./gamma-pair.mjs');
+  const result = { contextUsed: { match: true }, reply: 'You both mentioned hiking. Kyoto' };
+  checkPairDate(result);
+  assert.throws(() => checkPairDate({ ...result, contextUsed: { match: false } }));
+  assert.throws(() => checkPairDate({ ...result, reply: 'You both mentioned art. Kyoto' }));
+  assert.throws(() => checkPairDate({ ...result, reply: 'You both mentioned music. Paris' }));
+});
