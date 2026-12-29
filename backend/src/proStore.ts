@@ -303,7 +303,7 @@ const DUE_PREFIX = 'due:';
 const META_PARTITION = 'meta';
 const DUE_INDEX_ROW = 'due-index';
 /** The rows that carry a `nextActionAt` (the subscription and a scheduled "Keep Mr OneHook Pro"). */
-const SCHEDULED_ROWS = ['subscription', 'continuation'] as const;
+const SCHEDULED_ROWS = ['subscription', 'continuation', 'handover'] as const;
 
 /** The index partition for a time: `due:YYYYMMDDHH` (UTC), so partitions sort in time order. */
 export function dueBucket(iso: string): string {

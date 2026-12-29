@@ -11,7 +11,7 @@ import { sessionEraser,fileKeys } from './state/runtime';
 import { mediaProcessor, stateDependencies } from './computeDependencies';
 import { drainBatches, workerRole } from './computeMode';
 import { deliverMedia, mediaClient, mediaKey, receiveMedia } from './mediaQueue';
-import { SqsErasureQueue, UxErasureWorker, createUserDataEraser, loadUxErasureConfig } from './uxErasureWorker';
+import { withErasureAdmission, SqsErasureQueue, UxErasureWorker, createUserDataEraser, loadUxErasureConfig } from './uxErasureWorker';
 import { ProHandoverWorker } from './proHandoverWorker';
 import { job, monitor } from './telemetry';
 
@@ -52,8 +52,8 @@ async function main() {
     if (role === 'handover' && !config.oneHookDataApiUrl) throw Error('State required for handover');
     const worker = role === 'erasure' ? new UxErasureWorker({
       queue, concurrency:sqs.concurrency,
-      eraser:createUserDataEraser(sessionEraser(container,credential), chatQuota,
-        { attachments:new AttachmentStore(container), pro:proService }),
+      eraser:withErasureAdmission(sqs.queueUrl, awsCredentials, createUserDataEraser(sessionEraser(container,credential), chatQuota,
+        { attachments:new AttachmentStore(container), pro:proService })),
     }) : new ProHandoverWorker(queue, proService);
     const stop = new AbortController();
     const cancel = () => { stop.abort(); void worker.stop(); };

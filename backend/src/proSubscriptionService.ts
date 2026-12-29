@@ -1,3 +1,4 @@
+import { proPartitionKey } from './proStore.js';
 import { dependencyFault, recordError } from './telemetry';
 import { createHash, randomUUID } from 'node:crypto';
 import type { SubscriptionTier } from 'onehook-api-client';
@@ -98,6 +99,9 @@ export interface SubscriptionDoc {
   paymentToken?: string;
   /** Idempotency-Key of the purchase (or of the kept-Pro request that started it). */
   purchaseKey: string;
+  /** Only present before the first charge is admitted. Null means there was no handover row. */
+  purchaseFence?: string | null;
+  purchaseCancelled?: boolean;
   leaseUntil?: string;
   createdAt: string;
   updatedAt: string;
@@ -132,6 +136,9 @@ export interface ContinuationDoc {
 }
 
 interface HandoverDoc {
+  userId?: string;
+  eventId?: string;
+  phase?: 'PREPARED' | 'COMMITTED' | 'CANCELLED';
   schemaVersion: 1;
   activationId: string;
   at: string;
@@ -172,6 +179,7 @@ export const parseSubscription = (value: unknown): SubscriptionDoc => requireDoc
   && typeof r.billingPeriod === 'string' && PERIODS.has(r.billingPeriod)
   && Number.isSafeInteger(r.priceMinor) && typeof r.autoRenew === 'boolean'
   && typeof r.pausedForMembership === 'boolean' && Number.isSafeInteger(r.periodIndex)
+  && (r.purchaseFence === undefined || r.purchaseFence === null || typeof r.purchaseFence === 'string')
   && Number.isSafeInteger(r.renewalAttempts) && typeof r.purchaseKey === 'string', 'subscription');
 
 export const parseContinuation = (value: unknown): ContinuationDoc => requireDoc<ContinuationDoc>(value, (r) =>
@@ -181,7 +189,8 @@ export const parseContinuation = (value: unknown): ContinuationDoc => requireDoc
   && typeof r.startsAt === 'string' && typeof r.idempotencyKey === 'string', 'continuation');
 
 const parseHandover = (value: unknown): HandoverDoc => requireDoc<HandoverDoc>(value, (r) =>
-  typeof r.activationId === 'string' && typeof r.at === 'string', 'handover');
+  typeof r.activationId === 'string' && typeof r.at === 'string'
+  && (r.phase === undefined || ['PREPARED', 'COMMITTED', 'CANCELLED'].includes(String(r.phase))), 'handover');
 
 export const parseNotice = (value: unknown): NoticeDoc => requireDoc<NoticeDoc>(value, (r) =>
   typeof r.noticeId === 'string' && typeof r.kind === 'string' && typeof r.createdAt === 'string', 'notice');
@@ -403,6 +412,7 @@ export class ProSubscriptionService {
 
     // The token may still show the old tier for up to an hour after a handover: ask State then.
     const handover = await this.store.read(userId, HANDOVER_ROW, parseHandover);
+    if (handover?.value.phase === 'PREPARED') throw new ProRequestError(409, 'PRO_PURCHASE_IN_PROGRESS');
     if (handover && now.getTime() - Date.parse(handover.value.at) < HANDOVER_RECHECK_MS) {
       const snapshot = await this.membership(userId);
       if (this.includesPro(snapshot.tier)) throw new ProRequestError(409, 'PRO_INCLUDED_IN_MEMBERSHIP');
@@ -416,6 +426,7 @@ export class ProSubscriptionService {
     if (existing) {
       const sub = existing.value;
       if (sub.purchaseKey === idempotencyKey) {
+        if (sub.purchaseCancelled) throw new ProRequestError(409, 'PRO_PURCHASE_IN_PROGRESS');
         // A retry of this purchase: finish it if it was interrupted, else answer as before.
         if (sub.status === 'PENDING') await this.settlePending(existing, now, 'request');
         else if (sub.status === 'ENDED' && sub.endedReason === 'PAYMENT_DECLINED') throw new ProRequestError(402, 'PAYMENT_DECLINED');
@@ -440,6 +451,7 @@ export class ProSubscriptionService {
       provider: this.provider.name,
       ...(input.paymentToken ? { paymentToken: input.paymentToken } : {}),
       purchaseKey: idempotencyKey,
+      purchaseFence: handover?.etag ?? null,
       createdAt: now.toISOString(),
       updatedAt: now.toISOString(),
     };
@@ -460,7 +472,23 @@ export class ProSubscriptionService {
    * stays PENDING; a retry with the same key, or the job, finishes it without charging twice).
    */
   private async settlePending(stored: Stored<SubscriptionDoc>, now: Date, from: 'request' | 'job'): Promise<SubscriptionDoc> {
-    const { leaseUntil: _lease, ...sub } = stored.value;
+    const { leaseUntil: _lease, purchaseFence, ...sub } = stored.value;
+    if (purchaseFence !== undefined) {
+      // Handover reserves its row then checks for PENDING. Purchase writes PENDING then
+      // verifies the original reservation before giving the provider any authority.
+      // Persist admission so a crash after payment never turns into a cancellation.
+      const barrier = await this.store.read(sub.userId, HANDOVER_ROW, parseHandover);
+      if (barrier?.value.phase === 'PREPARED' || (barrier?.etag ?? null) !== purchaseFence) {
+        const cancelled: SubscriptionDoc = { ...sub, status: 'ENDED', endedReason: 'CANCELLED',
+          purchaseCancelled: true, autoRenew: false, endedAt: now.toISOString() };
+        await this.store.replace(sub.userId, SUBSCRIPTION_ROW, cancelled, stored.etag);
+        if (from === 'request') throw new ProRequestError(409, 'PRO_PURCHASE_IN_PROGRESS');
+        return cancelled;
+      }
+      const etag = await this.store.replace(sub.userId, SUBSCRIPTION_ROW, sub, stored.etag,
+        new Date(now.getTime() + RETRY_DEFER_MS).toISOString());
+      stored = { value: sub, etag };
+    }
     let result: ProChargeResult;
     try {
       result = await this.charge(sub, 'PURCHASE', 0, 1);
@@ -586,27 +614,50 @@ export class ProSubscriptionService {
 
   // ── Membership handover ───────────────────────────────────────────────────
 
-  /**
-   * State is activating a membership that includes Pro. Settle the member's Pro subscription, then confirm
-   * so State can finalize the membership. Idempotent: a redelivered event changes nothing and confirms again.
-   */
+  private async reserved(userId: string): Promise<boolean> {
+    return (await this.store.read(userId, HANDOVER_ROW, parseHandover))?.value.phase === 'PREPARED';
+  }
+
+  /** Reserve billing first. A lost confirmation leaves the previous subscription intact
+   * behind the reservation. Only the same activation can retry and release it. */
   async handleHandover(userId: string, activationId: string, eventId: string): Promise<'settled' | 'duplicate'> {
-    const eventRow = `${EVENT_PREFIX}${shortHash(eventId)}`;
-    const seen = await this.store.read(userId, eventRow, (v) => v);
+    const eventRow = EVENT_PREFIX + shortHash(eventId);
+    const seen = await this.store.read(userId, eventRow, v => v as { activationId?: string });
     if (seen) {
+      if (seen.value.activationId && seen.value.activationId !== activationId)
+        throw new ProRetryLaterError('Handover event changed activation');
       await this.directory.confirmProHandover(userId, activationId);
       return 'duplicate';
     }
     const now = this.now();
-    await this.settleSubscriptionForHandover(userId, activationId, now);
-    await this.cancelContinuationForHandover(userId, now);
-    const handover = await this.store.read(userId, HANDOVER_ROW, parseHandover);
-    await this.store.write(userId, HANDOVER_ROW, { schemaVersion: 1, activationId, at: now.toISOString() } satisfies HandoverDoc, handover?.etag)
-      .catch((error: unknown) => {
-        if (!(error instanceof RowChangedError || error instanceof RowExistsError)) throw error;
-      });
-    await this.directory.confirmProHandover(userId, activationId);
-    await this.store.insert(userId, eventRow, { schemaVersion: 1, at: now.toISOString() }).catch((error: unknown) => {
+    const prior = await this.store.read(userId, HANDOVER_ROW, parseHandover);
+    const prepared = prior?.value.phase === 'PREPARED';
+    if (prepared && prior.value.activationId !== activationId)
+      throw new ProRetryLaterError('An earlier activation needs reconciliation');
+    const checkBilling = async () => {
+      const sub = await this.store.read(userId, SUBSCRIPTION_ROW, parseSubscription);
+      const cont = await this.store.read(userId, CONTINUATION_ROW, parseContinuation);
+      if (sub?.value.status === 'PENDING' || cont?.value.status === 'STARTING' ||
+          [sub?.value.leaseUntil, cont?.value.leaseUntil].some(at => at && Date.parse(at) > now.getTime()))
+        throw new ProRetryLaterError('Pro billing is still in progress');
+    };
+    await checkBilling();
+    const marker: HandoverDoc = prepared ? prior.value :
+      { schemaVersion: 1, phase: 'PREPARED', userId, eventId, activationId, at: now.toISOString() };
+    const etag = prepared ? prior.etag : await this.store.write(userId, HANDOVER_ROW, marker, prior?.etag,
+      new Date(now.getTime() + RETRY_DEFER_MS).toISOString());
+    await checkBilling();
+    const decision = await this.directory.confirmProHandover(userId, activationId);
+    if (decision === 'APPLIED' || decision === 'ALREADY_APPLIED') {
+      await this.settleSubscriptionForHandover(userId, activationId, new Date(marker.at));
+      await this.cancelContinuationForHandover(userId, now);
+    } else if (decision !== 'NOT_PENDING') {
+      throw new ProRetryLaterError('Missing terminal activation decision');
+    }
+    await this.store.write(userId, HANDOVER_ROW, {
+      ...marker, phase: decision === 'NOT_PENDING' ? 'CANCELLED' : 'COMMITTED', at: now.toISOString(),
+    } satisfies HandoverDoc, etag);
+    await this.store.insert(userId, eventRow, { schemaVersion: 1, activationId, at: now.toISOString() }).catch((error: unknown) => {
       if (!(error instanceof RowExistsError)) throw error;
     });
     return 'settled';
@@ -674,11 +725,19 @@ export class ProSubscriptionService {
   /** Processes due subscriptions and continuations. Returns how many rows were handled. */
   async runDue(limit = 100): Promise<number> {
     const now = this.now();
-    const due = await this.store.due([SUBSCRIPTION_ROW, CONTINUATION_ROW], now, limit);
+    const due = await this.store.due([SUBSCRIPTION_ROW, CONTINUATION_ROW, HANDOVER_ROW], now, limit);
     let handled = 0;
     for (const row of due) {
       try {
-        if (row.rowKey === SUBSCRIPTION_ROW) {
+        if (row.rowKey === HANDOVER_ROW) {
+          const pending = await this.store.readByPartition(row.partitionKey, HANDOVER_ROW, parseHandover);
+          if (pending?.value.phase !== 'PREPARED') continue;
+          const { userId, eventId, activationId } = pending.value;
+          if (!userId || !eventId || proPartitionKey(userId) !== row.partitionKey)
+            throw new ProRetryLaterError('Missing handover recovery identity');
+          await this.handleHandover(userId, activationId, eventId);
+          handled += 1;
+        } else if (row.rowKey === SUBSCRIPTION_ROW) {
           if (await this.processSubscription(row.partitionKey, now)) handled += 1;
         } else if (await this.processContinuation(row.partitionKey, now)) handled += 1;
       } catch (error) {
@@ -720,6 +779,10 @@ export class ProSubscriptionService {
     const stored = await this.claim(read, SUBSCRIPTION_ROW, this.nextActionOf(read.value), now);
     if (!stored) return false;
     const sub = stored.value;
+    if (sub.status !== 'PENDING' && await this.reserved(sub.userId)) {
+      await this.defer(stored, SUBSCRIPTION_ROW, now, 'membership_unavailable');
+      return true;
+    }
 
     if (sub.status === 'PENDING') {
       await this.settlePending(stored, now, 'job');
@@ -904,6 +967,10 @@ export class ProSubscriptionService {
     const stored = await this.claim(read, CONTINUATION_ROW, now.toISOString(), now);
     if (!stored) return false;
 
+    if (cont.status === 'SCHEDULED' && await this.reserved(cont.userId)) {
+      await this.defer(stored, CONTINUATION_ROW, now, 'membership_unavailable');
+      return true;
+    }
     if (cont.status === 'SCHEDULED') {
       const snapshot = await this.membershipOrUndefined(cont.userId);
       if (!snapshot) {

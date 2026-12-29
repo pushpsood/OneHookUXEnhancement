@@ -75,7 +75,7 @@ test('Mr OneHook Pro: Free -> Pro -> membership -> keep Pro, on real storage', {
   const confirmed: string[] = [];
   const directory = {
     get: async (userId: string) => state.get(userId) ?? { tier: SubscriptionTier.SUPER },
-    confirmProHandover: async (_userId: string, activationId: string) => { confirmed.push(activationId); },
+    confirmProHandover: async (_userId: string, activationId: string) => { confirmed.push(activationId); return 'APPLIED' as const; },
   };
   const provider = new FakeProPaymentProvider();
   const clock = manualClock(new Date().toISOString());

@@ -75,16 +75,17 @@ export class StateMembershipClient implements MembershipDirectory {
     };
   }
 
-  async confirmProHandover(userId: string, activationId: string): Promise<void> {
+  async confirmProHandover(userId: string, activationId: string): Promise<'APPLIED' | 'NOT_PENDING' | 'ALREADY_APPLIED'> {
     let body: unknown;
     try {
       body = await this.api.confirmMrOneHookProHandover({ targetUserId: userId, activationId });
     } catch (error) {
       throw unavailable('Handover confirmation', error);
     }
-    // APPLIED, ALREADY_APPLIED and NOT_PENDING all mean State holds nothing more for this activation.
-    if (!isRecord(body) || body.activationId !== activationId || typeof body.outcome !== 'string') {
+    if (!isRecord(body) || body.userId !== userId || body.activationId !== activationId ||
+        (body.outcome !== 'APPLIED' && body.outcome !== 'ALREADY_APPLIED' && body.outcome !== 'NOT_PENDING')) {
       throw new MembershipUnavailableError('Invalid handover confirmation body');
     }
+    return body.outcome;
   }
 }
