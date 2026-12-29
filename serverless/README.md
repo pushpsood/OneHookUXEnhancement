@@ -2,7 +2,7 @@
 
 Gamma serves [Mr OneHook](https://chatbot.gamma.onehook.club/health) from Azure Container Apps Consumption in South India. [Pipeline 1](../azure-pipelines.yml) builds one Linux image for the API and four jobs. [Release](release.sh) checks the revision and image digest. Two Azure Function apps handle feedback using separate identities and packages. Production access is disabled for this workflow.
 
-[Workloads](#gamma-workload-boundaries) · [Feedback](#feedback-infrastructure) · [Check release](#identify-the-running-release) · [Check a worker release](#verify-a-feedback-worker-release) · [Rollback](#rollback-and-retirement) · [Investigate a failure](../docs/gamma-monitoring.md)
+[Workloads](#gamma-workload-boundaries) · [Recommendation capacity](#recommendation-capacity) · [Feedback](#feedback-infrastructure) · [Check release](#identify-the-running-release) · [Check a worker release](#verify-a-feedback-worker-release) · [Rollback](#rollback-and-retirement) · [Investigate a failure](../docs/gamma-monitoring.md)
 
 | Workload | Trigger | Scaling |
 | --- | --- | --- |
@@ -34,6 +34,25 @@ flowchart TD
   MediaQ -->|Scale on demand| Media[Media job]
   Media -->|Processing result| Storage
 ```
+
+### Recommendation capacity
+
+[MACRS 2.0](../README.md#macrs-20-in-personal-chat) runs in `mr-gamma-api`. It shares the existing encrypted member memory in Cosmos DB. Matching still owns candidates and their eligibility. No recommendation-specific database, queue or always-on worker is provisioned.
+
+The API scales from one to four replicas. Replica count does not change the [Azure OpenAI allocations](../infra/chat-models.tf). Gamma configures 250,000 tokens per minute (TPM) and 250 requests per minute (RPM) **each** for Luna and Sol. Other workloads share those deployments. Terraform leaves dynamic throttling unset because these Global Standard deployments do not support that setting. Astra has 50 capacity units and does not participate in recommendation turns.
+
+| Stage | Deployment | Completion token limit | When it runs |
+| --- | --- | ---: | --- |
+| Plan and reflect | GPT-6 Luna | 190 | Ambiguity, competing goals or negative feedback |
+| Draft | GPT-6 Luna | 155 | One call can draft both a preference question and a conversational reply |
+| Rank | GPT-6.2 Sol | 600 | Matching returned eligible profiles with a usable pass |
+| Select | GPT-6 Luna | 60 | At least two validated proposals remain |
+
+The [turn budget](../backend/src/agent/actPlanner.ts) caps a four-call turn at 1,005 completion tokens. This is a ceiling. Estimate spend from actual input and output tokens by deployment. Drafting and ranking can overlap. Planning gets up to 1.5 seconds. Competing proposals reserve up to 1.25 seconds for selection within the shared 6.5-second deadline.
+
+[Azure Monitor](../infra/chat-model-alerts.tf) evaluates each deployment every minute. It warns at 200 requests or 200,000 observed tokens in a minute, and alerts on any HTTP 429 over five minutes. A burst can be throttled before the observed token counter reaches the threshold.
+
+For latency investigations, compare `Recommendation inference` stage durations and token usage with `MACRS selection` call counts, alternatives and chosen responder. Check timeouts and rejected drafts separately. A clear search with eligible results normally uses just Sol. A pause uses no model. Measure end-to-end client latency separately from model duration.
 
 ### Scheduled workloads
 
