@@ -346,9 +346,16 @@ export async function planTogether(client: MrOneHookService) {
 }
 ```
 
-Use the latest unexpired `nextStep`. A `matches` reply can carry up to five `profiles` and a short-lived `viewPass`. Use the pass for the thumbnail and read-only profile preview. Keep cards, photo keys, passes and receipts out of logs and persistent history. A retry or a restored conversation does not reissue cards.
+#### Profile cards in personal chat
 
-Send up to 15 `recommendationEvents` with the next personal turn. Each event combines the supplied receipt with `.open`, `.dwell` or `.skip`. Loading a photo alone generates no event. Match recommendations do not change Discover filters. Clients should allow a typed follow-up or a suggested reply. Older confirmation codes cannot save a preference through the current recommendation planner.
+Send “Find me someone who likes music” as a personal text turn with no `matchId`, attachments or context retry. The server calls Matching. The SDK caller does not fetch a Discover deck, send coordinates, change preferences or choose a model.
+
+1. Render the reply even when there are no cards. A `nextStep` with `kind` equal to `matches` can be a clarification. Show up to five [cards](#chatrecommendation) only when the step is unexpired and has both `profiles` and a `viewPass`. Show each `reason` and the optional `difference` beside its profile.
+2. Resolve an optional `photoKey` as a thumbnail with the viewer-bound pass. Request the full read-only profile on tap. Loading an image alone generates no event.
+3. Queue the opaque `receipt` plus `.open`, `.dwell` after ten seconds in preview, or `.skip`. Send at most 15 strings in `recommendationEvents` with the next eligible personal text turn. Keep reply ratings separate. A skip does not send a swipe.
+4. The step lasts five minutes. Check both `expiresAt` and pass validity before opening a preview. Never log or persist the cards, photo keys, passes or receipts. An idempotent replay or restored transcript does not reissue them. Ask for a fresh turn after expiry.
+
+Keep the same conversation for “Show just one”. A switch to “Show me more date ideas” leaves the profile flow. A typed reply or a suggested response starts a new turn with a new idempotency key. A previous confirmation code cannot save a Discover preference.
 
 The generated client consumes JSON. A custom HTTP client can request `Accept: text/event-stream` on a member turn. Display `progress` phases while waiting and render answer text only on `result`. Handle both an initial HTTP error and a terminal `failure` event. If the connection drops without a terminal event, retry the same turn with the original body and key.
 
@@ -1007,7 +1014,7 @@ Empty response object `{}` returned on `204 No Content`.
 |---|---|---|---|
 | `profiles` | `ChatRecommendation[]` | No | At most five ephemeral cards. Show only in the current chat. |
 | `viewPass` | `string` | No | Viewer-bound pass for opening a card before expiry. Never persist or log. |
-| `kind` | `string` | Yes | Current task, e.g. discover, refine or checkIn. |
+| `kind` | `string` | Yes | Current task. Personal profile replies use `matches`. Ignore unknown actions. |
 | `expiresAt` | `string` | Yes | ISO-8601 deadline. |
 | `topics` | `string[]` | No | Member-reviewed interests. |
 | `alternative` | `string[]` | No | A possible change awaiting clarification. |
@@ -1211,6 +1218,8 @@ The optional boolean `extensionUsed` indicates that the original deadline was ex
 
 #### `MatchSuggestionResult`
 
+This legacy type describes a stored suggestion. MACRS 2.0 returns [profile cards](#profile-cards-in-personal-chat) through `nextStep` and leaves the Discover suggestion slot unchanged.
+
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `status` | `SuggestionStatus` | Yes | Outcome of recording the suggestion (`RECORDED`, `PREMIUM_REQUIRED`, `MATCHING_OFF`, `UNAVAILABLE`). |
@@ -1271,7 +1280,7 @@ The optional boolean `extensionUsed` indicates that the original deadline was ex
 | `needsMoreContext` | `boolean` | No | Connection chats only: `true` when Mr OneHook needs more local messages. |
 | `contextRequest` | `ContextRequest` | No | Present when `needsMoreContext` is `true`. |
 | `remainingMessages` | `number` | No | Free plan only: remaining daily messages after this turn. |
-| `matchSuggestion` | `MatchSuggestionResult` | No | Personal chat only. A preview or a read-only search does not imply a saved preference. |
+| `matchSuggestion` | `MatchSuggestionResult` | No | Legacy write result. Use `nextStep.profiles` for personal chat recommendations. |
 | `contextUsed` | `ContextUsed` | Yes | Summary of context sources included in the prompt. |
 | `requestId` | `string` | Yes | UUID of this turn. |
 | `session` | `SavedSessionRef` | No | Present when the turn was saved to a session. |

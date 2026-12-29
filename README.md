@@ -2,7 +2,7 @@
 
 Mr OneHook is OneHook’s chat assistant for matchmaking, date planning, relationship conversations, emotional support and product help. This repository contains the Node.js API, the Smithy SDK, the feedback workers and their Azure infrastructure. The web and mobile apps and the AWS services that own profiles, eligibility and matching live in other repositories.
 
-**Start here** · [Run locally](#local-development) · [API reference](#api-endpoints) · [Client SDK](sdk/README.md) · [Feedback and review](#feedback-and-review) · [Geography and forecasts](backend/data/README.md) · [Deployment](#deployment) · [Gamma operations](serverless/README.md)
+**Start here** · [Run locally](#local-development) · [API reference](#api-endpoints) · [Client SDK](sdk/README.md) · [MACRS 2.0](#macrs-20-in-personal-chat) · [Feedback and review](#feedback-and-review) · [Geography and forecasts](backend/data/README.md) · [Deployment](#deployment) · [Gamma operations](serverless/README.md)
 
 Try the [public gamma guide](https://chatbot.gamma.onehook.club/guide/) for product questions. To test multi-turn planning, sign in and use the **same saved personal chat** for all three messages.
 
@@ -16,7 +16,7 @@ The client controls chat persistence through `sessionOptions`. Chat history and 
 
 ## Architecture
 
-Use the diagrams to follow [routing](#specialist-selection-and-model-calls), [response checks](#response-checks-and-streaming), [sessions](#session-lifecycle-order), [personal memory](#personal-memory-and-deletion), [chat recommendations](#from-an-interest-to-a-profile), [identity](#trust-boundaries), [releases](#deployment) and [telemetry](#gamma-monitoring).
+Use the diagrams to follow [routing](#specialist-selection-and-model-calls), [response checks](#response-checks-and-streaming), [sessions](#session-lifecycle-order), [personal memory](#personal-memory-and-deletion), [chat recommendations](#macrs-20-in-personal-chat), [identity](#trust-boundaries), [releases](#deployment) and [telemetry](#gamma-monitoring).
 
 ```mermaid
 flowchart TD
@@ -25,12 +25,13 @@ flowchart TD
   Client[Signed-in app] --> Auth[Verify member and plan]
   Auth --> Turn[Member turn coordinator]
   Public --> Local[Local answers and tools]
-  Turn --> Router[Specialist router]
+  Turn -->|Other tasks| Router[Specialist router]
   Turn <-->|Authorized context| AWS[OneHook services]
   Turn <-->|Encrypted conversations and memory| Store[(Gamma Cosmos DB)]
   Turn <-->|Encrypted files| Files[(Private Blob Storage)]
-  Turn -->|Personal recommendations| Planner[MACRS planner]
-  Planner -->|Authorized lookup| AWS
+  Turn -->|Personal recommendations| Planner[MACRS 2.0]
+  Planner -->|Check State and query Matching at most once| AWS
+  Planner <-->|Plan, draft, rank and choose| Model
   Planner --> Guard
   Router --> Local
   Router --> Model[Azure OpenAI]
@@ -50,8 +51,8 @@ flowchart TD
 ### How a member turn works
 
 1. [Member routes](backend/src/contextRoutes.ts) authenticate the caller. The [turn coordinator](backend/src/agent/runTurn.ts) handles urgent support, validates session and match access, and manages quota, idempotency and confirmed actions. A personal turn omits `matchId`. A connection turn needs fresh authorization from OneHook.
-2. The [specialist router](backend/src/agent/specialists.ts) selects product help, support, relationships, dates, public information or matching. Each specialist has a limited set of reads. Date planning can delegate to public information. Local tools answer supported requests directly.
-3. When inference is needed, the [task router](backend/src/agent/chatRouting.ts) selects GPT-6.2 Sol for advice, matchmaking and planning or GPT-6 Luna for quick drafts, openers and product help. Urgent cues take precedence. The [orchestrator](backend/src/agent/orchestrator.ts) checks structured model output and permits up to three distinct reads before synthesis.
+2. The [recommendation planner](#macrs-20-in-personal-chat) handles personal profile requests before general specialist routing. The [specialist router](backend/src/agent/specialists.ts) selects product help, support, relationships, dates, public information or matching. Each specialist has a limited set of reads. Date planning can delegate to public information. Local tools answer supported requests directly.
+3. For general chat inference, the [task router](backend/src/agent/chatRouting.ts) selects GPT-6.2 Sol for advice and planning or GPT-6 Luna for quick drafts, openers and product help. Urgent cues take precedence. The [orchestrator](backend/src/agent/orchestrator.ts) checks structured model output and permits up to three distinct reads before synthesis.
 4. [Guardrails](backend/src/agent/guardrails.ts) check answers and suggested actions before delivery. JSON is the default. A member POST with `Accept: text/event-stream` can emit `progress` events, followed by a checked `result` or a `failure`. Progress contains phase and timing only. Clients must handle a failure event even after HTTP 200.
 5. The app can continue a saved session, follow a bounded context request or offer feedback. A model response cannot save a Discover preference. See [member turns and retry behavior](docs/agent.md) and [the specialist and safety guide](docs/feedback-and-guardrails.md).
 
@@ -313,11 +314,12 @@ Gamma compute, workloads, scaling, estimated costs and deployment steps are in t
 | App Service plan, Linux (`app_service_sku_name`, default `B1`) | Legacy hosting path. Gamma uses Container Apps |
 | Linux web app, Node `24-lts`, system-assigned identity | Runs `npm start`; HTTPS only, TLS 1.2 minimum, health check `/health` (eviction after 5 minutes); app settings listed under [Environment variables](#environment-variables) |
 | Azure OpenAI account (`S0`, local key auth disabled) | Only Entra ID tokens can call it |
-| [Gamma text deployments](infra/chat-models.tf) with Global Standard capacity 50 each | Luna for fast chat and triage, Sol for advice and standard fixes, Astra for escalations. Global processing can take place outside India. |
+| [Gamma Global Standard deployments](infra/chat-models.tf) | Luna and Sol each have 250 capacity units (250,000 TPM and 250 RPM per deployment). Astra has 50 units for escalations. [Model alerts and scaling](serverless/README.md#recommendation-capacity) are separate from API replica scaling. Global processing can take place outside India. |
 | Model deployment `gpt-4o` (Standard, capacity 10) | Default vision deployment and legacy chat configuration outside the gamma router |
 | Storage account (`<storage_account_name><6 random chars>`, Standard LRS) | TLS 1.2 minimum, public nested items disabled, shared-key authentication disabled |
 | Private `codecontext` container | `CRUX.md`, the static product context |
-| Private `aisessions` container | Application-readable Mr OneHook AI turns (`sessions/`) and hashed per-member session index (`session-quotas/`); Azure platform encryption still applies |
+| [Gamma Cosmos DB](docs/gamma-member-storage.md) | Encrypted member directory, saved exchanges, preference memory, pending actions and request journal. Recommendation memory shares the same member partition. |
+| Private `aisessions` container | Encrypted attachments and feedback evidence in Gamma. The legacy adapter uses `sessions/` and `session-quotas/` for chat data. |
 | Table `chatquota` (created through ARM with `azapi`) | Free plan daily message counters |
 | Table `mronehookpro` (ARM, `azapi`) | Mr OneHook Pro subscriptions, charge/refund ledger, notices and the attachment allowance |
 | Document Intelligence account (`FormRecognizer`, `S0`, local auth disabled; when `document_intelligence_enabled`) | Reads PDF and Office attachments |
@@ -370,15 +372,46 @@ unaffected. The rows hold no message content.
 
 ## Mr OneHook "find me ..." suggestions
 
-### From an interest to a profile
+### MACRS 2.0 in personal chat
 
-“Find me someone who likes music” starts the [recommendation planner](backend/src/agent/recommendations.ts) in personal chat. It chooses which agents to consult, checks that matching is on and asks Matching for eligible candidates. The selected response can include up to five profiles. The apps render the cards in chat and open an existing read-only preview on tap. The request never edits the member’s filters, loads a Discover deck or sends a like.
+A signed-in member can ask “Find me someone who likes music” in a personal text turn. Web, iOS and Android send the usual member chat request. When a search is warranted, Mr OneHook checks State and calls [Matching](#internal-matching-lookup) directly. The client shows one reply in chat. It never needs to open Discover, fetch a deck, change filters or send a like.
 
-“Show just one” keeps the active search topic and limits the next reply to one card. “Show me more date ideas” returns to date planning. “I would rather not see profiles” stops suggestions. These decisions happen before a model can request a shortlist.
+| Member message | What the planner does | Gamma model calls |
+| --- | --- | --- |
+| “Find me someone who likes music” | Ask Matching once. If eligible profiles return, rank them and show up to five. | One Sol call for a valid shortlist and pass |
+| “Show just one” | Carry the topic forward only in an active search and cap the response at one card. | At most one ranking call on this clear path |
+| “I dislike hiking” | Record the explicit dislike when learning is enabled. The preference editor can ask a focused question. | One Luna draft on a simple edit |
+| “Show me more. These all feel the same.” | Reflect on the rejection, consult relevant responders and choose one reply using the actual alternatives. | Up to three Luna calls and one Sol call |
+| “Show me more date ideas” | Hand the turn to date planning without retrieving profiles. | The date planner owns this turn |
+| “I would rather not see profiles” | Stop an active search and acknowledge it locally. | None |
 
-See the [MACRS decision record](docs/macrs-planner-proposal.md) and the [sequence diagram, agent models, reflection rules and release checks](docs/recommendations.md). Personal chat accepts feedback on the next turn. A member can say “Disable match learning” to clear learned preferences and turn off personalization from past connections and card interactions.
+The [planner](backend/src/agent/recommendations.ts) uses rules to check whether the member authorized a lookup. A skip, a long preview or model output alone cannot authorize one. Clear requests follow a fixed path.
 
-The API verifies the member before reading State. Matching requires both the service's SigV4 signature and the signed `X-OneHook-Member-Token` header. Matching verifies the member again and uses its stored location and reciprocal eligibility checks. If either check fails, no profiles are returned. Profile previews require the existing short-lived, viewer-bound pass. Cards and passes stay out of saved sessions.
+For competing goals, [Luna](backend/src/agent/actPlanner.ts) selects permitted responders. The preference editor and chitchat agent can draft in one call while Sol ranks anonymous candidate indexes. When multiple valid proposals remain, Luna selects one by ID. Only the selected cards receive receipts. The planner records impressions after delivery is committed.
+
+**Per turn**, the planner allows at most one Matching lookup and four model calls. Planning, retrieval, drafting and selection share a 6.5-second deadline. The planner never retries a model call. The deadline excludes authentication, storage and delivery. See [Gamma capacity and timing](serverless/README.md#recommendation-capacity).
+
+### Internal Matching lookup
+
+API Gateway verifies the SigV4 signature on `POST /matching/internal/recommendations`. Matching verifies the member ID token in `X-OneHook-Member-Token`. Matching applies stored location, reciprocal eligibility and hard filters. Sol can approve at most one profile with a soft preference difference. The card names the difference. Strict requests and fallback ranking exclude exceptions. A member can receive fewer than five cards or a question instead.
+
+The [SDK contract](sdk/README.md#profile-cards-in-personal-chat) uses `nextStep.kind = "matches"`. This step lasts five minutes. A thumbnail may load with the viewer-bound pass. Opening the profile uses the same pass for the existing read-only preview. Cards, passes and receipts stay out of saved history. An expired result needs a fresh request.
+
+### What the planner remembers
+
+- **Information reflection** combines explicit likes and dislikes with open, dwell and skip events. When learning is enabled, Matching can also rank by interests shared by past connections. The planner receives no list of past partners.
+- **Strategy reflection** uses outcomes such as rejection, repeated questions and disengagement to adjust the next response. Recent actions, role guidance and corrective lessons share the existing [encrypted Gamma preference record](docs/gamma-member-storage.md). The active conversation window is ten minutes. Preferences expire 90 days after the last update.
+- **Member controls** include “Show my memory”, “Disable match learning”, “Enable match learning” and “Forget my memory”. Disabling learning clears learned match signals and stops the history boost. Matching eligibility still applies.
+
+See the [decision record](docs/macrs-planner-proposal.md), [sequence and release checks](docs/recommendations.md), [planner tests](backend/src/__tests__/actPlanner.test.ts) and [follow-up tests](backend/src/__tests__/recommendations.test.ts).
+
+### Verifying the Gamma flow
+
+[The pair setup](scripts/gamma-pair.mjs) waits for activation and the current enrollment generation, saves preferences using `preferenceVersion` and sets the test location. Saved preferences establish readiness automatically. This setup is separate from the chat request.
+
+[The Gamma check](scripts/gamma-matchmaking.mjs) uses two disposable members. It checks the returned card and signed preview, retries the same turn without reissuing cards, submits open and skip feedback, checks memory and verifies that Matching settings and suggestion slots stayed unchanged. The script uses the Discover deck later to set up a separate connection test.
+
+### Service authentication
 
 **AWS federation** uses the Entra registration managed by [infra/identity](infra/identity/main.tf).
 The registration keeps v1 tokens because AWS trusts the `sts.windows.net` issuer. The application
@@ -467,8 +500,8 @@ How the backend gets credentials (`backend/src/azureAwsCredentials.ts`): when bo
 managed identity for a token for `<audience>/.default`, calls STS `AssumeRoleWithWebIdentity` (session name
 `onehook-ux-aicontext`) and caches the credentials until 5 minutes before they expire. Without them it falls
 back to the default AWS Node provider chain (`fromNodeProviderChain`); if that finds no credentials,
-signing fails and every AWS call fails closed (`CONTEXT_TEMPORARILY_UNAVAILABLE`, suggestion
-`UNAVAILABLE`, erasure receive errors with backoff). Terraform sets the audience from the managed app registration when
+signing fails and the affected AWS calls fail closed. Context reads can return
+`CONTEXT_TEMPORARILY_UNAVAILABLE`. A failed Matching lookup cannot produce cards. Erasure reads back off. Terraform sets the audience from the managed app registration when
 `aws_federation_enabled = true`.
 
 [Internal service calls](backend/src/oneHookApiClient.ts) use the generated `onehook-api-client` and [SigV4](backend/src/sigv4Signer.ts) for `execute-api`. Use the stage’s API Gateway invoke URL so the signed host matches. The table covers these service calls. The explicit [gamma Discover review](backend/src/agent/discoveryReview.ts) separately uses the member’s token and a restricted set of read-only routes at `api.gamma.onehook.club`.
@@ -476,7 +509,7 @@ signing fails and every AWS call fails closed (`CONTEXT_TEMPORARILY_UNAVAILABLE`
 | Call | Base URL | Extra signed headers | Used for |
 |---|---|---|---|
 | `GET /api/ai-context/matches/{matchId}` (State, `GetAiContextMatch`) | `ONEHOOK_DATA_API_URL` | `X-OneHook-User-Id` | Connection chat and connection-session reads |
-| `GET /state/internal/users/{userId}/matching` (State, `GetInternalMatchingStatus`) | `ONEHOOK_DATA_API_URL` | none | Matching-mode check before a suggestion |
+| `GET /state/internal/users/{userId}/matching` (State, `GetInternalMatchingStatus`) | `ONEHOOK_DATA_API_URL` | none | Matching-mode check before a profile search |
 | `POST /matching/internal/recommendations` (Matching, `RecommendProfilesInternal`) | `ONEHOOK_MATCHING_API_URL` | `X-OneHook-Member-Token` (member's ID token) | Reading up to five profiles for personal chat |
 | `GET /state/internal/users/{userId}/membership` (State, `GetInternalMembership`) | `ONEHOOK_DATA_API_URL` | none | Mr OneHook Pro: renewals, refunds, kept Pro, purchases right after a handover |
 | `POST /state/internal/users/{userId}/mr-onehook-pro-handovers/{activationId}/confirmation` (State, `ConfirmMrOneHookProHandover`) | `ONEHOOK_DATA_API_URL` | none | Confirming the membership's Pro handover |
@@ -497,7 +530,7 @@ The workload roles divide the following permissions.
 | Permission | Resource | Used for |
 |---|---|---|
 | `execute-api:Invoke` | State `GET /api/ai-context/matches/*` | AI context for a connection chat |
-| `execute-api:Invoke` | State `GET /state/internal/users/*/matching` | Matching-mode check before a suggestion |
+| `execute-api:Invoke` | State `GET /state/internal/users/*/matching` | Matching-mode check before a profile search |
 | `execute-api:Invoke` | Matching `POST /matching/internal/recommendations` | Reading up to five profiles for personal chat |
 | `execute-api:Invoke` | Chat `GET /chat/message-certificates/keys` | Verifying message certificates (unless `MESSAGE_CERTIFICATE_JWKS` is set) |
 | `sqs:ReceiveMessage`, `sqs:DeleteMessage`, `sqs:ChangeMessageVisibility`, `sqs:GetQueueAttributes` | `OneHook-Matching-<stage>-UxErasure` | Account deletion |
@@ -1163,8 +1196,8 @@ OneHookUXEnhancement/
 │   │   ├── oneHookDataClient.ts       # State AI-context client (SigV4)
 │   │   ├── state/                     # Encrypted Gamma chat state, migration and offline export
 │   │   ├── plaintextChatSessionStore.ts # Shared chat types and the legacy Blob adapter
-│   │   ├── matchingStatusClient.ts    # State matching-mode read (SigV4) before a suggestion
-│   │   ├── matchingSuggestionClient.ts # Matching suggestion write, gated on matching ON
+│   │   ├── matchingStatusClient.ts    # State matching-mode read before a profile search
+│   │   ├── matchingSuggestionClient.ts # Legacy recorder, disabled in personal chat
 │   │   ├── sigv4Signer.ts             # SigV4 signing for execute-api
 │   │   ├── azureAwsCredentials.ts     # Managed identity token -> STS AssumeRoleWithWebIdentity
 │   │   ├── uxErasureWorker.ts         # UserDeleted SQS consumer: erases AI sessions, attachments, counters and Pro rows
