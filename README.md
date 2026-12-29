@@ -519,7 +519,7 @@ signing fails and the affected AWS calls fail closed. Context reads can return
 (`api.getMessageCertificateKeys({})` in `backend/src/messageCertificates.ts`); the contract test checks that
 the scan finds it there and that it is `auth: iam` at `GET /chat/message-certificates/keys`.
 
-**SDK version.** That operation ships in `onehook-api-client` **2.10.0**, which the backend pins exactly (`backend/package.json`).
+**SDK version.** The backend pins `onehook-api-client` **3.0.0** in `backend/package.json`. The operation was introduced in 2.10.0.
 
 Calls time out after `ONEHOOK_DATA_API_TIMEOUT_MS` (3000 ms). The contract test
 `backend/src/__tests__/apiContract.test.ts` checks that every outbound call is an `auth: iam` operation in
