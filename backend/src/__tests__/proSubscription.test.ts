@@ -34,6 +34,7 @@ function setup(start = START) {
   const state = new Map<string, MembershipSnapshot>();
   const confirmed: string[] = [];
   let stateDown = false;
+  let terminal: 'APPLIED' | 'NOT_PENDING' | 'ALREADY_APPLIED' = 'APPLIED';
   const directory = {
     get: async (userId: string): Promise<MembershipSnapshot> => {
       if (stateDown) throw new MembershipUnavailableError('down');
@@ -42,6 +43,7 @@ function setup(start = START) {
     confirmProHandover: async (_u: string, activationId: string) => {
       if (stateDown) throw new MembershipUnavailableError('down');
       confirmed.push(activationId);
+      return terminal;
     },
   };
   const service = new ProSubscriptionService({
@@ -53,6 +55,7 @@ function setup(start = START) {
   const kinds = async (userId = 'm1') => (await service.memberState(userId, SUPER)).notices.map((n) => n.kind).sort();
   return {
     clock, table, store, provider, state, confirmed, service, sub, cont, kinds,
+    settle: (outcome: typeof terminal) => { terminal = outcome; },
     setStateDown: (down: boolean) => { stateDown = down; },
     charged: () => provider.succeededCharges().map((c) => `${c.kind}:${c.amountMinor}`),
   };
@@ -450,4 +453,57 @@ test('due index: the job reads only past index hours, cleans stale entries, and 
   await new ProStore(old.table).due([SUBSCRIPTION_ROW], old.clock.now(), 10).then((rows) => assert.equal(rows.length, 1));
   assert.equal(await old.service.runDue(), 1);
   assert.deepEqual(old.charged(), ['PURCHASE:79900', 'RENEWAL:79900']);
+});
+
+
+test('lost handover confirmation and a superseding activation never cancel the original paid term', async () => {
+  const t = setup();
+  await t.service.purchase('m1', SUPER, { billingPeriod: 'YEARLY', paymentToken: FAKE_TOKENS.OK }, randomUUID());
+  const original = await t.sub();
+  t.setStateDown(true);
+  await assert.rejects(t.service.handleHandover('m1', 'first', 'event-1'), MembershipUnavailableError);
+  assert.deepEqual(await t.sub(), original);
+  t.setStateDown(false);
+  await assert.rejects(t.service.handleHandover('m1', 'second', 'event-2'), ProRetryLaterError);
+  t.settle('NOT_PENDING');
+  await t.service.handleHandover('m1', 'first', 'event-1');
+  assert.deepEqual(await t.sub(), original);
+  assert.equal(t.provider.charges.length, 1);
+  t.settle('ALREADY_APPLIED');
+  await t.service.handleHandover('m1', 'second', 'event-2');
+  assert.equal((await t.sub())?.pausedByActivationId, 'second');
+  await assert.rejects(t.service.handleHandover('m1', 'other', 'event-2'), ProRetryLaterError);
+  assert.equal(t.provider.charges.length, 1);
+});
+
+test('a purchase overtaken by a confirmed activation cannot start charging, even on retry', async () => {
+  const t = setup();
+  const insert = t.table.insert.bind(t.table);
+  let once = true;
+  t.table.insert = async (pk, row, body, due) => {
+    if (once && row === SUBSCRIPTION_ROW) {
+      once = false;
+      await t.service.handleHandover('m1', 'race', 'event-race');
+    }
+    return insert(pk, row, body, due);
+  };
+  const key = randomUUID();
+  for (let i = 0; i < 2; i++)
+    await assert.rejects(t.service.purchase('m1', SUPER, { billingPeriod: 'MONTHLY', paymentToken: FAKE_TOKENS.OK }, key),
+      rejectsWith(409, 'PRO_PURCHASE_IN_PROGRESS'));
+  assert.deepEqual(t.charged(), []);
+});
+
+test('the scheduled worker recovers a lost handover response without a second delivery', async () => {
+  const t = setup();
+  await t.service.purchase('m1', SUPER, { billingPeriod: 'MONTHLY', paymentToken: FAKE_TOKENS.OK }, randomUUID());
+  t.setStateDown(true);
+  await assert.rejects(t.service.handleHandover('m1', 'lost', 'event-lost'), MembershipUnavailableError);
+  t.setStateDown(false);
+  t.settle('ALREADY_APPLIED');
+  t.clock.set('2026-01-11T00:00:00.000Z');
+  assert.equal(await t.service.runDue(), 1);
+  assert.equal((await t.sub())?.pausedByActivationId, 'lost');
+  assert.equal(await t.service.runDue(), 0);
+  assert.equal(t.provider.charges.length, 1);
 });

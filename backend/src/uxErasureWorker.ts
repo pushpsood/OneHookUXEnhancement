@@ -1,8 +1,12 @@
+import { randomUUID } from 'node:crypto';
+import { LambdaClient, InvokeCommand } from '@aws-sdk/client-lambda';
+import type { AwsCredentialIdentityProvider } from '@smithy/types';
 import { job, recordError, span } from './telemetry';
 import { EventSources, EventTypes, type UserDeletedDetail } from 'onehook-api-client/events';
 import {
   ChangeMessageVisibilityCommand,
   DeleteMessageCommand,
+  SendMessageCommand,
   ReceiveMessageCommand,
   type SQSClient,
 } from '@aws-sdk/client-sqs';
@@ -43,6 +47,7 @@ export interface QueueMessage {
 export interface ErasureQueue {
   /** Long-polls for up to `maxMessages` messages; resolves empty on timeout. Rejects when aborted. */
   receive(maxMessages: number, signal: AbortSignal): Promise<QueueMessage[]>;
+  confirm?(subject: string): Promise<void>;
   delete(receiptHandle: string): Promise<void>;
   /** Makes the message visible again right away (visibility timeout 0), without deleting it. */
   release(receiptHandle: string): Promise<void>;
@@ -179,6 +184,15 @@ export class SqsErasureQueue implements ErasureQueue {
     return messages;
   }
 
+  async confirm(subject: string): Promise<void> {
+    // Bind the reply to the configured AWS account, region and stage. Never use message fields for routing.
+    if (!QUEUE_URL_PATTERN.test(this.queueUrl) || !/\/OneHook-Matching-(gamma|prod)-UxErasure$/.test(this.queueUrl))
+      throw new Error('Invalid closure queue binding');
+    const QueueUrl = this.queueUrl.replace(/-Matching-(gamma|prod)-UxErasure$/, '-State-$1-Account-UX');
+    const result = await this.client.send(new SendMessageCommand({ QueueUrl, MessageBody: subject }));
+    if (!result.MessageId) throw new Error('Unconfirmed closure receipt');
+  }
+
   async delete(receiptHandle: string): Promise<void> {
     await this.client.send(new DeleteMessageCommand({ QueueUrl: this.queueUrl, ReceiptHandle: receiptHandle }));
   }
@@ -289,6 +303,7 @@ export class UxErasureWorker {
     let result: ErasureResult;
     try {
       result = await this.eraser.eraseUser(parsed.userId);
+      await this.queue.confirm?.(parsed.userId);
     } catch (error: unknown) {
       recordError(error);
       const finalAttempt = message.receiveCount >= this.maxReceiveCount;
@@ -369,4 +384,39 @@ export function loadUxErasureConfig(env: NodeJS.ProcessEnv = process.env): UxEra
     };
   }
   return { configured: true, queueUrl, region: match[1]!, concurrency, problems: [] };
+}
+
+// UserDeleted can sit in a queue long after it was published. Identity admits
+// a new batch at the start of processing. A failure leaves its receipt pending.
+export function withErasureAdmission(queueUrl: string, credentials: AwsCredentialIdentityProvider,
+                                     eraser: UserDataEraser, testInvoke?: (request: InvokeCommand) => Promise<unknown>): UserDataEraser {
+  const queue = QUEUE_URL_PATTERN.exec(queueUrl);
+  const stage = /^OneHook-Matching-(gamma|prod)-UxErasure$/.exec(queue?.[3] ?? '')?.[1];
+  if (!queue || !stage) throw new Error('Invalid erasure admission binding');
+  const region = queue[1]!;
+  const client = new LambdaClient({ region, credentials, maxAttempts: 1 });
+  const FunctionName = ['arn', 'aws', 'lambda', region, queue[2], 'function',
+    'OneHook-Identity-' + stage + '-AccountDecision', 'live'].join(':');
+  const invoke = testInvoke ?? (async (request: InvokeCommand) => {
+    const result = await client.send(request);
+    if (result.FunctionError || result.StatusCode !== 200 || !result.Payload) throw new Error('Identity unavailable');
+    return JSON.parse(Buffer.from(result.Payload).toString());
+  });
+  return {
+    async eraseUser(userId: string) {
+      const id = randomUUID();
+      const transition = async (phase: string) => {
+        const command = { v: 1, purpose: 'ERASURE_BATCH', scope: 'UX_ACCOUNT', subjects: [userId], id, phase };
+        const reply = await invoke(new InvokeCommand({ FunctionName, Payload: Buffer.from(JSON.stringify(command)) }));
+        if (!reply || typeof reply !== 'object' || Object.keys(reply).length !== 4 ||
+            !('v' in reply && reply.v === 1 && 'decision' in reply && reply.decision === 'ALLOW' &&
+              'id' in reply && reply.id === id && 'phase' in reply && reply.phase === phase))
+          throw new Error('Erasure deferred');
+      };
+      await transition('START');
+      const result = await eraser.eraseUser(userId);
+      await transition('FINISH');
+      return result;
+    },
+  };
 }

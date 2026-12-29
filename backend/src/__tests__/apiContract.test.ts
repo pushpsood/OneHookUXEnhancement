@@ -311,7 +311,7 @@ const membership = {
       if (userId === 'state-down') throw new MembershipUnavailableError('down');
       return membership.snapshots.get(userId) ?? { tier: SubscriptionTier.MUST };
     },
-    confirmProHandover: async (_userId: string, activationId: string) => { membership.confirmed.push(activationId); },
+    confirmProHandover: async (_userId: string, activationId: string) => { membership.confirmed.push(activationId); return 'APPLIED' as const; },
   },
 };
 

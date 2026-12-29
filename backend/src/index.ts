@@ -31,7 +31,7 @@ import { SQSClient } from '@aws-sdk/client-sqs';
 import {
   SqsErasureQueue,
   UxErasureWorker,
-  createUserDataEraser,
+  createUserDataEraser, withErasureAdmission,
   loadUxErasureConfig,
 } from './uxErasureWorker';
 import { ProHandoverWorker, ProRenewalScheduler } from './proHandoverWorker';
@@ -248,14 +248,14 @@ if (erasureConfig.problems.length > 0) {
         new SQSClient({ region: erasureConfig.region, credentials: awsCredentials }),
         erasureConfig.queueUrl,
       ),
-      eraser: createUserDataEraser(
+      eraser: withErasureAdmission(erasureConfig.queueUrl, awsCredentials, createUserDataEraser(
         sessionEraser(blobServiceClient.getContainerClient(contextualConfig.sessionContainerName),credential),
         chatQuota,
         {
           attachments: new AttachmentStore(blobServiceClient.getContainerClient(contextualConfig.sessionContainerName)),
           ...(proService ? { pro: proService } : {}),
         },
-      ),
+      )),
       concurrency: erasureConfig.concurrency,
     });
     erasureWorker.start();

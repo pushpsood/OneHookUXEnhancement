@@ -33,7 +33,7 @@ function harness(stateDown: () => boolean) {
       get: async () => ({ tier: SubscriptionTier.INFINITY }),
       confirmProHandover: async (_u, activationId) => {
         if (stateDown()) throw new MembershipUnavailableError('down');
-        confirmed.push(activationId);
+        confirmed.push(activationId); return 'APPLIED' as const;
       },
     },
   });

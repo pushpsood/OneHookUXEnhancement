@@ -6,6 +6,7 @@ import { PlaintextChatSessionStore, stableReference } from '../plaintextChatSess
 import { TableChatQuota, type QuotaTable } from '../chatQuota';
 import {
   SqsErasureQueue,
+  withErasureAdmission,
   UxErasureWorker,
   createUserDataEraser,
   loadUxErasureConfig,
@@ -413,6 +414,22 @@ test('a failing receive backs off and keeps polling', async () => {
 
 // ── SQS adapter and config ──────────────────────────────────────────────────
 
+test('closure receipt targets the same AWS account and stage and refuses uncertain delivery', async () => {
+  const sent: unknown[] = [];
+  const client = { send: async (cmd: {input: unknown}) => {
+    sent.push(cmd.input);
+    return sent.length === 1 ? {} : { MessageId: 'receipt' };
+  } };
+  const url = 'https://sqs.ap-south-1.amazonaws.com/123456789012/OneHook-Matching-gamma-UxErasure';
+  const queue = new SqsErasureQueue(client as never, url);
+  await assert.rejects(queue.confirm('user'), /Unconfirmed/);
+  await queue.confirm('user');
+  assert.deepEqual(sent[1], { QueueUrl: 'https://sqs.ap-south-1.amazonaws.com/123456789012/OneHook-State-gamma-Account-UX',
+    MessageBody: 'user' });
+  await assert.rejects(new SqsErasureQueue(client as never, url + '-other').confirm('user'), /binding/);
+  assert.equal(sent.length, 2);
+});
+
 test('SQS adapter long-polls the configured queue with the abort signal and maps receive counts', async () => {
   const sent: Array<{ command: string; input: Record<string, unknown>; options?: { abortSignal?: AbortSignal } }> = [];
   const client = {
@@ -460,4 +477,37 @@ test('config: off without a queue URL, rejects a non-SQS URL, parses the region'
     problems: [],
   });
   assert.equal(loadUxErasureConfig({ UX_ERASURE_CONCURRENCY: '99' }).concurrency, 4);
+});
+
+test('Identity admits Azure cleanup before deletion and tracks a failed batch until reconciliation', async () => {
+  const queue = 'https://sqs.ap-south-1.amazonaws.com/000000000000/OneHook-Matching-gamma-UxErasure';
+  const subject = '59626904-4cb6-4dc5-a9dc-647ff2f34391';
+  const phases: string[] = [];
+  const starts: string[] = [];
+  let held = true;
+  let interrupted = true;
+  const eraser = withErasureAdmission(queue, async () => { throw new Error('no AWS'); }, {
+    async eraseUser() {
+      phases.push('DELETE');
+      if (interrupted) throw new Error('upload timeout');
+      return {sessionBlobs:1,ledgerRows:0};
+    },
+  }, async request => {
+    assert.equal(request.input.FunctionName, 'arn:aws:lambda:ap-south-1:000000000000:function:OneHook-Identity-gamma-AccountDecision:live');
+    assert.ok(request.input.Payload instanceof Uint8Array);
+    const { id, phase, subjects, scope } = JSON.parse(Buffer.from(request.input.Payload).toString());
+    assert.deepEqual(subjects,[subject]);
+    assert.equal(scope,'UX_ACCOUNT');
+    phases.push(phase);
+    if (phase === 'START') starts.push(id);
+    else assert.equal(id, starts.at(-1));
+    return {v:1, id, phase, decision:held ? 'DEFER' : 'ALLOW'};
+  });
+  await assert.rejects(eraser.eraseUser(subject),/deferred/);
+  held = false;
+  await assert.rejects(eraser.eraseUser(subject),/timeout/);
+  interrupted = false;
+  await eraser.eraseUser(subject);
+  assert.equal(new Set(starts).size,3);
+  assert.deepEqual(phases,['START','START','DELETE','START','DELETE','FINISH']);
 });

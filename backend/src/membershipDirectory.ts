@@ -33,8 +33,8 @@ export const NO_GRACE_END_REASONS: ReadonlySet<MembershipEndReason> = new Set(['
 
 export interface MembershipDirectory {
   get(userId: string): Promise<MembershipSnapshot>;
-  /** Tells State that Mr OneHook settled the member's Pro subscription for this activation. Idempotent. */
-  confirmProHandover(userId: string, activationId: string): Promise<void>;
+  /** Ask State for a terminal decision while billing is durably reserved. */
+  confirmProHandover(userId: string, activationId: string): Promise<'APPLIED' | 'NOT_PENDING' | 'ALREADY_APPLIED'>;
 }
 
 /** The membership could not be read or confirmed. Never treat it as "not a member": retry later. */
