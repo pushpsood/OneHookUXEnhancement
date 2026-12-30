@@ -2,7 +2,7 @@
 
 Mr OneHook is OneHook’s chat assistant for matchmaking, date planning, relationship conversations, emotional support and product help. This repository contains the Node.js API, the Smithy SDK, the feedback workers and their Azure infrastructure. The web and mobile apps and the AWS services that own profiles, eligibility and matching live in other repositories.
 
-**Start here** · [Run locally](#local-development) · [API reference](#api-endpoints) · [Client SDK](sdk/README.md) · [MACRS 2.0](#macrs-20-in-personal-chat) · [Feedback and review](#feedback-and-review) · [Geography and forecasts](backend/data/README.md) · [Deployment](#deployment) · [Gamma operations](serverless/README.md)
+**Start here** · [Repository map](#project-structure) · [Documentation](docs/README.md) · [Run locally](#local-development) · [API reference](#api-endpoints) · [Client SDK](sdk/README.md) · [MACRS 2.0](#macrs-20-in-personal-chat) · [Feedback and review](#feedback-and-review) · [Geography and forecasts](backend/data/README.md) · [Deployment](#deployment) · [Gamma operations](serverless/README.md)
 
 Try the [public gamma guide](https://chatbot.gamma.onehook.club/guide/) for product questions. To test multi-turn planning, sign in and use the **same saved personal chat** for all three messages.
 
@@ -403,7 +403,7 @@ The [SDK contract](sdk/README.md#profile-cards-in-personal-chat) uses `nextStep.
 - **Strategy reflection** uses outcomes such as rejection, repeated questions and disengagement to adjust the next response. Recent actions, role guidance and corrective lessons share the existing [encrypted Gamma preference record](docs/gamma-member-storage.md). The active conversation window is ten minutes. Preferences expire 90 days after the last update.
 - **Member controls** include “Show my memory”, “Disable match learning”, “Enable match learning” and “Forget my memory”. Disabling learning clears learned match signals and stops the history boost. Matching eligibility still applies.
 
-See the [decision record](docs/macrs-planner-proposal.md), [sequence and release checks](docs/recommendations.md), [planner tests](backend/src/__tests__/actPlanner.test.ts) and [follow-up tests](backend/src/__tests__/recommendations.test.ts).
+See the [decision record](docs/macrs-planner.md), [sequence and release checks](docs/recommendations.md), [planner tests](backend/src/__tests__/actPlanner.test.ts) and [follow-up tests](backend/src/__tests__/recommendations.test.ts).
 
 ### Verifying the Gamma flow
 
@@ -701,7 +701,7 @@ version. Nothing in this repo writes into OneHookPlatform.
 
 The [Smithy service](sdk/model/mr-onehook.smithy) defines **18 operations**. Two are public, 15 require a member identity and one requires a portal super-admin. See the [SDK operation table](sdk/README.md#overview-table) for command names and success codes. The routes are registered in
 `backend/src/app.ts` (`/health`, public chat), `backend/src/contextRoutes.ts` (member chat, sessions and feedback),
-`backend/src/attachmentRoutes.ts` and `backend/src/proRoutes.ts`. Member
+`backend/src/attachments/attachmentRoutes.ts` and `backend/src/pro/proRoutes.ts`. Member
 routes take the member's **Cognito ID token** as `Authorization: Bearer <token>`. Errors are
 `{"error": "<CODE or message>"}`, plus `requestId` on the member chat route.
 
@@ -985,7 +985,7 @@ For a match-aware question, the client should:
 
 UX Enhancement reauthorizes the match, verifies the certificates, uses the certified messages only for that model request, and discards them. It does not provide a message-ingestion endpoint and does not maintain a match-message copy in Azure.
 
-[`CONTEXTUAL_AI_IMPLEMENTATION_PLAN.md`](./CONTEXTUAL_AI_IMPLEMENTATION_PLAN.md) records the original design, consent and rollout plan. It predates the current code in places: it still describes access tokens with a `context.chat` permission, a `custom:tier` claim and an `ONEHOOK_DATA_API_SCOPE` OAuth scope, none of which the backend uses now. Its section 11 rollout tests and section 12 dependencies are plans, not a record of completed work.
+The [original implementation plan](docs/history/contextual-ai-implementation-plan.md) preserves the early design and consent decisions. Its token, tier and scope examples predate the current [authentication contract](#how-member-tokens-are-verified). Use the [release runbook](docs/azure-pipelines.md) for current checks.
 
 ## Activation status
 
@@ -1141,12 +1141,12 @@ Terraform uses the AzureRM backend in `infra/main.tf`: resource group `onehook-t
   GPL-3.0-or-later (see `node_modules/ffmpeg-static/ffmpeg.LICENSE` and `ffmpeg.README`, which link the source).
   The backend only runs it as a separate program on the server; it is not linked into our code and not
   shipped to members' devices. Changing or redistributing the binary would bring the GPL's source-code duties.
-- **libheif** (HEIC photos converted to JPEG for the vision model, `backend/src/heicImage.ts`) comes from the
+- **libheif** (HEIC photos converted to JPEG for the vision model, `backend/src/attachments/heicImage.ts`) comes from the
   `libheif-js` 1.23.5 package: an unmodified Emscripten (WebAssembly) build of libheif under **LGPL-3.0**
   (`package.json` `"license": "LGPL-3.0"`; see `node_modules/libheif-js/LICENSE` and
   `node_modules/libheif-js/libheif-wasm/LICENSE`; source at https://github.com/catdad-experiments/libheif-js,
   built from https://github.com/strukturag/libheif). It is loaded through `heic-decode` 2.1.0 (ISC, per its
-  `package.json`), runs only on the server in a worker thread (`backend/src/heicWorker.ts`) and is never shipped
+  `package.json`), runs only on the server in a worker thread (`backend/src/attachments/heicWorker.ts`) and is never shipped
   to members' devices. This follows the same policy as ffmpeg above: used unmodified, on the server. The
   LGPL's duties (letting recipients relink or replace the library, and providing its source or a written offer)
   apply only if this service is redistributed (for example, handing someone the built package or a container
@@ -1157,77 +1157,25 @@ Terraform uses the AzureRM backend in `infra/main.tf`: resource group `onehook-t
 
 ## Project Structure
 
-```text
-OneHookUXEnhancement/
-├── azure-pipelines.yml                # GitHub main → build → gamma. Production is opt-in.
-├── pipelines/                         # API release, testing, trace checks and Terraform plan filter
-├── automation/review/                 # Ticket state machine, GitHub App, proof and API replay runners
-├── serverless/                        # Gamma Container Apps, jobs, identities, image and release scripts
-├── .github/workflows/sdk.yml          # Publish the generated client to npm
-├── docs/agent.md                      # Capability registry and retry semantics
-├── docs/azure-pipelines.md            # Connection and deployment runbook
-├── backend/
-│   ├── src/
-│   │   ├── index.ts                   # Wires Azure/AWS clients, product-context cache, erasure worker; listens; SIGTERM shutdown
-│   │   ├── app.ts                     # Express app: CORS, JSON limit, /health, public chat, member router, 404/error handlers
-│   │   ├── auth.ts                    # Cognito ID-token verification (jose, JWKS) and tier resolution
-│   │   ├── contextConfig.ts           # Member-route and session configuration from env
-│   │   ├── contextRoutes.ts           # Member chat and session routes
-│   │   ├── contextTypes.ts            # Request parsing and validation
-│   │   ├── contextPrompt.ts           # Member system prompt and model-response parsing
-│   │   ├── chatQuota.ts               # Free plan daily counters (Table chatquota)
-│   │   ├── agent/                     # Turn lifecycle, specialists, guardrails and recommendation planning
-│   │   ├── feedback/                  # Rating receipts, intake Function, diagnosis and Admin API
-│   │   ├── telemetry.ts               # Redacted request and dependency spans
-│   │   ├── static/guide/              # Gamma-only product guide and browser stream reader
-│   │   ├── knowledge/                 # Product guide index and reviewed public references
-│   │   ├── memberRouting.ts           # Shared member-route helpers: rate limit, idempotency key, plan resolution
-│   │   ├── proSubscriptionService.ts  # Mr OneHook Pro: plan, purchase, renewals, refunds, handover, kept plan
-│   │   ├── proStore.ts                # Pro table (Table mronehookpro), ETag-conditional documents
-│   │   ├── proPayments.ts             # Payment provider interface (StoreKit-shaped) and the fake provider
-│   │   ├── proRoutes.ts               # /api/member/mr-onehook-pro routes
-│   │   ├── proHandoverWorker.ts       # Membership Pro handover SQS consumer; the renewal job scheduler
-│   │   ├── membershipDirectory.ts     # What Pro needs from State (fails closed until State provides it)
-│   │   ├── attachmentRoutes.ts        # Attachment upload, status and content routes
-│   │   ├── attachmentTypes.ts         # File type from the bytes (incl. Office ZIP directory checks)
-│   │   ├── attachmentStore.ts         # Attachment blobs (pending, ephemeral, saved)
-│   │   ├── attachmentProcessor.ts     # Extraction, cost metering, background processing queue
-│   │   ├── attachmentAi.ts            # Azure vision, transcription and Document Intelligence readers
-│   │   ├── attachmentUsage.ts         # Monthly processing allowance and burst limit
-│   │   ├── oneHookDataClient.ts       # State AI-context client (SigV4)
-│   │   ├── state/                     # Encrypted Gamma chat state, migration and offline export
-│   │   ├── plaintextChatSessionStore.ts # Shared chat types and the legacy Blob adapter
-│   │   ├── matchingStatusClient.ts    # State matching-mode read before a profile search
-│   │   ├── matchingSuggestionClient.ts # Legacy recorder, disabled in personal chat
-│   │   ├── sigv4Signer.ts             # SigV4 signing for execute-api
-│   │   ├── azureAwsCredentials.ts     # Managed identity token -> STS AssumeRoleWithWebIdentity
-│   │   ├── uxErasureWorker.ts         # UserDeleted SQS consumer: erases AI sessions, attachments, counters and Pro rows
-│   │   ├── generated/apiManifest.ts   # Generated from OneHookBackend Smithy models; do not edit
-│   │   ├── generated/mrOneHookApiManifest.ts # Generated from sdk/model; do not edit
-│   │   ├── generated/mrOneHookModels.ts      # Request/response types generated from sdk/model; do not edit
-│   │   └── __tests__/                 # node:test suite, incl. contract/ (route and outbound-call scan, vendored OpenAPI) and e2e/
-│   ├── data/                          # GeoNames snapshot, digest and refresh instructions
-│   ├── scripts/e2e.mjs                # npm run test:e2e: the e2e/ tests on Azurite (in-memory Azure Storage)
-│   ├── package.json
-│   └── tsconfig.json
-├── sdk/                               # MrOneHookService model + the onehook-mr-onehook-client npm package
-│   ├── README.md                      # Package README published to npm
-│   ├── model/mr-onehook.smithy
-│   ├── scripts/                       # assemble.mjs (package), manifest.mjs (route manifest + copies), verify-readme.mjs
-│   └── test/
-├── infra/
-│   ├── main.tf                        # Shared services, storage and stage settings
-│   ├── feedback-gamma.bicep            # Intake Function and queue infrastructure
-│   ├── monitor-gamma.bicep             # Log Analytics and data collection
-│   ├── variables.tf
-│   ├── identity/                      # Independent Entra application registration and state
-│   ├── outputs.tf
-│   └── stages/                        # <stage>.tfvars and <stage>.backend.hcl for gamma and prod
-├── docs/mr-onehook-pro.md             # Mr OneHook Pro: plans, subscription rules, attachments, State contract
-├── CONTEXTUAL_AI_IMPLEMENTATION_PLAN.md
-└── README.md
-```
+Start with the [documentation index](docs/README.md) for member flows, decisions and operations. The table below points to the code that owns each responsibility.
 
+| Area | Entry points |
+| --- | --- |
+| API startup and configuration | [Server](backend/src/index.ts), [Express routes](backend/src/app.ts), [member settings](backend/src/contextConfig.ts) and [authentication](backend/src/auth.ts) |
+| Member chat | [Chat and session routes](backend/src/contextRoutes.ts), [input validation](backend/src/contextTypes.ts), [request limits and plans](backend/src/memberRouting.ts) and [quota](backend/src/chatQuota.ts) |
+| Agent decisions | [Turn coordinator](backend/src/agent/runTurn.ts), [specialists](backend/src/agent/specialists.ts), [recommendations](backend/src/agent/recommendations.ts) and [response checks](backend/src/agent/guardrails.ts) |
+| Product help and local knowledge | [Public guide](backend/src/static/guide/), [local tools](backend/src/knowledge/) and [geography data](backend/data/README.md) |
+| Pro and membership | [Subscriptions, payments, handover and the State membership client](backend/src/pro/) |
+| Attachments | [Upload routes, storage, processing, usage limits, image conversion and queue](backend/src/attachments/) |
+| Member data | [Encrypted state and migration](backend/src/state/), [session types and Blob adapter](backend/src/plaintextChatSessionStore.ts) and [account erasure](backend/src/uxErasureWorker.ts) |
+| Feedback and review | [Member ratings and intake](backend/src/feedback/), [Function package](backend/worker/) and [engineering review automation](automation/review/README.md) |
+| Service calls | [OneHook SDK adapter](backend/src/oneHookApiClient.ts), [authorized context](backend/src/oneHookDataClient.ts), [AWS credentials](backend/src/azureAwsCredentials.ts) and [request signing](backend/src/sigv4Signer.ts) |
+| API contracts | [Smithy model](sdk/model/mr-onehook.smithy), [SDK build scripts](sdk/scripts/), [client documentation](sdk/README.md) and [publishing workflow](.github/workflows/sdk.yml) |
+| Verification | [API tests](backend/src/__tests__/), [SDK tests](sdk/test/), [local test runners](backend/scripts/) and [Gamma checks](scripts/) |
+| Releases | [Azure Pipelines entry point](azure-pipelines.yml), [build and release steps](pipelines/) and [Gamma workloads](serverless/README.md) |
+| Infrastructure | [Terraform and Bicep](infra/), [stage settings](infra/stages/) and [Entra identity](infra/identity/) |
+
+The files in [generated](backend/src/generated/) come from the two services’ contracts. Follow [local setup](#setup) to regenerate them. The [Matching binding generator](backend/scripts/matching-binding.mjs) also reads the sibling OneHookBackend build.
 
 ## Stages and custom domains
 

@@ -2,9 +2,7 @@
 
 Mr OneHook Pro is a subscription of its own, separate from the OneHook membership. This document covers
 the plans, the Pro subscription and its edge cases, attachments, what OneHookBackend (State) must provide,
-and what the apps must do. The code is in `backend/src/pro*.ts`, `backend/src/attachment*.ts` and
-`backend/src/membershipDirectory.ts` with `backend/src/stateMembershipClient.ts`; the API is
-`sdk/model/mr-onehook.smithy`.
+and what the apps must do. See the [Pro service](../backend/src/pro/), [State membership client](../backend/src/pro/stateMembershipClient.ts), [attachment processing](../backend/src/attachments/) and [Smithy contract](../sdk/model/mr-onehook.smithy).
 
 ## Plans
 
@@ -104,7 +102,7 @@ subscription row is gone the job cannot find the member, so nothing renews.
 
 ## Payments
 
-All charges go through `ProPaymentProvider` (`backend/src/proPayments.ts`). The interface follows StoreKit 2,
+All charges go through `ProPaymentProvider` (`backend/src/pro/proPayments.ts`). The interface follows StoreKit 2,
 which iOS must use for in-app digital subscriptions: a purchase carries the provider's proof (the signed
 transaction, bought with `appAccountToken` = the Cognito `sub`), and the provider returns a stable
 transaction id. `capabilities` says whether the server may renew and refund. The App Store renews by

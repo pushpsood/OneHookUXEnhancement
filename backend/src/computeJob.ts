@@ -3,16 +3,16 @@ import { BlobServiceClient } from '@azure/storage-blob';
 import { SQSClient } from '@aws-sdk/client-sqs';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AttachmentStore } from './attachmentStore';
-import { AttachmentProcessingQueue } from './attachmentProcessor';
-import { AttachmentUsageLedger } from './attachmentUsage';
+import { AttachmentStore } from './attachments/attachmentStore';
+import { AttachmentProcessingQueue } from './attachments/attachmentProcessor';
+import { AttachmentUsageLedger } from './attachments/attachmentUsage';
 import { loadContextualFeatureConfig } from './contextConfig';
 import { sessionEraser,fileKeys } from './state/runtime';
 import { mediaProcessor, stateDependencies } from './computeDependencies';
 import { drainBatches, workerRole } from './computeMode';
-import { deliverMedia, mediaClient, mediaKey, receiveMedia } from './mediaQueue';
+import { deliverMedia, mediaClient, mediaKey, receiveMedia } from './attachments/mediaQueue';
 import { withErasureAdmission, SqsErasureQueue, UxErasureWorker, createUserDataEraser, loadUxErasureConfig } from './uxErasureWorker';
-import { ProHandoverWorker } from './proHandoverWorker';
+import { ProHandoverWorker } from './pro/proHandoverWorker';
 import { job, monitor } from './telemetry';
 
 // Each execution is finite. No HTTP listener, polling daemon or embedded scheduler.

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { ProBillingPeriod } from './generated/mrOneHookModels';
+import type { ProBillingPeriod } from '../generated/mrOneHookModels';
 
 /**
  * Payment rail for Mr OneHook Pro. Every charge and refund goes through this interface, so no other module

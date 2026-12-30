@@ -1,16 +1,16 @@
 import type { ContextualFeatureConfig } from '../contextConfig';
 import { buildMessageExcerpts, type ContextualChatInput, type AiVisibleMatchContext, type MessageExcerpt } from '../contextTypes';
 import type { PromptAttachment } from '../contextPrompt';
-import type { StoredAttachment } from '../attachmentStore';
+import type { StoredAttachment } from '../attachments/attachmentStore';
 import type { ExcerptSpeaker } from '../generated/mrOneHookModels';
-import { PROMPT_ATTACHMENT_CHARACTERS, PROMPT_CHARACTERS_PER_ATTACHMENT } from '../attachmentProcessor';
+import { PROMPT_ATTACHMENT_CHARACTERS, PROMPT_CHARACTERS_PER_ATTACHMENT } from '../attachments/attachmentProcessor';
 import {
   ATTACHMENT_KINDS, mergeCertifiedItems, MessageCertificateError, sameDigest,
   unavailableCertificateVerifier, type CertifiedItem, type MessageCertificateVerifier,
 } from '../messageCertificates';
-import type { AttachmentStore } from '../attachmentStore';
-import type { AttachmentProcessor } from '../attachmentProcessor';
-import type { AttachmentUsageLedger } from '../attachmentUsage';
+import type { AttachmentStore } from '../attachments/attachmentStore';
+import type { AttachmentProcessor } from '../attachments/attachmentProcessor';
+import type { AttachmentUsageLedger } from '../attachments/attachmentUsage';
 
 export interface AttachmentServices {
   store: AttachmentStore;

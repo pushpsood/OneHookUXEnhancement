@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SubscriptionTier } from 'onehook-api-client';
-import { StateMembershipClient } from '../stateMembershipClient';
-import { MembershipUnavailableError } from '../membershipDirectory';
+import { StateMembershipClient } from '../pro/stateMembershipClient';
+import { MembershipUnavailableError } from '../pro/membershipDirectory';
 
 /** State's IAM-only membership operations through the generated client: signed, parsed, fail closed. */
 function client(answer: (url: URL, init: RequestInit) => Response) {

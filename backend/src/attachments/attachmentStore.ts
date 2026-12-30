@@ -5,9 +5,9 @@ import type {
   AttachmentSource,
   AttachmentStatus,
   ChatAttachment,
-} from './generated/mrOneHookModels';
-import { isUuid } from './contextTypes';
-import { stableReference } from './plaintextChatSessionStore';
+} from '../generated/mrOneHookModels';
+import { isUuid } from '../contextTypes';
+import { stableReference } from '../plaintextChatSessionStore';
 
 /**
  * Attachments in the private `aisessions` container, next to the sessions, under three prefixes:
@@ -109,7 +109,7 @@ export function toChatAttachment(record: AttachmentRecord): ChatAttachment {
 
 export class AttachmentStore {
   constructor(private readonly container: ContainerClient, private readonly now: () => Date = () => new Date(),
-    private readonly keys?:()=>Promise<import('./sealedEnvelope').SealedEnvelope>) {}
+    private readonly keys?:()=>Promise<import('../sealedEnvelope').SealedEnvelope>) {}
 
   private async encode(path:string,bytes:Uint8Array){
     return this.keys ? (await this.keys()).sealBytes('files-v1/'+path,bytes) : bytes;

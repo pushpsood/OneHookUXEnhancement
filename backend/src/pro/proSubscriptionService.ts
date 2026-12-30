@@ -1,5 +1,5 @@
 import { proPartitionKey } from './proStore.js';
-import { dependencyFault, recordError } from './telemetry';
+import { dependencyFault, recordError } from '../telemetry';
 import { createHash, randomUUID } from 'node:crypto';
 import type { SubscriptionTier } from 'onehook-api-client';
 import { includesMrOneHookPro } from 'onehook-api-client/membership';
@@ -10,7 +10,7 @@ import type {
   ProNoticeKind,
   ProRefundStatus,
   ProSubscriptionStatus,
-} from './generated/mrOneHookModels';
+} from '../generated/mrOneHookModels';
 import {
   MembershipUnavailableError,
   NO_GRACE_END_REASONS,

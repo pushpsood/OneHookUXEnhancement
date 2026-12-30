@@ -1,4 +1,4 @@
-import { dependencyFault } from './telemetry';
+import { dependencyFault } from '../telemetry';
 import { createHash } from 'node:crypto';
 import { odata, type TableClient } from '@azure/data-tables';
 

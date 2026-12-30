@@ -1,4 +1,4 @@
-import { RowChangedError, RowExistsError, ProStoreUnavailableError, type ProTable, type ProTableRow } from '../../proStore';
+import { RowChangedError, RowExistsError, ProStoreUnavailableError, type ProTable, type ProTableRow } from '../../pro/proStore';
 
 /** An in-memory {@link ProTable} with real ETag semantics (insert-if-absent, replace-on-ETag). */
 export class MemoryProTable implements ProTable {

@@ -1,15 +1,15 @@
-import { recordError } from './telemetry';
+import { recordError } from '../telemetry';
 import type { NextFunction, Request, Response, Router } from 'express';
-import type { ChatSessionPlanPolicy, ContextualFeatureConfig } from './contextConfig';
-import type { ContextualServices } from './contextRoutes';
+import type { ChatSessionPlanPolicy, ContextualFeatureConfig } from '../contextConfig';
+import type { ContextualServices } from '../contextRoutes';
 import type {
   GetMrOneHookProResponseContent,
   MrOneHookPlan,
   ProBillingPeriod,
   ProNotice,
   ProSubscription,
-} from './generated/mrOneHookModels';
-import { idempotencyKeyOf, pathParam } from './memberRouting';
+} from '../generated/mrOneHookModels';
+import { idempotencyKeyOf, pathParam } from '../memberRouting';
 import { ProStoreUnavailableError, RowChangedError } from './proStore';
 import {
   ProRequestError,
@@ -19,7 +19,7 @@ import {
   type ProMemberState,
   type SubscriptionDoc,
 } from './proSubscriptionService';
-import { nextMonthStart } from './attachmentUsage';
+import { nextMonthStart } from '../attachments/attachmentUsage';
 
 /**
  * Mr OneHook Pro routes (member token, the shared 20 requests per minute):

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { SubscriptionTier } from 'onehook-api-client';
-import { ProStore } from '../proStore';
+import { ProStore } from '../pro/proStore';
 import {
   addMonths,
   CONTINUATION_ROW,
@@ -13,9 +13,9 @@ import {
   parseContinuation,
   parseSubscription,
   yearlyRefund,
-} from '../proSubscriptionService';
-import { FakeProPaymentProvider, FAKE_TOKENS } from '../proPayments';
-import { MembershipUnavailableError, type MembershipSnapshot } from '../membershipDirectory';
+} from '../pro/proSubscriptionService';
+import { FakeProPaymentProvider, FAKE_TOKENS } from '../pro/proPayments';
+import { MembershipUnavailableError, type MembershipSnapshot } from '../pro/membershipDirectory';
 import { MemoryProTable, manualClock } from './helpers/memoryProTable';
 
 /**

@@ -1,7 +1,9 @@
 .idea/
 .DS_Store
 .junie/
-node_modules/
+# Cover both installed directories and local dependency symlinks.
+node_modules
+__pycache__/
 
 # Environment secrets
 .env

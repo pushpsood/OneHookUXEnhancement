@@ -1,5 +1,5 @@
-import { dependencyFault } from './telemetry';
-import { RowChangedError, RowExistsError, type ProStore } from './proStore';
+import { dependencyFault } from '../telemetry';
+import { RowChangedError, RowExistsError, type ProStore } from '../pro/proStore';
 
 /**
  * The file-processing allowance of a Pro member: chat stays unlimited, but reading files costs money

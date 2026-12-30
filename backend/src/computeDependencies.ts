@@ -3,18 +3,18 @@ import { getBearerTokenProvider } from '@azure/identity';
 import type { TokenCredential } from '@azure/core-auth';
 import type { ContextualFeatureConfig } from './contextConfig';
 import { SigV4RequestSigner } from './sigv4Signer';
-import { AttachmentProcessor, FfmpegFrameExtractor, resolveFfmpegPath } from './attachmentProcessor';
+import { AttachmentProcessor, FfmpegFrameExtractor, resolveFfmpegPath } from './attachments/attachmentProcessor';
 import { TableClient } from '@azure/data-tables';
 import { TableChatQuota } from './chatQuota';
 import { createAzureWebIdentityCredentialProvider } from './azureAwsCredentials';
 import { fromNodeProviderChain } from '@aws-sdk/credential-providers';
 import type { AwsCredentialIdentityProvider } from '@smithy/types';
-import { AzureProTable, ProStore } from './proStore';
-import { ProSubscriptionService } from './proSubscriptionService';
-import { FakeProPaymentProvider } from './proPayments';
-import { unavailableMembershipDirectory } from './membershipDirectory';
-import { StateMembershipClient } from './stateMembershipClient';
-import { AzureDocumentReader, AzureTranscriber, AzureVisionReader } from './attachmentAi';
+import { AzureProTable, ProStore } from './pro/proStore';
+import { ProSubscriptionService } from './pro/proSubscriptionService';
+import { FakeProPaymentProvider } from './pro/proPayments';
+import { unavailableMembershipDirectory } from './pro/membershipDirectory';
+import { StateMembershipClient } from './pro/stateMembershipClient';
+import { AzureDocumentReader, AzureTranscriber, AzureVisionReader } from './attachments/attachmentAi';
 
 // Construction only. Jobs choose which consumers to run and never import the HTTP entry point.
 export function stateDependencies(contextualConfig: ContextualFeatureConfig, credential: TokenCredential,

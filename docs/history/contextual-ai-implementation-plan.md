@@ -1,6 +1,6 @@
 # Mr OneHook Product, Connection Context, and Session Plan
 
-**Gamma status**  See the [journey review](#12-gamma-journey-review) for what has been exercised and which release gates remain. The earlier design sketches describe intent. The Smithy contracts and release tests define current behavior.
+> **Historical plan.** For current behavior see the [API contract](../../README.md#api-endpoints), [member guide](../agent.md) and [release checks](../azure-pipelines.md). The [journey review](#12-gamma-journey-review) reflects the rollout at the time of writing.
 
 **Approved boundary**   Match-to-match messages remain end-to-end encrypted on user devices and are never mirrored by UX Enhancement. Mr OneHook AI sessions may be application-readable in private Azure Storage according to verified Cognito tier policy.
 
@@ -265,14 +265,14 @@ Before activation:
 
 ## 12. Gamma journey review
 
-A successful model response alone cannot establish that a user completed a task. Use the checks below for release decisions. The [agent guide](docs/agent.md) covers commands, consent and operating limits. GitHub main triggers Azure Pipelines for the assistant. Production stays disabled. Web and native release trains are separate.
+A successful model response alone cannot establish that a user completed a task. Use the checks below for release decisions. The [agent guide](../agent.md) covers commands, consent and operating limits. GitHub main triggers Azure Pipelines for the assistant. Production stays disabled. Web and native release trains are separate.
 
 | Journey | What could go wrong | Observable outcome and test |
 | --- | --- | --- |
 | Product help | Confusing a pause with erasure or unhooking | Reviewed answers explain what will be lost before a member acts. Verify against the Settings confirmation and the product guide. Run the same questions against public and signed-in chat. |
 | Matching | A generic tip can hide a full slot, erasing profile, paused discovery or restrictive filters | Review the caller’s live State, preferences and saved suggestion. Test partial service failures. An unavailable read cannot justify a claim about a member. |
 | Discover change | A model can claim success without a write or lose a negative qualification | A direct request previews recognized interests. Reusing saved interests requires an explicit personal command. An unsupported request stays unchanged. Verify cancellation, a wrong owner, replay, one confirmed write, then read the actual candidate attribution. |
-| Connection | A returned like does not itself prove access to a conversation | Wait for both State projections, test common ground and a date based on shared interests, unhook, then require both endpoints to deny the old scope. [Disposable test](scripts/gamma-matchmaking.mjs) uses only two synthetic adults. |
+| Connection | A returned like does not itself prove access to a conversation | Wait for both State projections, test common ground and a date based on shared interests, unhook, then require both endpoints to deny the old scope. [Disposable test](../../scripts/gamma-matchmaking.mjs) uses only two synthetic adults. |
 | Couples | A canned exercise can miss what the member just said | A weekly check-in asks about a specific moment, follows the reply and turns the next request into a draft. Exercise a topic change, a request for distance and the immediate safety path. No message is sent to the partner. |
 | Reflection and support | Advice can pressure someone into contact | In a saved chat, test listening, repair and boundaries. Do not reuse a request for space as a cue to initiate joint activities. Automated examples do not establish safety or quality across languages. Human review remains necessary. |
 | Date planning | An autocomplete result may fail to resolve. Old preferences can override new instructions. A stale forecast can read as live availability. | Try manual input, country-first provider labels, an ambiguous region, a revised activity, exclusions, mobility, price, changing city, invalid time, provider overload and an outage. Verify sources, local time and an honest fallback. |

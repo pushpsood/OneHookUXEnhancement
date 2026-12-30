@@ -3,9 +3,9 @@ import type { ContainerClient } from '@azure/storage-blob';
 import { QueueClient } from '@azure/storage-queue';
 import type { AttachmentProcessingQueue } from './attachmentProcessor';
 import type { AttachmentRecord, AttachmentStore } from './attachmentStore';
-import { isUuid } from './contextTypes';
-import { SealedEnvelope, envelopeKey } from './sealedEnvelope';
-import { traceparent, job } from './telemetry';
+import { isUuid } from '../contextTypes';
+import { SealedEnvelope, envelopeKey } from '../sealedEnvelope';
+import { traceparent, job } from '../telemetry';
 
 const purpose = 'mr-media-gamma/v1';
 export const queueName = 'mr-media-gamma';

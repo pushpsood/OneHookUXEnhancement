@@ -1,11 +1,11 @@
-import { job as backgroundJob, recordError, span, traceparent } from './telemetry';
+import { job as backgroundJob, recordError, span, traceparent } from '../telemetry';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { AttachmentFailureReason, AttachmentKind } from './generated/mrOneHookModels';
-import type { AttachmentCostRates } from './contextConfig';
+import type { AttachmentFailureReason, AttachmentKind } from '../generated/mrOneHookModels';
+import type { AttachmentCostRates } from '../contextConfig';
 import { AttachmentUsageUnavailableError, type AttachmentUsageLedger } from './attachmentUsage';
 import type { AttachmentRecord, AttachmentStore, StoredAttachment } from './attachmentStore';
 import { HeicJpegConverter, type ImageConverter } from './heicImage';
