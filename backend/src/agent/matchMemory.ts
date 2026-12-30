@@ -27,6 +27,7 @@ interface Impression {
   tags: string[];
   until: number;
   reaction?: 'open' | 'dwell' | 'skip';
+  pendingSkip?: boolean;
 }
 export interface MatchMemory {
   turns?: DeliveredAct[];
@@ -50,7 +51,7 @@ export function emptyMemory(): MatchMemory {
 
 // A receipt is random, bound to a server-selected card in this member's own state and short lived.
 // Replace weaker observations instead of repeatedly crediting opens or a retried turn.
-export function observe(state: MatchMemory, events: string[], now: number) {
+export function observe(state: MatchMemory, events: string[], now: number, standalone = false) {
   state.impressions = state.impressions.filter(i => i.until > now);
   const weight = { open: 1, dwell: 2, skip: -3 };
   let skipped = 0, opened = 0;
@@ -61,7 +62,11 @@ export function observe(state: MatchMemory, events: string[], now: number) {
     const prior = item.reaction ? weight[item.reaction] : 0;
     if (Math.abs(prior) >= Math.abs(weight[action])) continue;
     item.reaction = action;
-    if (action === 'skip') skipped++;
+    if (action === 'skip') {
+      skipped++;
+      // Let the next planner turn reflect on a separately delivered skip exactly once.
+      if (standalone) item.pendingSkip = true;
+    }
     else opened++;
     for (const tag of item.tags) {
       const key = topic(tag);

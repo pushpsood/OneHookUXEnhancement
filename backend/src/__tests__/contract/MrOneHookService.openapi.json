@@ -1307,6 +1307,104 @@
                 }
             }
         },
+        "/api/member/product-connection-chat/recommendation-events": {
+            "post": {
+                "description": "Record actions on member-bound suggestion receipts, independently of chat turns.\nAcknowledge the batch only after storage succeeds or there is nothing eligible to learn.",
+                "operationId": "SubmitRecommendationEvents",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/SubmitRecommendationEventsRequestContent"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "description": "SubmitRecommendationEvents 200 response",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SubmitRecommendationEventsResponseContent"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "BadRequestError 400 response",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/BadRequestErrorResponseContent"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "UnauthorizedError 401 response",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/UnauthorizedErrorResponseContent"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NotFoundError 404 response",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/NotFoundErrorResponseContent"
+                                }
+                            }
+                        }
+                    },
+                    "413": {
+                        "description": "PayloadTooLargeError 413 response",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/PayloadTooLargeErrorResponseContent"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "TooManyRequestsError 429 response",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/TooManyRequestsErrorResponseContent"
+                                }
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "InternalServerError 500 response",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/InternalServerErrorResponseContent"
+                                }
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "ServiceUnavailableError 503 response",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ServiceUnavailableErrorResponseContent"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/api/member/product-connection-chat/sessions": {
             "get": {
                 "description": "The member's saved chat sessions, newest first (expired ones are left out).\n503 `CHAT_SESSION_STORAGE_TEMPORARILY_UNAVAILABLE` when the store cannot be read.",
@@ -3355,6 +3453,37 @@
                 },
                 "required": [
                     "accepted"
+                ]
+            },
+            "SubmitRecommendationEventsRequestContent": {
+                "type": "object",
+                "format": "password",
+                "properties": {
+                    "events": {
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        }
+                    }
+                },
+                "required": [
+                    "events"
+                ]
+            },
+            "SubmitRecommendationEventsResponseContent": {
+                "type": "object",
+                "properties": {
+                    "acknowledged": {
+                        "type": "boolean"
+                    },
+                    "applied": {
+                        "type": "integer",
+                        "format": "int32"
+                    }
+                },
+                "required": [
+                    "acknowledged",
+                    "applied"
                 ]
             },
             "SuggestionStatus": {

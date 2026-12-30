@@ -28,6 +28,7 @@ export const API_OPERATIONS: readonly ApiOperation[] = [
   { operationId: "GetChatAttachment", method: "GET", path: "/api/member/product-connection-chat/attachments/{attachmentId}", service: "mr-onehook", auth: "cognito" },
   { operationId: "GetChatAttachmentContent", method: "GET", path: "/api/member/product-connection-chat/attachments/{attachmentId}/content", service: "mr-onehook", auth: "cognito" },
   { operationId: "SubmitChatFeedback", method: "POST", path: "/api/member/product-connection-chat/feedback", service: "mr-onehook", auth: "cognito" },
+  { operationId: "SubmitRecommendationEvents", method: "POST", path: "/api/member/product-connection-chat/recommendation-events", service: "mr-onehook", auth: "cognito" },
   { operationId: "ListChatSessions", method: "GET", path: "/api/member/product-connection-chat/sessions", service: "mr-onehook", auth: "cognito" },
   { operationId: "DeleteChatSession", method: "DELETE", path: "/api/member/product-connection-chat/sessions/{sessionId}", service: "mr-onehook", auth: "cognito" },
   { operationId: "GetChatSession", method: "GET", path: "/api/member/product-connection-chat/sessions/{sessionId}", service: "mr-onehook", auth: "cognito" },

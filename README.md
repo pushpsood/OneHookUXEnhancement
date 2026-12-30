@@ -699,7 +699,7 @@ version. Nothing in this repo writes into OneHookPlatform.
 
 ## API Endpoints
 
-The [Smithy service](sdk/model/mr-onehook.smithy) defines **17 operations**. Two are public, 14 require a member identity and one requires a portal super-admin. See the [SDK operation table](sdk/README.md#overview-table) for command names and success codes. The routes are registered in
+The [Smithy service](sdk/model/mr-onehook.smithy) defines **18 operations**. Two are public, 15 require a member identity and one requires a portal super-admin. See the [SDK operation table](sdk/README.md#overview-table) for command names and success codes. The routes are registered in
 `backend/src/app.ts` (`/health`, public chat), `backend/src/contextRoutes.ts` (member chat, sessions and feedback),
 `backend/src/attachmentRoutes.ts` and `backend/src/proRoutes.ts`. Member
 routes take the member's **Cognito ID token** as `Authorization: Bearer <token>`. Errors are
@@ -710,6 +710,7 @@ routes take the member's **Cognito ID token** as `Authorization: Bearer <token>`
 | `GET` | `/health` | None | `{"status": "ok", "timestamp": "..."}` |
 | `POST` | `/api/public/product-chat` | None | Anonymous product questions; accepts `{ messages, userDemographics, honeypot }` and cannot access private context |
 | `POST` | `/api/member/product-connection-chat` | Member ID token | Personal or authorized connection turn with optional saved session, certified excerpts and Pro files |
+| `POST` | `/api/member/product-connection-chat/recommendation-events` | Cognito | Acknowledge up to 15 card reactions, subject to 60 requests per minute per member per replica. No chat turn or quota charge. |
 | `POST` | `/api/member/product-connection-chat/feedback` | Member ID token | Rate a reply, add one optional note, request a typing extension or read the current rating |
 | `POST` | `/api/admin/mr-onehook/feedback` | Portal super-admin ID token | List gamma tickets, resume an eligible investigation or resolve a specific revision |
 | `GET` | `/api/member/product-connection-chat/sessions` | Member ID token | List the caller's retained AI-session metadata, newest first |

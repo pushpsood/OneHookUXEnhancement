@@ -12,7 +12,7 @@ import { createJwtAuthenticator } from './auth';
 import { FREE_DAILY_MESSAGES, QuotaUnavailableError } from './chatQuota';
 import type { ContextualFeatureConfig, ChatSessionPlanPolicy } from './contextConfig';
 import { ChatSessionAccessError, ChatSessionLimitError } from './plaintextChatSessionStore';
-import { parseContextualChatInput } from './contextTypes';
+import { parseContextualChatInput, validCardEvents } from './contextTypes';
 import { MessageCertificateError, MessageCertificateKeysUnavailableError } from './messageCertificates';
 import type { ChatSessionDetail, MrOneHookPlan } from './generated/mrOneHookModels';
 import { MatchContextAccessError, MatchContextUnavailableError } from './oneHookDataClient';
@@ -67,6 +67,9 @@ export function createContextualRouter(
   });
 
   if (!config.ready || !services) {
+    router.post('/api/member/product-connection-chat/recommendation-events', (_req, res) => {
+      res.status(unavailableStatus).json({ error: unavailableError });
+    });
     router.post('/api/member/product-connection-chat/feedback', (_req, res) => {
       res.status(unavailableStatus).json({ error: unavailableError });
     });
@@ -92,6 +95,26 @@ export function createContextualRouter(
   const userRateLimit = createPrincipalRateLimiter((req) => req.auth?.subject, 20);
   const planOf = (req: Request) => resolveEntitlement(config, services.pro, req.auth!.subject, req.auth!.membership);
   const policyOf = (plan: MrOneHookPlan): ChatSessionPlanPolicy | undefined => config.sessionPlanPolicies[plan];
+
+  // A receipt is scoped to the authenticated member. This route never calls a model,
+  // consumes chat quota, writes a message or asks Matching to swipe.
+  router.post('/api/member/product-connection-chat/recommendation-events', authenticateUser,
+    createPrincipalRateLimiter(req => req.auth?.subject, 60), async (req, res): Promise<void> => {
+      res.set('Cache-Control', 'no-store');
+      const events: unknown = req.body?.events;
+      if (!validCardEvents(events) || !events.length || Object.keys(req.body).length !== 1) {
+        res.status(400).json({ error: 'INVALID_RECOMMENDATION_EVENTS' });
+        return;
+      }
+      if (services.memory) {
+        try {
+          const applied = await services.memory.recordCardEvents(req.auth!.subject, events);
+          res.json({ acknowledged: true, applied });
+          return;
+        } catch (error) { recordError(error); }
+      }
+      res.status(503).json({ error: 'MEMORY_UNAVAILABLE' });
+    });
 
   // A vote has its own abuse limit. It never spends a chat turn or competes
   // with a member trying to delete their session immediately after voting.

@@ -49,7 +49,14 @@ sequenceDiagram
         App->>Profile: Existing read with viewer-bound pass
         Profile-->>App: Scrollable read-only preview or unavailable
     end
-    App->>API: Include opaque interaction receipts on next personal turn
+    App->>App: Persist opaque receipt and action for the signed-in member
+    App->>API: SubmitRecommendationEvents immediately
+    API->>Memory: Upgrade only stronger reactions with a conditional write
+    API-->>App: Acknowledge committed or ineligible events
+    App->>App: Remove only the acknowledged batch
+    opt Offline or lost reply
+        App->>API: Retry from the queue while the receipt is valid
+    end
 ```
 
 ## Follow-up requests
@@ -82,7 +89,7 @@ One shared 6.5-second deadline covers planning, drafting, State and retrieval, r
 - An explicit preference outweighs browsing behavior. “I don’t like short girls” creates a direction toward taller profiles. The system assigns no height cutoff. A precise height range in Matching stays subject to that member’s dealbreaker setting.
 - Recent connections contribute only repeated interest overlap across at least two past partners within 90 days. Matching excludes blocks from this aggregate. Names, history rows, location, user IDs, passes and reverse preferences are omitted from ranking prompts.
 - Matching looks up only the first picture of each shortlisted member in one query. The key stays out of model prompts and learning memory. Loading the thumbnail sends no learning signal. If the photo is missing or access fails, the initial or placeholder stays visible.
-- A random receipt links a card to its member. An open contributes one point, a preview still open after ten seconds contributes two, and a skip contributes minus three. The strongest reaction replaces the earlier one. An ignored card is neutral. The next personal text turn carries up to 15 events. Closing the app first can lose unsent events.
+- A random receipt links a card to its member. An open contributes one point, a preview still open after ten seconds contributes two, and a skip contributes minus three. The strongest reaction replaces the earlier one. An ignored card is neutral. Web, iOS and Android persist the opaque action before sending it to `POST /api/member/product-connection-chat/recommendation-events`. A batch holds 1–15 events. With a missing acknowledgement, retry with backoff and resume on the same member’s next launch. Keep local events for at most ten minutes. The server accepts only its own unexpired receipts and never restores cleared or disabled memory. Expired, duplicate, unknown and weaker actions are acknowledged without a write. A new skip is available to the next planning turn. Older clients can still send actions with a personal message. Clearing local data or remaining offline through receipt expiry can discard pending events.
 - Match memory keeps eight likes and eight dislikes, 16 weighted interests, six outcomes, three strategy lessons and at most 20 recent card references. The ten-minute reference window uses hashes for suppression and is pruned when processing another turn. It shares the existing preference record and its 90-day inactivity expiry. Gamma uses [encrypted Cosmos DB](gamma-member-storage.md). Only selected suggestions receive receipts. A stale preference write loses to a concurrent edit or erasure. Saved chat history has separate retention.
 - The failure check uses explicit negatives, repeated lack of progress, skipped profiles and a model classification of unclear responses. Lessons link the last act and outcome to a concrete strategy such as changing the activity, asking about a tradeoff or pausing. The six most recent delivered actions store bounded topic codes, question type, result and reaction. Each lesson holds separate role guidance and a corrective next act, scoped to the current goal and active conversation. Later prompts include recent actions and applicable lessons. This is inference-time adaptation.
 - “Show my memory”, “Disable match learning”, “Enable match learning” and “Forget my memory” manage personalization. Turning off learning clears learned signals and stops the history boost. A new chat still uses active Matching eligibility. Profile cards and passes are omitted from saved transcripts and replay. A fresh prompt is required to refresh them.

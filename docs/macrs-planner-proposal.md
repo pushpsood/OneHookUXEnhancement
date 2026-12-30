@@ -52,7 +52,7 @@ flowchart TD
 | Thumbs-up | Lock the rating and allow one optional note. | Member rating in the private inbox |
 | Thumbs-down | Preserve the eligible snapshot and wait for the explanation or deadline. | [Encrypted evidence](feedback-resolution.md) held through investigation |
 
-“Disable match learning” clears the learned signals and turns off the personal history boost. Saved chat history is controlled separately. A thumbnail load is neutral. The next eligible personal message may carry up to 15 card events. No pass or profile card is saved in the transcript.
+“Disable match learning” clears the learned signals and turns off the personal history boost. Saved chat history is controlled separately. A thumbnail load is neutral. Clients send card events independently of chat, with up to 15 per batch. Retried receipts cannot increase a previously recorded score. No pass or profile card is saved in the transcript.
 
 ## Cost and latency
 

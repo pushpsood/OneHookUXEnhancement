@@ -20,6 +20,7 @@ export const OPERATIONS = [
   { operationId: "PurchaseMrOneHookPro", method: "POST", path: "/api/member/mr-onehook-pro/subscription" },
   { operationId: "ReviewChatFeedback", method: "POST", path: "/api/admin/mr-onehook/feedback" },
   { operationId: "SubmitChatFeedback", method: "POST", path: "/api/member/product-connection-chat/feedback" },
+  { operationId: "SubmitRecommendationEvents", method: "POST", path: "/api/member/product-connection-chat/recommendation-events" },
   { operationId: "UpdateMrOneHookProAutoRenew", method: "PUT", path: "/api/member/mr-onehook-pro/subscription/auto-renew" },
   { operationId: "UploadChatAttachment", method: "POST", path: "/api/member/product-connection-chat/attachments" },
 ] as const;
@@ -641,6 +642,15 @@ export interface SubmitChatFeedbackResponseContent {
   rating?: ReplyRating;
   reviewed?: boolean;
   accepted: boolean;
+}
+
+export interface SubmitRecommendationEventsRequestContent {
+  events: string[];
+}
+
+export interface SubmitRecommendationEventsResponseContent {
+  acknowledged: boolean;
+  applied: number;
 }
 
 export type SuggestionStatus = "RECORDED" | "PREMIUM_REQUIRED" | "MATCHING_OFF" | "UNAVAILABLE";

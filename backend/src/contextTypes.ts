@@ -187,6 +187,11 @@ export function buildMessageExcerpts(
   });
 }
 
+export function validCardEvents(events: unknown): events is string[] {
+  return Array.isArray(events) && events.length <= 15 && events.every(e =>
+    typeof e === 'string' && /^[a-f0-9-]{36}\.(open|dwell|skip)$/.test(e));
+}
+
 export function parseContextualChatInput(
   value: unknown,
   maxCharacters: number,
@@ -279,8 +284,7 @@ export function parseContextualChatInput(
   const persistSession = sessionOptions.persist === true || typeof sessionOptions.sessionId === 'string';
 
   const events = value.recommendationEvents;
-  if (events !== undefined && (matchId || contextRequestId || attachmentIds.length || !Array.isArray(events)
-    || events.length > 15 || events.some(e => typeof e !== 'string' || !/^[a-f0-9-]{36}\.(open|dwell|skip)$/.test(e)))) {
+  if (events !== undefined && (matchId || contextRequestId || attachmentIds.length || !validCardEvents(events))) {
     throw new Error('Invalid recommendation events');
   }
   return {

@@ -1,3 +1,4 @@
+import { MemberMemory } from '../agent/memory';
 import { ReviewProblem } from '../feedback/admin';
 import { BlobInbox, FeedbackInbox } from '../feedback/inbox';
 import { receiptKey } from '../feedback/receipt';
@@ -372,6 +373,7 @@ test('(c) every route answers bodies that match its declared responses in mr-one
       if (body.resolve === 'down') throw new Error('unavailable');
       return { tickets: [] };
     } },
+    memory: new MemberMemory(container.asContainer()),
     feedback: new FeedbackInbox(new BlobInbox(container.asContainer()), await receiptKey(container.asContainer()), { send: async () => {} }),
     messageCertificates: new Es256CertificateVerifier(new StaticKeySource(jwksOf(chatKey))),
     client: model as never, deployment: 'test', dataClient: dataClient as never, chatQuota,
@@ -549,6 +551,22 @@ test('(c) every route answers bodies that match its declared responses in mr-one
     await call('bad handle', 400, { ...adminRequest, body: { resolve: 'bad' } });
     await call('stale ticket', 409, { ...adminRequest, body: { resolve: 'conflict' } });
     await call('desk unavailable', 503, { ...adminRequest, body: { resolve: 'down' } });
+
+    const reactions = chat + '/recommendation-events';
+    const signal = { events: [randomUUID() + '.skip'] };
+    const sendSignal = { method: 'POST' as const, path: reactions, body: signal };
+    await call('receipt authentication', 401, { ...sendSignal, as: 'none' });
+    await call('receipt disabled', 404, { ...sendSignal, app: 'off' });
+    await call('receipt unavailable', 503, { ...sendSignal, app: 'notConfigured' });
+    await call('invalid receipt', 400, { ...sendSignal, as: ['reactor-invalid','SUPER'], body: { events: ['fake.skip'] } });
+    container.failPrefix = 'memory/';
+    await call('storage must not acknowledge failure', 503, { ...sendSignal, as: ['reactor-down','SUPER'] });
+    container.failPrefix = undefined;
+    for (let i = 0; i < 60; i++) {
+      const response = await call('foreign receipt ignored', 200, { ...sendSignal, as: ['reactor','SUPER'] });
+      assert.deepEqual(response, { acknowledged: true, applied: 0 });
+    }
+    await call('independent receipt throttle', 429, { ...sendSignal, as: ['reactor','SUPER'] });
 
     // SubmitChatFeedback
     const route = chat + '/feedback';

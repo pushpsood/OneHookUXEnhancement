@@ -235,3 +235,48 @@ test('negative search requests cannot open the shortlist or grant permission for
     assert.equal(f.requests.length, 1);
   }
 });
+
+test('standalone reactions commit without chat, survive lost acknowledgements and inform the next act once', async () => {
+  const f = fixture();
+  const first = await f.send('Find me someone who enjoys music');
+  const id = first!.step!.profiles![0]!.receipt;
+  const send = (action: string) => f.memory.recordCardEvents('viewer', [id + '.' + action]);
+  assert.equal(await f.memory.recordCardEvents('other', [id + '.skip']), 0);
+  assert.equal(await f.memory.read('other'), undefined);
+  const results = await Promise.all([send('open'), send('open')]);
+  assert.equal(results[0] + results[1], 1);
+  assert.equal(await send('dwell'), 1);
+  assert.equal(await send('skip'), 1);
+  assert.equal(await send('skip'), 0);
+  assert.equal(await send('open'), 0);
+  const saved = (await f.memory.read('viewer'))!.matches!;
+  assert.equal(saved.scores.music, -3);
+  assert.equal(saved.impressions[0]!.pendingSkip, true);
+  assert.equal(f.calls.length, 1);
+  await f.send('Show me more');
+  const next = (await f.memory.read('viewer'))!.matches!;
+  assert.equal(next.impressions[0]!.pendingSkip, undefined);
+  assert.equal(next.lessons.at(-1)?.pattern, 'rejected');
+  assert.equal(next.scores.music, -3);
+});
+
+test('racing a new shortlist preserves acknowledged reactions, but cannot undo a memory control', async () => {
+  const f = fixture();
+  const first = await f.send('Find me someone who enjoys music');
+  const event = first!.step!.profiles![0]!.receipt + '.skip';
+  const old = await f.memory.read('viewer');
+  const plan = structuredClone(old!.matches!);
+  plan.revision = randomUUID();
+  plan.impressions.push({receipt:randomUUID(), target:'new', tags:[], until:Date.now()+1000});
+  assert.equal(await f.memory.recordCardEvents('viewer', [event]), 1);
+  assert.equal(await f.memory.saveMatches('viewer', plan, old), true);
+  const newer = await f.memory.read('viewer');
+  assert.equal(newer!.matches!.scores.music, -3);
+  assert.equal(newer!.matches!.impressions.length, 6);
+  await f.memory.control('viewer', {kind:'pauseLearning'});
+  assert.equal(await f.memory.saveMatches('viewer', plan, newer), false);
+  assert.equal(await f.memory.recordCardEvents('viewer', [event]), 0);
+  assert.equal((await f.memory.read('viewer'))!.matches, undefined);
+  f.container.failPrefix = 'memory/';
+  await assert.rejects(f.memory.recordCardEvents('viewer', [event]));
+});
