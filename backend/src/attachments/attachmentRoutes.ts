@@ -1,19 +1,19 @@
-import { recordError } from './telemetry';
+import { recordError } from '../telemetry';
 import { randomUUID } from 'node:crypto';
 import express, { type NextFunction, type Request, type Response, type Router } from 'express';
-import type { ContextualFeatureConfig } from './contextConfig';
-import type { ContextualServices } from './contextRoutes';
-import { sha256Base64Url } from './messageCertificates';
-import { createPrincipalRateLimiter, pathParam } from './memberRouting';
-import type { ProEntitlement } from './proSubscriptionService';
-import { ProStoreUnavailableError } from './proStore';
+import type { ContextualFeatureConfig } from '../contextConfig';
+import type { ContextualServices } from '../contextRoutes';
+import { sha256Base64Url } from '../messageCertificates';
+import { createPrincipalRateLimiter, pathParam } from '../memberRouting';
+import type { ProEntitlement } from '../pro/proSubscriptionService';
+import { ProStoreUnavailableError } from '../pro/proStore';
 import { detectAttachmentType } from './attachmentTypes';
 import { estimateCostMilli } from './attachmentProcessor';
 import { AttachmentAccessError, toChatAttachment, type AttachmentRecord } from './attachmentStore';
 import { AttachmentUsageUnavailableError } from './attachmentUsage';
-import { MatchContextAccessError, MatchContextUnavailableError } from './oneHookDataClient';
-import { isUuid } from './contextTypes';
-import { stableReference } from './plaintextChatSessionStore';
+import { MatchContextAccessError, MatchContextUnavailableError } from '../oneHookDataClient';
+import { isUuid } from '../contextTypes';
+import { stableReference } from '../plaintextChatSessionStore';
 
 /**
  * Chat attachments (Mr OneHook Pro, signed-in chats only; the public homepage chat has none):

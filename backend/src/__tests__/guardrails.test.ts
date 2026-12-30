@@ -7,7 +7,7 @@ import { createApp } from '../app';
 import { loadContextualFeatureConfig } from '../contextConfig';
 import { urgentSupport } from '../agent/support';
 import { ModelRouter } from '../agent/model';
-import { AzureVisionReader } from '../attachmentAi';
+import { AzureVisionReader } from '../attachments/attachmentAi';
 
 test('filter decisions block even a nonempty partial provider response', () => {
   for (const choice of [{ finish_reason: 'content_filter' }, { finish_reason: 'length' },

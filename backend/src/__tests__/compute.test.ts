@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { workerRole, httpMode, externalWorkers, drainBatches, workers } from '../computeMode';
-import { receiveMedia } from '../mediaQueue';
+import { receiveMedia } from '../attachments/mediaQueue';
 
 const gamma = {
   ONEHOOK_STAGE:'gamma', AZURE_STORAGE_ACCOUNT:'onehookstorageag8rob', AZURE_SESSION_CONTAINER:'aisessions',

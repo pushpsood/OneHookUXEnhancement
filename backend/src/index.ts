@@ -1,6 +1,6 @@
 import { mediaProcessor, stateDependencies } from './computeDependencies';
 import { externalWorkers } from './computeMode';
-import { mediaPublisher } from './mediaQueue';
+import { mediaPublisher } from './attachments/mediaQueue';
 import { monitor } from './telemetry';
 import { memberOutput } from './agent/memberOutput';
 import { AzureReviewQueue } from './feedback/queue';
@@ -34,10 +34,10 @@ import {
   createUserDataEraser, withErasureAdmission,
   loadUxErasureConfig,
 } from './uxErasureWorker';
-import { ProHandoverWorker, ProRenewalScheduler } from './proHandoverWorker';
-import { AttachmentStore } from './attachmentStore';
-import { AttachmentProcessingQueue } from './attachmentProcessor';
-import { AttachmentUsageLedger } from './attachmentUsage';
+import { ProHandoverWorker, ProRenewalScheduler } from './pro/proHandoverWorker';
+import { AttachmentStore } from './attachments/attachmentStore';
+import { AttachmentProcessingQueue } from './attachments/attachmentProcessor';
+import { AttachmentUsageLedger } from './attachments/attachmentUsage';
 import { createMessageCertificateVerifier } from './messageCertificates';
 
 dotenv.config();

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { BlobServiceClient } from '@azure/storage-blob';
 import { QueueServiceClient } from '@azure/storage-queue';
-import { mediaKey, MediaPublisher, receiveMedia } from '../../mediaQueue';
+import { mediaKey, MediaPublisher, receiveMedia } from '../../attachments/mediaQueue';
 import { FeedbackInbox, BlobInbox } from '../../feedback/inbox';
 import { receiptKey } from '../../feedback/receipt';
 import { FeedbackWorker } from '../../feedback/worker';

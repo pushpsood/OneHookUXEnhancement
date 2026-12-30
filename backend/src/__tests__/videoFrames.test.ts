@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { FfmpegFrameExtractor, ffmpegFrameArgs, resolveFfmpegPath } from '../attachmentProcessor';
+import { FfmpegFrameExtractor, ffmpegFrameArgs, resolveFfmpegPath } from '../attachments/attachmentProcessor';
 
 const ffmpeg = resolveFfmpegPath('');
 

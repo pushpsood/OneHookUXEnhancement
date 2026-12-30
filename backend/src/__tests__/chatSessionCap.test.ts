@@ -7,10 +7,10 @@ import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { createContextualRouter } from '../contextRoutes';
 import { loadContextualFeatureConfig } from '../contextConfig';
 import { parseContextualChatInput } from '../contextTypes';
-import { ProStore } from '../proStore';
-import { ProSubscriptionService } from '../proSubscriptionService';
-import { FakeProPaymentProvider } from '../proPayments';
-import { unavailableMembershipDirectory } from '../membershipDirectory';
+import { ProStore } from '../pro/proStore';
+import { ProSubscriptionService } from '../pro/proSubscriptionService';
+import { FakeProPaymentProvider } from '../pro/proPayments';
+import { unavailableMembershipDirectory } from '../pro/membershipDirectory';
 import { SubscriptionTier } from 'onehook-api-client';
 import { MemoryProTable } from './helpers/memoryProTable';
 

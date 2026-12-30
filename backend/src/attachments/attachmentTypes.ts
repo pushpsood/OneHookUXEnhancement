@@ -1,4 +1,4 @@
-import type { AttachmentKind } from './generated/mrOneHookModels';
+import type { AttachmentKind } from '../generated/mrOneHookModels';
 
 /**
  * What an uploaded file really is, read from its bytes. The name and the declared `Content-Type` are

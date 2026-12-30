@@ -1,8 +1,8 @@
 import { recordError } from '../telemetry';
 import type { ChatSessionPlanPolicy } from '../contextConfig';
 import { ChatSessionLimitError, type SessionStore, type StoredAttachmentRef } from '../plaintextChatSessionStore';
-import type { StoredAttachment, AttachmentStore } from '../attachmentStore';
-import { SESSION_EXCERPT_CHARACTERS } from '../attachmentProcessor';
+import type { StoredAttachment, AttachmentStore } from '../attachments/attachmentStore';
+import { SESSION_EXCERPT_CHARACTERS } from '../attachments/attachmentProcessor';
 import type { ContextualChatInput } from '../contextTypes';
 import type { ContextualModelResponse } from '../contextPrompt';
 

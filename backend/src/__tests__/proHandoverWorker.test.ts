@@ -2,11 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { SubscriptionTier } from 'onehook-api-client';
-import { HANDOVER_DETAIL_TYPE, HANDOVER_SOURCE, ProHandoverWorker, parseHandoverMessage } from '../proHandoverWorker';
-import { ProStore } from '../proStore';
-import { ProSubscriptionService, SUBSCRIPTION_ROW, parseSubscription } from '../proSubscriptionService';
-import { FakeProPaymentProvider } from '../proPayments';
-import { MembershipUnavailableError } from '../membershipDirectory';
+import { HANDOVER_DETAIL_TYPE, HANDOVER_SOURCE, ProHandoverWorker, parseHandoverMessage } from '../pro/proHandoverWorker';
+import { ProStore } from '../pro/proStore';
+import { ProSubscriptionService, SUBSCRIPTION_ROW, parseSubscription } from '../pro/proSubscriptionService';
+import { FakeProPaymentProvider } from '../pro/proPayments';
+import { MembershipUnavailableError } from '../pro/membershipDirectory';
 import type { ErasureQueue, QueueMessage } from '../uxErasureWorker';
 import { MemoryProTable } from './helpers/memoryProTable';
 

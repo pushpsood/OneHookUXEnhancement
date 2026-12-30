@@ -7,7 +7,7 @@ import type { OpenAI } from 'openai';
 import { inference, generation } from './agent/model';
 import type { ContextualFeatureConfig } from './contextConfig';
 import { createContextualRouter, type ContextualServices } from './contextRoutes';
-import { isAttachmentUpload, isChatTurn } from './attachmentRoutes';
+import { isAttachmentUpload, isChatTurn } from './attachments/attachmentRoutes';
 import { turnChannel } from './agent/channel';
 import { urgentSupport } from './agent/support';
 import { contradictsPlanRules, planRules } from './knowledge/plans';

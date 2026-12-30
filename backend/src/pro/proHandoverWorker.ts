@@ -1,6 +1,6 @@
-import { job, recordError, span } from './telemetry';
+import { job, recordError, span } from '../telemetry';
 import { EventSources } from 'onehook-api-client/events';
-import type { ErasureLogger, ErasureQueue, QueueMessage } from './uxErasureWorker';
+import type { ErasureLogger, ErasureQueue, QueueMessage } from '../uxErasureWorker';
 import { MembershipUnavailableError } from './membershipDirectory';
 import { ProRetryLaterError, type ProSubscriptionService } from './proSubscriptionService';
 

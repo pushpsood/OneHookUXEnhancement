@@ -1,7 +1,7 @@
 import { MembershipEndReason, type OneHook } from 'onehook-api-client';
 import { resolveSubscriptionTier } from 'onehook-api-client/membership';
-import { createOneHookApiClient, httpStatusOf } from './oneHookApiClient';
-import type { RequestSigner } from './oneHookDataClient';
+import { createOneHookApiClient, httpStatusOf } from '../oneHookApiClient';
+import type { RequestSigner } from '../oneHookDataClient';
 import {
   MembershipUnavailableError,
   type MembershipDirectory,
@@ -11,7 +11,7 @@ import {
 
 /**
  * The membership directory over State's IAM-only operations (OneHookBackend state.smithy), through the
- * generated onehook-api-client (./oneHookApiClient.ts), SigV4-signed with OneHook-MrOneHook-<stage>-Role:
+ * generated onehook-api-client (../oneHookApiClient.ts), SigV4-signed with OneHook-MrOneHook-<stage>-Role:
  *
  *   GetInternalMembership         GET  /state/internal/users/{targetUserId}/membership
  *   ConfirmMrOneHookProHandover   POST /state/internal/users/{targetUserId}/mr-onehook-pro-handovers/{activationId}/confirmation

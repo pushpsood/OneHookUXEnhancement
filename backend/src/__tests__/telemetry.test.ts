@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { TableChatQuota } from '../chatQuota';
-import { AzureProTable } from '../proStore';
+import { AzureProTable } from '../pro/proStore';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import express from 'express';

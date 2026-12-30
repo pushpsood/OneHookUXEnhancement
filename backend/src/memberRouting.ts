@@ -3,7 +3,7 @@ import type { NextFunction, Request, Response } from 'express';
 import type { SubscriptionTier } from 'onehook-api-client';
 import { includesMrOneHookPro } from 'onehook-api-client/membership';
 import type { ContextualFeatureConfig } from './contextConfig';
-import type { ProEntitlement, ProSubscriptionService } from './proSubscriptionService';
+import type { ProEntitlement, ProSubscriptionService } from './pro/proSubscriptionService';
 import { isUuid } from './contextTypes';
 
 /** Shared pieces of the member routes (chat, sessions, attachments, Mr OneHook Pro). */

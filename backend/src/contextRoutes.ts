@@ -26,10 +26,10 @@ import { AzureChatModel, type ChatModel } from './agent/model';
 import { runTurn, type TurnServices } from './agent/runTurn';
 import { TurnConflict } from './agent/turnJournal';
 import { Refusal } from './agent/turnContext';
-import { ProStoreUnavailableError } from './proStore';
-import type { ProSubscriptionService } from './proSubscriptionService';
-import { registerAttachmentRoutes, registerUnavailableAttachmentRoutes } from './attachmentRoutes';
-import { registerProRoutes, registerUnavailableProRoutes } from './proRoutes';
+import { ProStoreUnavailableError } from './pro/proStore';
+import type { ProSubscriptionService } from './pro/proSubscriptionService';
+import { registerAttachmentRoutes, registerUnavailableAttachmentRoutes } from './attachments/attachmentRoutes';
+import { registerProRoutes, registerUnavailableProRoutes } from './pro/proRoutes';
 
 export interface ContextualServices extends TurnServices {
   client: AzureOpenAI;
