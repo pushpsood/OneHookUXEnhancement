@@ -126,7 +126,7 @@ Successful JSON responses expose `Server-Timing: turn;dur=…` in milliseconds f
 
 The composer opens a tools menu on demand. For date planning, the location field accepts a typed city or a search result. The web form also accepts plans and constraints. On iOS and Android the result becomes an editable draft. Only personal chats offer match recommendations and personal memory controls. Shared interests require a currently authorized connection.
 
-All three clients render suggested replies and up to five profiles from `nextStep`. A tap opens the existing scrollable profile preview. Skip, open and dwell events travel with the next personal text turn. Replaying a saved turn never restores a profile pass. For an interrupted saved message the web client can replay the same body once under the original idempotency key.
+All three clients render suggested replies and up to five profiles from `nextStep`. A tap opens the existing scrollable profile preview. Skip, open and dwell events are queued locally and sent immediately through [the authenticated receipt endpoint](recommendations.md#learning-and-privacy). Replaying a saved turn never restores a profile pass. For an interrupted saved message the web client can replay the same body once under the original idempotency key.
 
 ## Disposable gamma matchmaking check
 

@@ -24,6 +24,7 @@ service MrOneHookService {
         ProductConnectionChat,
         ReviewChatFeedback,
         SubmitChatFeedback,
+        SubmitRecommendationEvents,
         ListChatSessions,
         GetChatSession,
         DeleteChatSession,
@@ -174,6 +175,29 @@ structure FeedbackTicket {
     helpful: Boolean,
     @required
     hasDetail: Boolean
+}
+
+/// Record actions on member-bound suggestion receipts, independently of chat turns.
+/// Acknowledge the batch only after storage succeeds or there is nothing eligible to learn.
+@idempotent
+@http(method: "POST", uri: "/api/member/product-connection-chat/recommendation-events")
+operation SubmitRecommendationEvents {
+    input: SubmitRecommendationEventsRequest,
+    output: SubmitRecommendationEventsResponse,
+    errors: [BadRequestError, UnauthorizedError, NotFoundError, TooManyRequestsError, ServiceUnavailableError]
+}
+
+@sensitive
+structure SubmitRecommendationEventsRequest {
+    @required
+    events: StringList
+}
+
+structure SubmitRecommendationEventsResponse {
+    @required
+    acknowledged: Boolean,
+    @required
+    applied: Integer
 }
 
 /// Rate once. Repeat writes are rejected. There are five minutes for one explanation, plus two minutes once for active typing.

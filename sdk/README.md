@@ -1,6 +1,6 @@
 # onehook-mr-onehook-client
 
-Generated TypeScript/JavaScript client, OpenAPI contract, and multi-platform route manifest for **Mr OneHook** (`MrOneHookService`), OneHook's assistant for product help, matchmaking, date planning and relationship support. The SDK covers 17 operations, including rating a reply and reviewing feedback in the gamma Admin portal.
+Generated TypeScript/JavaScript client, OpenAPI contract, and multi-platform route manifest for **Mr OneHook** (`MrOneHookService`), OneHook's assistant for product help, matchmaking, date planning and relationship support. The SDK covers 18 operations, including rating a reply and reviewing feedback in the gamma Admin portal.
 
 Works in **Node.js (>= 18)**, **browsers** (Fetch), and **React Native**, with CommonJS, ESM, and full TypeScript declarations.
 
@@ -352,7 +352,7 @@ Send “Find me someone who likes music” as a personal text turn with no `matc
 
 1. Render the reply even when there are no cards. A `nextStep` with `kind` equal to `matches` can be a clarification. Show up to five [cards](#chatrecommendation) only when the step is unexpired and has both `profiles` and a `viewPass`. Show each `reason` and the optional `difference` beside its profile.
 2. Resolve an optional `photoKey` as a thumbnail with the viewer-bound pass. Request the full read-only profile on tap. Loading an image alone generates no event.
-3. Queue the opaque `receipt` plus `.open`, `.dwell` after ten seconds in preview, or `.skip`. Send at most 15 strings in `recommendationEvents` with the next eligible personal text turn. Keep reply ratings separate. A skip does not send a swipe.
+3. Queue the opaque `receipt` plus `.open`, `.dwell` after ten seconds in preview, or `.skip`. Use `SubmitRecommendationEvents` immediately. Older clients can still send up to 15 entries in `recommendationEvents` on a personal text turn. Keep reply ratings separate. A skip does not send a swipe.
 4. The step lasts five minutes. Check both `expiresAt` and pass validity before opening a preview. Never log or persist the cards, photo keys, passes or receipts. An idempotent replay or restored transcript does not reissue them. Ask for a fresh turn after expiry.
 
 Keep the same conversation for “Show just one”. A switch to “Show me more date ideas” leaves the profile flow. A typed reply or a suggested response starts a new turn with a new idempotency key. A previous confirmation code cannot save a Discover preference.
@@ -655,6 +655,7 @@ function requiresCognitoToken(operationId: string): boolean {
 | `PublicProductChat` | `POST` | `/api/public/product-chat` | `none` | `200` | `PublicProductChatCommand` / `publicProductChat` |
 | `ProductConnectionChat` | `POST` | `/api/member/product-connection-chat` | `cognito` | `200` | `ProductConnectionChatCommand` / `productConnectionChat` |
 | `ReviewChatFeedback` | `POST` | `/api/admin/mr-onehook/feedback` | `cognito` | `200` | `ReviewChatFeedbackCommand` / `reviewChatFeedback` |
+| `SubmitRecommendationEvents` | `POST` | `/api/member/product-connection-chat/recommendation-events` | `cognito` | `200` | `SubmitRecommendationEventsCommand` / `submitRecommendationEvents` |
 | `SubmitChatFeedback` | `POST` | `/api/member/product-connection-chat/feedback` | `cognito` | `200` | `SubmitChatFeedbackCommand` / `submitChatFeedback` |
 | `ListChatSessions` | `GET` | `/api/member/product-connection-chat/sessions` | `cognito` | `200` | `ListChatSessionsCommand` / `listChatSessions` |
 | `GetChatSession` | `GET` | `/api/member/product-connection-chat/sessions/{sessionId}` | `cognito` | `200` | `GetChatSessionCommand` / `getChatSession` |
@@ -722,6 +723,17 @@ List open gamma tickets with a separate portal super-admin client. Member creden
 - **Errors:** `BadRequestError` (`400`), `UnauthorizedError` (`401`), `ForbiddenError` (`403`), `NotFoundError` (`404`), `ConflictError` (`409`), `PayloadTooLargeError` (`413`), `InternalServerError` (`500`), `ServiceUnavailableError` (`503`)
 
 ---
+
+### `SubmitRecommendationEvents`
+
+Send 1–15 opaque receipts suffixed with .open, .dwell or .skip immediately. Persist before sending and retry until acknowledged or expired. A duplicate, weaker, expired or unknown reaction or disabled learning can produce zero changes. Only the strongest action per receipt contributes. No chat quota is consumed.
+
+- **HTTP:** `POST /api/member/product-connection-chat/recommendation-events` · **Auth:** `cognito` · **Success:** `200`
+- **Command:** `SubmitRecommendationEventsCommand`
+- **Aggregated method:** `client.submitRecommendationEvents(args, options?)`
+- **Input:** `SubmitRecommendationEventsCommandInput` (`SubmitRecommendationEventsRequest`) — `events`
+- **Output:** `SubmitRecommendationEventsCommandOutput` (`SubmitRecommendationEventsResponse` & `__MetadataBearer`) — `acknowledged`, `applied`
+- **Errors:** `BadRequestError`, `UnauthorizedError`, `NotFoundError`, `TooManyRequestsError`, `ServiceUnavailableError`, `PayloadTooLargeError`, `InternalServerError`.
 
 ### `SubmitChatFeedback`
 
@@ -904,8 +916,8 @@ These TypeScript symbols are exported from the package root (`onehook-mr-onehook
   - `RuntimeExtension` — plugin extension interface (`{ configure(extensionConfiguration: MrOneHookServiceExtensionConfiguration): void }`).
   - `MrOneHookServiceExtensionConfiguration` — configuration builder passed to `RuntimeExtension.configure`.
 - **Union Types:**
-  - `ServiceInputTypes` — union of all 17 `*CommandInput` types.
-  - `ServiceOutputTypes` — union of all 17 `*CommandOutput` types.
+  - `ServiceInputTypes` — union of all 18 `*CommandInput` types.
+  - `ServiceOutputTypes` — union of all 18 `*CommandOutput` types.
 - **Command Type Helpers:**
   - `UploadChatAttachmentCommandInputType` — input type rewriting `UploadChatAttachmentRequest["body"]` to `BlobPayloadInputTypes`.
   - `GetChatAttachmentContentCommandOutputType` — output type rewriting `GetChatAttachmentContentResponse["body"]` to `Uint8ArrayBlobAdapter`.
@@ -1181,6 +1193,19 @@ Empty response object `{}` returned on `204 No Content`.
 | `prompt` | `string` | Yes | Suggested implementation prompt for review |
 | `helpful` | `boolean` | Yes | Positive rating |
 | `hasDetail` | `boolean` | Yes | Member supplied additional details |
+
+#### `SubmitRecommendationEventsRequest`
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `events` | `string[]` | Yes | Ordered receipt actions. Use `SubmitRecommendationEventsRequestFilterSensitiveLog` for redaction. |
+
+#### `SubmitRecommendationEventsResponse`
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `acknowledged` | `boolean` | Yes | Safe to remove the submitted batch. |
+| `applied` | `number` | Yes | Number of reaction upgrades committed. |
 
 #### `SubmitChatFeedbackRequest`
 
@@ -1582,6 +1607,10 @@ Filters the session inside a response.
 #### `ProductConnectionChatResponseFilterSensitiveLog`
 
 Masks the opaque receipt on a live reply.
+
+#### `SubmitRecommendationEventsRequestFilterSensitiveLog`
+
+Redacts the member’s event batch in SDK logs.
 
 #### `SubmitChatFeedbackRequestFilterSensitiveLog`
 

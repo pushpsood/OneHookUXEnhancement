@@ -1,7 +1,8 @@
 import {cell, type CellSource} from '../state/cells';
 import { stableReference } from '../plaintextChatSessionStore';
 
-import type { MatchMemory } from './matchMemory';
+import { isDeepStrictEqual } from 'node:util';
+import { observe, type MatchMemory } from './matchMemory';
 import { topic } from './topics';
 const goals = ['friendship', 'dating', 'marriage', 'long-term relationship', 'companionship', 'exploring'];
 const styles = ['direct', 'gentle', 'brief', 'reflective'];
@@ -98,8 +99,22 @@ export class MemberMemory {
     throw new Error('Concurrent memory changes');
   }
 
+  async recordCardEvents(subject: string, events: string[]) {
+    let applied = 0;
+    // Conditional writes retry from the latest member state. A concurrent opt-out or
+    // deletion leaves no receipts and must never recreate the preference record.
+    await this.change(subject, prefs => {
+      applied = 0;
+      if (prefs.noLearning || !prefs.matches) return false;
+      const { skipped, opened } = observe(prefs.matches, events, this.now(), true);
+      applied = skipped + opened;
+      return applied > 0;
+    }, false);
+    return applied;
+  }
+
   async saveMatches(subject: string, matches: MatchMemory, snapshot?: Preferences) {
-    // A concurrent control or erasure wins. Never retry against a newer preference record.
+    // A concurrent control, turn or erasure wins. Only rebase independent card reactions.
     if (snapshot?.noLearning) return false;
     const version = snapshot && this.snapshots.get(snapshot);
     if (snapshot && !version) return false;
@@ -107,8 +122,33 @@ export class MemberMemory {
       await this.blob(subject).put({ ...snapshot, matches, expires: this.now() + 90 * 86400_000 }, version ?? '*');
       return true;
     } catch (error) {
-      if ([404,409,412].includes((error as {statusCode?: number}).statusCode ?? 0)) return false;
-      throw error;
+      if (![404,409,412].includes((error as {statusCode?: number}).statusCode ?? 0)) throw error;
+      if (!snapshot?.matches) return false;
+      const now = this.now();
+      const withoutEvents = (p: Preferences) => ({
+        ...p, matches: p.matches && { ...p.matches, scores: undefined,
+          impressions: p.matches.impressions.filter(i => i.until > now)
+            .map(({ reaction, pendingSkip, ...card }) => card) }
+      });
+      return this.change(subject, latest => {
+        if (!latest.matches || !isDeepStrictEqual(withoutEvents(latest), withoutEvents(snapshot))) return false;
+        const merged = structuredClone(matches);
+        const newer = latest.matches.impressions.filter(i => i.reaction &&
+          i.reaction !== snapshot.matches!.impressions.find(s => s.receipt === i.receipt)?.reaction);
+        if (!newer.length) return false;
+        // Keep even a reaction to the oldest card evicted by a new shortlist.
+        merged.scores = { ...latest.matches.scores };
+        for (const card of merged.impressions) {
+          const current = latest.matches.impressions.find(i => i.receipt === card.receipt);
+          if (!current) continue;
+          const planned = card.reaction;
+          if (current.reaction) card.reaction = current.reaction; else delete card.reaction;
+          if (planned) observe(merged, [card.receipt + '.' + planned], now);
+          if (newer.includes(current) && current.pendingSkip && planned !== 'skip') card.pendingSkip = true;
+        }
+        latest.matches = merged;
+        return true;
+      });
     }
   }
 

@@ -111,6 +111,10 @@ export class RecommendationPlanner {
     const goal = prefs?.goal ?? 'matches';
     state.lessons = state.lessons.filter(l => (!l.expires || l.expires > now) && (!l.goal || l.goal === goal));
     const signals = observe(state, input.recommendationEvents ?? [], now);
+    for (const item of state.impressions) {
+      if (active && item.pendingSkip) signals.skipped++;
+      delete item.pendingSkip;
+    }
     const asksForAdvice = advice.test(text) && !/^(?:what|how) about /.test(text);
     const direct = !asksForAdvice && (matchAsk.test(text) || !!requestTerms(text) || /^preview my saved interests for discover$/.test(text));
     const height = heightPreference(text);
